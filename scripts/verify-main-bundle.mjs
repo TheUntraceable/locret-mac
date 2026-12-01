@@ -1,0 +1,22 @@
+// Fails the production build if the dev-only software key provider survived into the main bundle.
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const MARKERS = ['LOCRET-INSECURE-SOFTWARE-KEY', 'software-key', 'LOCRET_DEV_SOFTWARE_KEY', 'ELECTRON_RENDERER_URL'];
+const root = new URL('../out/main/', import.meta.url).pathname;
+
+const files = readdirSync(root, { recursive: true, encoding: 'utf8' }).filter((file) => file.endsWith('.js'));
+if (files.length === 0) {
+  console.error(`verify-main-bundle: no JavaScript found in ${root}`);
+  process.exit(1);
+}
+
+const hits = files.flatMap((file) => {
+  const text = readFileSync(join(root, file), 'utf8');
+  return MARKERS.filter((marker) => text.includes(marker)).map((marker) => `${file}: ${marker}`);
+});
+if (hits.length > 0) {
+  console.error(`verify-main-bundle: dev-only code in the production main bundle:\n  ${hits.join('\n  ')}`);
+  process.exit(1);
+}
+console.log(`verify-main-bundle: ${files.length} file(s) in out/main are free of dev-only key code`);

@@ -1,0 +1,96 @@
+import { join } from 'node:path';
+import { app, type BrowserWindow, ipcMain, nativeTheme, powerMonitor } from 'electron';
+import { registerCoreHandlers } from './core-handlers';
+import { IpcRouter } from './ipc';
+import { installMenu } from './menu';
+import { bundledBinary, dataDirectory, INSECURE_DEV_KEY } from './paths';
+import { ensurePrivateDir } from './private-files';
+import { SettingsStore } from './settings';
+import { AutoLock } from './vault/auto-lock';
+import { type KeyAgreementProvider, SecureEnclaveKeyProvider } from './vault/key-provider';
+import { Vault, vaultFiles } from './vault/vault';
+import { createMainWindow, isMainFrameOf, prepareRendererSession, registerAppScheme, resetRenderer } from './window';
+
+const dataDir = dataDirectory();
+// Chromium's own files (and the single-instance lock) go under the data directory, never the real one in dev.
+app.setPath('userData', dataDir);
+app.setPath('sessionData', join(dataDir, 'Session'));
+registerAppScheme();
+app.enableSandbox();
+
+async function keyProvider(): Promise<KeyAgreementProvider> {
+  // Spelled out as import.meta.env.DEV so the bundler drops this branch and its import from production.
+  if (import.meta.env.DEV && INSECURE_DEV_KEY) {
+    const { softwareKeyProvider } = await import('./vault/software-key');
+    console.warn(`Using the INSECURE software vault key in ${dataDir}`);
+    return softwareKeyProvider;
+  }
+  return new SecureEnclaveKeyProvider(bundledBinary('locret-key', 'Locret'));
+}
+
+async function start(): Promise<void> {
+  await app.whenReady();
+  nativeTheme.themeSource = 'dark';
+  ensurePrivateDir(dataDir);
+
+  const vault = new Vault(vaultFiles(dataDir), await keyProvider());
+  const settings = new SettingsStore(join(dataDir, 'settings.json'));
+  const rendererSession = prepareRendererSession();
+  let window: BrowserWindow | null = null;
+  let quitting = false;
+
+  const router = new IpcRouter(
+    vault,
+    (frame) => isMainFrameOf(window, frame),
+    () => (window && !window.isDestroyed() ? [window.webContents] : []),
+  );
+  registerCoreHandlers(router, vault, settings);
+  router.attach(ipcMain);
+  settings.onChange((next) => router.emit('settings:changed', next));
+
+  const autoLock = new AutoLock({
+    minutes: () => settings.get().autoLockMinutes,
+    systemIdleSeconds: () => powerMonitor.getSystemIdleTime(),
+    isUnlocked: () => vault.state === 'unlocked',
+    lock: () => vault.lock(),
+  });
+  autoLock.start();
+
+  vault.onStateChange((state) => {
+    if (state === 'unlocked') autoLock.restart();
+    if (state === 'locked' && window && !quitting) resetRenderer(window);
+  });
+
+  powerMonitor.on('lock-screen', () => vault.lock());
+  powerMonitor.on('suspend', () => vault.lock());
+  app.on('before-quit', () => {
+    quitting = true;
+    vault.lock();
+  });
+  installMenu(() => vault.lock());
+
+  app.on('second-instance', () => {
+    if (window?.isMinimized()) window.restore();
+    window?.focus();
+  });
+  // With no window-all-closed listener, closing the window quits, and quitting locks.
+  window = createMainWindow(rendererSession);
+  window.on('closed', () => {
+    window = null;
+  });
+}
+
+// Someone at the keyboard could relaunch the app with a debugging port and read chats once the owner
+// unlocks. The fuses already refuse Node's inspector; Chromium's remote debugging is refused here.
+const debuggable = ['remote-debugging-port', 'remote-debugging-pipe'].some((name) => app.commandLine.hasSwitch(name));
+
+if (app.isPackaged && debuggable) {
+  app.exit(1);
+} else if (app.requestSingleInstanceLock()) {
+  start().catch((error: unknown) => {
+    console.error('Locret failed to start', error);
+    app.exit(1);
+  });
+} else {
+  app.quit();
+}

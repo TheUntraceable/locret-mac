@@ -1,0 +1,242 @@
+import type {
+  ActiveGeneration,
+  AppCommand,
+  AttachmentData,
+  AttachmentMeta,
+  Chat,
+  ChatChanged,
+  ChatListFilter,
+  ChatPatch,
+  ChatSettings,
+  ChatSummary,
+  Download,
+  DownloadProgress,
+  ExportResult,
+  GenerationDelta,
+  GenerationFinished,
+  GenerationMemorySaved,
+  GenerationRecall,
+  HfRepoListing,
+  Id,
+  ImportResult,
+  InstalledModel,
+  MemoryItem,
+  MessagePathPage,
+  ModelKind,
+  ModelRuntimeState,
+  Page,
+  SearchIndexStatus,
+  SearchResults,
+  Settings,
+  StartedGeneration,
+  SystemInfo,
+  VaultInfo,
+  VaultState,
+  VaultStatus,
+} from './types';
+
+type Request<Req, Res> = { req: Req; res: Res };
+
+/** Every renderer → main request. `undefined` means the call takes no argument. */
+export interface RequestMap {
+  'vault:status': Request<undefined, VaultStatus>;
+  'vault:create': Request<undefined, VaultStatus>;
+  'vault:unlock': Request<undefined, VaultStatus>;
+  'vault:lock': Request<undefined, undefined>;
+  'vault:info': Request<undefined, VaultInfo>;
+  /** Main shows the save dialog; the renderer never handles file paths. */
+  'vault:export': Request<{ passphrase: string }, ExportResult>;
+  /** Main shows the open dialog. Replaces the current vault, so the UI confirms first; ends locked or unlocked per result. */
+  'vault:import': Request<{ passphrase: string }, ImportResult>;
+
+  'settings:get': Request<undefined, Settings>;
+  'settings:update': Request<Partial<Settings>, Settings>;
+
+  'system:info': Request<undefined, SystemInfo>;
+
+  /** Accepts a repo URL, a file URL or `user/repo`. */
+  'models:resolve': Request<{ input: string }, HfRepoListing>;
+  'models:list': Request<undefined, InstalledModel[]>;
+  'models:delete': Request<{ modelId: Id }, undefined>;
+  'models:load': Request<{ modelId: Id; contextLength?: number }, ModelRuntimeState>;
+  'models:unload': Request<undefined, ModelRuntimeState>;
+  'models:runtime': Request<undefined, ModelRuntimeState>;
+
+  'downloads:list': Request<undefined, Download[]>;
+  'downloads:start': Request<
+    { kind: ModelKind; repoId: string; revision: string; filePath: string; projectorPath: string | null },
+    Download
+  >;
+  'downloads:pause': Request<{ downloadId: Id }, Download>;
+  'downloads:resume': Request<{ downloadId: Id }, Download>;
+  'downloads:cancel': Request<{ downloadId: Id }, undefined>;
+
+  'chats:list': Request<{ filter: ChatListFilter; cursor?: string; limit?: number }, Page<ChatSummary>>;
+  'chats:get': Request<{ chatId: Id }, Chat>;
+  'chats:create': Request<{ settings?: Partial<ChatSettings> }, Chat>;
+  'chats:update': Request<{ chatId: Id; patch: ChatPatch }, Chat>;
+  'chats:delete': Request<{ chatId: Id }, undefined>;
+
+  /** The active path ending at the chat's active leaf, newest page first; `before` pages towards the root. */
+  'messages:path': Request<{ chatId: Id; before?: Id; limit?: number }, MessagePathPage>;
+  /** Makes the given message's branch active (descending to its most recent leaf) and returns the new path. */
+  'messages:select-branch': Request<{ chatId: Id; messageId: Id; limit?: number }, MessagePathPage>;
+  /** Appends to the active leaf and starts a reply. Attachments must have been added to this chat first. */
+  'messages:send': Request<{ chatId: Id; content: string; attachmentIds: Id[] }, StartedGeneration>;
+  /** Adds an edited sibling of a user message and starts a reply under it. */
+  'messages:edit': Request<{ messageId: Id; content: string; attachmentIds: Id[] }, StartedGeneration>;
+  /** Adds a new sibling of an assistant message, optionally with another model. */
+  'messages:retry': Request<{ messageId: Id; modelId?: Id }, StartedGeneration>;
+
+  'generation:stop': Request<{ generationId: Id }, undefined>;
+  'generation:active': Request<undefined, ActiveGeneration[]>;
+
+  'attachments:pick': Request<{ chatId: Id }, AttachmentMeta[]>;
+  /** For drag-and-drop and paste: the renderer reads the file and sends its bytes. */
+  'attachments:add': Request<{ chatId: Id; name: string; mimeType: string; bytes: Uint8Array }, AttachmentMeta>;
+  'attachments:get': Request<{ attachmentId: Id }, AttachmentData>;
+  /** Only for attachments not yet sent with a message. */
+  'attachments:remove': Request<{ attachmentId: Id }, undefined>;
+
+  'search:query': Request<{ query: string; limit?: number }, SearchResults>;
+  'search:status': Request<undefined, SearchIndexStatus>;
+
+  'memory:list': Request<undefined, MemoryItem[]>;
+  'memory:add': Request<{ text: string }, MemoryItem>;
+  'memory:update': Request<{ memoryId: Id; text: string }, MemoryItem>;
+  'memory:delete': Request<{ memoryId: Id }, undefined>;
+
+  'instructions:get': Request<undefined, { text: string }>;
+  'instructions:set': Request<{ text: string }, { text: string }>;
+}
+
+/** Every main → renderer event. */
+export interface EventMap {
+  'app:command': AppCommand;
+  'settings:changed': Settings;
+
+  'models:changed': InstalledModel[];
+  'models:runtime': ModelRuntimeState;
+  'downloads:progress': DownloadProgress;
+  'downloads:changed': Download;
+
+  'chats:changed': ChatChanged;
+
+  'generation:delta': GenerationDelta;
+  'generation:recall': GenerationRecall;
+  'generation:memory-saved': GenerationMemorySaved;
+  'generation:finished': GenerationFinished;
+
+  'search:status': SearchIndexStatus;
+}
+
+export type RequestChannel = keyof RequestMap;
+export type EventChannel = keyof EventMap;
+export type RequestOf<C extends RequestChannel> = RequestMap[C]['req'];
+export type ResponseOf<C extends RequestChannel> = RequestMap[C]['res'];
+export type RequestArgs<C extends RequestChannel> = RequestOf<C> extends undefined ? [] : [RequestOf<C>];
+
+// Runtime lists: `satisfies` makes the compiler reject a channel that is missing here or not in the maps above.
+export const REQUEST_CHANNELS = Object.keys({
+  'vault:status': 1,
+  'vault:create': 1,
+  'vault:unlock': 1,
+  'vault:lock': 1,
+  'vault:info': 1,
+  'vault:export': 1,
+  'vault:import': 1,
+  'settings:get': 1,
+  'settings:update': 1,
+  'system:info': 1,
+  'models:resolve': 1,
+  'models:list': 1,
+  'models:delete': 1,
+  'models:load': 1,
+  'models:unload': 1,
+  'models:runtime': 1,
+  'downloads:list': 1,
+  'downloads:start': 1,
+  'downloads:pause': 1,
+  'downloads:resume': 1,
+  'downloads:cancel': 1,
+  'chats:list': 1,
+  'chats:get': 1,
+  'chats:create': 1,
+  'chats:update': 1,
+  'chats:delete': 1,
+  'messages:path': 1,
+  'messages:select-branch': 1,
+  'messages:send': 1,
+  'messages:edit': 1,
+  'messages:retry': 1,
+  'generation:stop': 1,
+  'generation:active': 1,
+  'attachments:pick': 1,
+  'attachments:add': 1,
+  'attachments:get': 1,
+  'attachments:remove': 1,
+  'search:query': 1,
+  'search:status': 1,
+  'memory:list': 1,
+  'memory:add': 1,
+  'memory:update': 1,
+  'memory:delete': 1,
+  'instructions:get': 1,
+  'instructions:set': 1,
+} satisfies Record<RequestChannel, 1>) as RequestChannel[];
+
+export const EVENT_CHANNELS = Object.keys({
+  'app:command': 1,
+  'settings:changed': 1,
+  'models:changed': 1,
+  'models:runtime': 1,
+  'downloads:progress': 1,
+  'downloads:changed': 1,
+  'chats:changed': 1,
+  'generation:delta': 1,
+  'generation:recall': 1,
+  'generation:memory-saved': 1,
+  'generation:finished': 1,
+  'search:status': 1,
+} satisfies Record<EventChannel, 1>) as EventChannel[];
+
+/**
+ * The locked guard. Any channel not listed here is served only while the vault is unlocked,
+ * and any event is delivered only while unlocked. Adding a channel here is a security decision.
+ */
+export const CHANNEL_STATES: Partial<Record<RequestChannel, readonly VaultState[]>> = {
+  'vault:status': ['no-vault', 'locked', 'unlocked'],
+  'vault:create': ['no-vault'],
+  'vault:unlock': ['locked'],
+  // Restoring onto a new Mac starts from no vault; the file is protected by its own passphrase.
+  'vault:import': ['no-vault', 'unlocked'],
+};
+
+export function channelAllowed(channel: RequestChannel, state: VaultState): boolean {
+  return (CHANNEL_STATES[channel] ?? ['unlocked']).includes(state);
+}
+
+export type IpcErrorCode =
+  | 'locked'
+  | 'invalid-request'
+  | 'not-found'
+  | 'cancelled'
+  | 'unavailable'
+  | 'auth-failed'
+  | 'corrupt'
+  | 'busy'
+  | 'internal';
+
+export interface IpcError {
+  code: IpcErrorCode;
+  message: string;
+}
+
+/** Errors cannot cross contextBridge with their properties intact, so failures travel as values. */
+export type IpcResult<T> = { ok: true; value: T } | { ok: false; error: IpcError };
+
+/** The object preload exposes as `window.locret`. */
+export interface LocretApi {
+  invoke<C extends RequestChannel>(channel: C, ...args: RequestArgs<C>): Promise<IpcResult<ResponseOf<C>>>;
+  on<E extends EventChannel>(event: E, listener: (payload: EventMap[E]) => void): () => void;
+}

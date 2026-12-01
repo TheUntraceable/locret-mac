@@ -1,0 +1,88 @@
+import { spawn } from 'node:child_process';
+import { AppError } from '../errors';
+
+export type KeyProviderKind = 'secure-enclave' | 'software';
+
+export interface KeyPair {
+  /** Opaque handle to the private key. For the Secure Enclave, only this Mac's enclave can use it. */
+  keyBlob: Buffer;
+  /** Uncompressed P-256 point (65 bytes). */
+  publicKey: Buffer;
+}
+
+export interface KeyAgreementProvider {
+  readonly kind: KeyProviderKind;
+  createKey(): Promise<KeyPair>;
+  /** ECDH between the private key in `keyBlob` and `peerPublicKey`; returns the 32-byte shared secret. */
+  agree(keyBlob: Buffer, peerPublicKey: Buffer, signal?: AbortSignal): Promise<Buffer>;
+}
+
+const EXIT_CANCELLED = 2;
+const EXIT_UNAVAILABLE = 3;
+const EXIT_BAD_INPUT = 4;
+
+interface HelperReply {
+  ok: boolean;
+  message?: string;
+  keyBlob?: string;
+  publicKey?: string;
+  sharedSecret?: string;
+}
+
+export class SecureEnclaveKeyProvider implements KeyAgreementProvider {
+  readonly kind = 'secure-enclave';
+
+  constructor(private readonly helperPath: string) {}
+
+  async createKey(): Promise<KeyPair> {
+    const reply = await this.run('create', null);
+    if (!reply.keyBlob || !reply.publicKey) throw new AppError('internal', 'Key helper returned no key');
+    return { keyBlob: Buffer.from(reply.keyBlob, 'base64'), publicKey: Buffer.from(reply.publicKey, 'base64') };
+  }
+
+  async agree(keyBlob: Buffer, peerPublicKey: Buffer, signal?: AbortSignal): Promise<Buffer> {
+    const request = Buffer.from(
+      JSON.stringify({ keyBlob: keyBlob.toString('base64'), peerPublicKey: peerPublicKey.toString('base64') }),
+    );
+    const reply = await this.run('agree', request, signal);
+    if (!reply.sharedSecret) throw new AppError('internal', 'Key helper returned no shared secret');
+    return Buffer.from(reply.sharedSecret, 'base64');
+  }
+
+  private run(command: 'create' | 'agree', stdin: Buffer | null, signal?: AbortSignal): Promise<HelperReply> {
+    return new Promise((resolve, reject) => {
+      // An empty environment: the helper needs nothing from ours, and secrets never travel this way.
+      const child = spawn(this.helperPath, [command], { env: {}, stdio: ['pipe', 'pipe', 'ignore'], signal });
+      const chunks: Buffer[] = [];
+      child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
+      child.on('error', (error) => {
+        if (error.name === 'AbortError') reject(new AppError('cancelled', 'Unlock was interrupted'));
+        else reject(new AppError('unavailable', `Key helper could not start: ${error.message}`));
+      });
+      child.on('close', (code) => {
+        const output = Buffer.concat(chunks);
+        chunks.forEach((chunk) => {
+          chunk.fill(0);
+        });
+        let reply: HelperReply;
+        try {
+          reply = JSON.parse(output.toString('utf8')) as HelperReply;
+        } catch {
+          reply = { ok: false };
+        } finally {
+          output.fill(0);
+        }
+        if (code === 0 && reply.ok) return resolve(reply);
+        const detail = reply.message ?? `exit code ${code}`;
+        if (code === EXIT_CANCELLED) reject(new AppError('cancelled', 'Touch ID was cancelled'));
+        else if (code === EXIT_UNAVAILABLE)
+          reject(new AppError('unavailable', `Secure Enclave unavailable: ${detail}`));
+        else if (code === EXIT_BAD_INPUT) reject(new AppError('internal', `Key helper rejected its input: ${detail}`));
+        else if (signal?.aborted) reject(new AppError('cancelled', 'Unlock was interrupted'));
+        else reject(new AppError('auth-failed', `Secure Enclave refused: ${detail}`));
+      });
+      if (stdin) child.stdin.end(stdin);
+      else child.stdin.end();
+    });
+  }
+}

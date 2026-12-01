@@ -1,0 +1,344 @@
+// Everything here crosses the IPC boundary, so it must stay structured-clone friendly:
+// plain objects, arrays, strings, numbers, booleans, null and Uint8Array. No classes, Dates or Maps.
+
+export type Id = string;
+/** Milliseconds since the Unix epoch. */
+export type Timestamp = number;
+
+export interface Page<T> {
+  items: T[];
+  /** Pass back as `cursor` to fetch the next page; null when there is nothing more. */
+  nextCursor: string | null;
+}
+
+// Vault
+
+export type VaultState = 'no-vault' | 'locked' | 'unlocked';
+
+export interface VaultStatus {
+  state: VaultState;
+  /** True only for the first status read after launch, so the lock screen prompts once on its own. */
+  autoPrompt: boolean;
+  /** A development-only software key is in use; the UI must say so plainly. */
+  insecureDevKey: boolean;
+}
+
+export interface VaultInfo {
+  createdAt: Timestamp;
+  schemaVersion: number;
+}
+
+export type ExportResult = { status: 'saved'; fileName: string } | { status: 'cancelled' };
+export type ImportResult = { status: 'imported' } | { status: 'cancelled' };
+
+// Settings (stored unencrypted, so nothing here may describe chat content)
+
+export const AUTO_LOCK_OPTIONS = [1, 5, 15, 30, null] as const;
+/** Minutes of inactivity before locking; null means never. */
+export type AutoLockMinutes = (typeof AUTO_LOCK_OPTIONS)[number];
+
+export interface Settings {
+  autoLockMinutes: AutoLockMinutes;
+  defaultModelId: Id | null;
+  recallEnabled: boolean;
+}
+
+// Models and downloads (installed list and files are unencrypted by design)
+
+export type ModelKind = 'chat' | 'embedding';
+
+export type ModelFit = 'recommended' | 'fits' | 'tight' | 'too-large';
+
+export interface HfGgufFile {
+  /** Path inside the repo; for split models, the first shard. */
+  path: string;
+  sizeBytes: number;
+  quantization: string | null;
+  shardCount: number;
+  fit: ModelFit;
+}
+
+export interface HfRepoListing {
+  repoId: string;
+  revision: string;
+  files: HfGgufFile[];
+  /** Vision projector files (mmproj) found in the repo; one is downloaded alongside a chat model to enable images. */
+  projectors: HfGgufFile[];
+  recommendedPath: string | null;
+}
+
+export interface InstalledModel {
+  id: Id;
+  kind: ModelKind;
+  repoId: string;
+  fileName: string;
+  displayName: string;
+  sizeBytes: number;
+  quantization: string | null;
+  vision: boolean;
+  reasoning: boolean;
+  maxContextLength: number | null;
+  installedAt: Timestamp;
+}
+
+export type ModelRuntimeStatus = 'unloaded' | 'loading' | 'loaded' | 'unloading' | 'error';
+
+export interface ModelRuntimeState {
+  status: ModelRuntimeStatus;
+  modelId: Id | null;
+  contextLength: number | null;
+  error: string | null;
+}
+
+export type DownloadStatus = 'queued' | 'downloading' | 'paused' | 'verifying' | 'completed' | 'failed' | 'cancelled';
+
+export interface Download {
+  id: Id;
+  kind: ModelKind;
+  repoId: string;
+  filePath: string;
+  projectorPath: string | null;
+  status: DownloadStatus;
+  receivedBytes: number;
+  totalBytes: number;
+  bytesPerSecond: number | null;
+  error: string | null;
+  startedAt: Timestamp;
+}
+
+export interface DownloadProgress {
+  id: Id;
+  status: DownloadStatus;
+  receivedBytes: number;
+  totalBytes: number;
+  bytesPerSecond: number | null;
+}
+
+export interface SystemInfo {
+  chip: string;
+  totalMemoryBytes: number;
+  freeDiskBytes: number;
+}
+
+// Chats
+
+export type ChatListFilter = 'recents' | 'starred' | 'archived';
+
+export interface ChatSummary {
+  id: Id;
+  title: string;
+  /** False until the user renames; while false the title tracks the first user message. */
+  titleIsCustom: boolean;
+  starred: boolean;
+  archived: boolean;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+/** Null fields fall back to the model's or the app's defaults. */
+export interface ChatSettings {
+  modelId: Id | null;
+  systemPrompt: string | null;
+  temperature: number | null;
+  maxTokens: number | null;
+  contextLength: number | null;
+  recallEnabled: boolean;
+}
+
+export interface Chat extends ChatSummary {
+  settings: ChatSettings;
+  /** Leaf of the branch currently shown; the visible conversation is the path from the root to here. */
+  activeLeafId: Id | null;
+}
+
+export interface ChatPatch {
+  title?: string;
+  starred?: boolean;
+  archived?: boolean;
+  settings?: Partial<ChatSettings>;
+}
+
+// Messages form a tree: edits and retries create siblings under the same parent.
+
+export type MessageRole = 'user' | 'assistant';
+
+export type MessageStatus = 'complete' | 'streaming' | 'stopped' | 'error';
+
+export interface MessageStats {
+  modelId: Id;
+  modelName: string;
+  promptTokens: number;
+  completionTokens: number;
+  reasoningTokens: number | null;
+  tokensPerSecond: number;
+  timeToFirstTokenMs: number;
+  durationMs: number;
+  stopReason: 'end' | 'max-tokens' | 'stopped' | 'error';
+}
+
+export interface MessageSiblings {
+  /** Ids of all siblings in creation order, this message included. */
+  ids: Id[];
+  index: number;
+}
+
+export interface Message {
+  id: Id;
+  chatId: Id;
+  parentId: Id | null;
+  role: MessageRole;
+  content: string;
+  /** Reasoning ("thinking") text, kept apart from the answer; null when the model produced none. */
+  reasoning: string | null;
+  status: MessageStatus;
+  error: string | null;
+  createdAt: Timestamp;
+  siblings: MessageSiblings;
+  attachments: AttachmentMeta[];
+  stats: MessageStats | null;
+  /** Snippets from other chats that were given to the model for this reply. */
+  recall: RecallSource[];
+  /** Memories the model saved while writing this reply. */
+  savedMemories: MemoryItem[];
+}
+
+/** A slice of the active path, oldest first. Long chats load from the end backwards. */
+export interface MessagePathPage {
+  chatId: Id;
+  activeLeafId: Id | null;
+  messages: Message[];
+  /** Pass as `before` to load older messages; null when the root is included. */
+  olderCursor: Id | null;
+}
+
+export interface StartedGeneration {
+  generationId: Id;
+  chatId: Id;
+  /** The new user message, or null for a retry. */
+  userMessage: Message | null;
+  /** The assistant message being written (status 'streaming'). */
+  assistantMessage: Message;
+}
+
+export interface ActiveGeneration {
+  generationId: Id;
+  chatId: Id;
+  messageId: Id;
+}
+
+// Generation stream events, keyed by generationId.
+
+export interface GenerationDelta {
+  generationId: Id;
+  chatId: Id;
+  messageId: Id;
+  /** Appended text since the previous delta; either may be empty. */
+  content: string;
+  reasoning: string;
+}
+
+export interface GenerationRecall {
+  generationId: Id;
+  chatId: Id;
+  messageId: Id;
+  sources: RecallSource[];
+}
+
+export interface GenerationMemorySaved {
+  generationId: Id;
+  chatId: Id;
+  messageId: Id;
+  memory: MemoryItem;
+}
+
+export interface GenerationFinished {
+  generationId: Id;
+  chatId: Id;
+  /** The final stored message, including stats. */
+  message: Message;
+}
+
+export interface ChatChanged {
+  chatId: Id;
+  change: 'created' | 'updated' | 'deleted';
+  /** Present for created/updated. */
+  chat: ChatSummary | null;
+}
+
+// Attachments (stored inside the vault)
+
+export type AttachmentKind = 'image' | 'text' | 'pdf';
+
+export interface AttachmentMeta {
+  id: Id;
+  kind: AttachmentKind;
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  /** Characters of extracted text for text/PDF files; null for images. */
+  extractedChars: number | null;
+  pageCount: number | null;
+  createdAt: Timestamp;
+}
+
+export interface AttachmentData {
+  meta: AttachmentMeta;
+  bytes: Uint8Array;
+}
+
+// Search
+
+export type SearchMatch = 'keyword' | 'semantic' | 'both';
+
+export interface ChatSearchHit {
+  chat: ChatSummary;
+}
+
+export interface MessageSearchHit {
+  chatId: Id;
+  chatTitle: string;
+  messageId: Id;
+  role: MessageRole;
+  snippet: string;
+  /** [start, end) character ranges inside `snippet` to emphasise. */
+  highlights: [number, number][];
+  match: SearchMatch;
+  score: number;
+}
+
+export interface SearchResults {
+  query: string;
+  chats: ChatSearchHit[];
+  messages: MessageSearchHit[];
+}
+
+export interface SearchIndexStatus {
+  embeddingModel: 'missing' | 'downloading' | 'loading' | 'ready' | 'error';
+  indexedChunks: number;
+  pendingChunks: number;
+}
+
+// Memory and recall
+
+export interface MemoryItem {
+  id: Id;
+  text: string;
+  source: 'user' | 'model';
+  /** Where a model-saved memory came from; null for ones the user wrote. */
+  chatId: Id | null;
+  messageId: Id | null;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface RecallSource {
+  chatId: Id;
+  chatTitle: string;
+  messageId: Id;
+  snippet: string;
+  score: number;
+}
+
+// Menu commands main sends to the renderer; the renderer owns what each one does.
+
+export type AppCommand = 'new-chat' | 'open-search' | 'open-settings' | 'export-vault' | 'import-vault';

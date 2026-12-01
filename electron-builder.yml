@@ -1,0 +1,45 @@
+appId: app.locret.desktop
+productName: Locret
+copyright: Copyright © 2026
+directories:
+  output: dist
+  buildResources: build
+files:
+  - out/**
+  - package.json
+  # Only the darwin-arm64 prebuild is loaded; the SQLite sources and other platforms' binaries are dead weight.
+  - "!**/node_modules/better-sqlite3-multiple-ciphers/{deps,src,binding.gyp}/**"
+  - "!**/node_modules/better-sqlite3-multiple-ciphers/prebuilds/!(darwin-arm64.node)"
+asar: true
+# Native addons cannot be loaded from inside an asar archive.
+asarUnpack:
+  - "**/*.node"
+# Bundled executables (resources/bin/<tool>/…) ship outside the asar, keep their modes and are signed with the app.
+extraResources:
+  - from: resources/bin
+    to: bin
+# The SQLite addon is an N-API prebuild that already loads in Electron; nothing to compile.
+npmRebuild: false
+electronLanguages:
+  - en
+mac:
+  target:
+    - target: dir
+      arch: arm64
+  category: public.app-category.productivity
+  icon: build/icon.icns
+  identity: "-"
+  hardenedRuntime: true
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  gatekeeperAssess: false
+  extendInfo:
+    LSApplicationCategoryType: public.app-category.productivity
+electronFuses:
+  runAsNode: false
+  enableCookieEncryption: true
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
+  grantFileProtocolExtraPrivileges: false

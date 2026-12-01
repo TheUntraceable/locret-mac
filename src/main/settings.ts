@@ -1,0 +1,70 @@
+import { readFileSync } from 'node:fs';
+import { AUTO_LOCK_OPTIONS, type Settings } from '../shared/types';
+import { AppError } from './errors';
+import { writePrivateFile } from './private-files';
+
+export const DEFAULT_SETTINGS: Settings = {
+  autoLockMinutes: 5,
+  defaultModelId: null,
+  recallEnabled: true,
+};
+
+const VALIDATORS: { [K in keyof Settings]: (value: unknown) => value is Settings[K] } = {
+  autoLockMinutes: (value): value is Settings['autoLockMinutes'] =>
+    (AUTO_LOCK_OPTIONS as readonly unknown[]).includes(value),
+  defaultModelId: (value): value is string | null => value === null || (typeof value === 'string' && value.length > 0),
+  recallEnabled: (value): value is boolean => typeof value === 'boolean',
+};
+
+/** Plain JSON, deliberately outside the vault: nothing stored here may describe chat content. */
+export class SettingsStore {
+  #settings: Settings;
+  readonly #listeners = new Set<(settings: Settings) => void>();
+
+  constructor(private readonly path: string) {
+    this.#settings = load(path);
+  }
+
+  get(): Settings {
+    return { ...this.#settings };
+  }
+
+  /** `patch` comes from the renderer, so it is validated key by key and rejected whole if any part is wrong. */
+  update(patch: unknown): Settings {
+    if (typeof patch !== 'object' || patch === null || Array.isArray(patch)) {
+      throw new AppError('invalid-request', 'Settings patch must be an object');
+    }
+    const next: Record<string, unknown> = { ...this.#settings };
+    for (const [key, value] of Object.entries(patch)) {
+      const valid = (VALIDATORS as Record<string, (value: unknown) => boolean>)[key];
+      if (!valid) throw new AppError('invalid-request', `Unknown setting ${key}`);
+      if (!valid(value)) throw new AppError('invalid-request', `Invalid value for ${key}`);
+      next[key] = value;
+    }
+    this.#settings = next as unknown as Settings;
+    writePrivateFile(this.path, `${JSON.stringify(this.#settings, null, 2)}\n`);
+    for (const listener of this.#listeners) listener(this.get());
+    return this.get();
+  }
+
+  onChange(listener: (settings: Settings) => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+}
+
+// A missing or hand-damaged file falls back field by field to defaults rather than failing launch.
+function load(path: string): Settings {
+  let stored: Record<string, unknown> = {};
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
+    if (typeof parsed === 'object' && parsed !== null) stored = parsed as Record<string, unknown>;
+  } catch {
+    return { ...DEFAULT_SETTINGS };
+  }
+  const settings: Record<string, unknown> = { ...DEFAULT_SETTINGS };
+  for (const [key, valid] of Object.entries(VALIDATORS)) {
+    if (key in stored && (valid as (value: unknown) => boolean)(stored[key])) settings[key] = stored[key];
+  }
+  return settings as unknown as Settings;
+}

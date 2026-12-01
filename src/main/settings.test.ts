@@ -1,0 +1,34 @@
+import { statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { DEFAULT_SETTINGS, SettingsStore } from './settings';
+import { tempDirs } from './test/helpers';
+
+const tempDir = tempDirs();
+
+describe('settings', () => {
+  it('starts from defaults and persists valid updates owner-only', () => {
+    const path = join(tempDir(), 'settings.json');
+    const store = new SettingsStore(path);
+    expect(store.get()).toEqual(DEFAULT_SETTINGS);
+    expect(store.update({ autoLockMinutes: null })).toMatchObject({ autoLockMinutes: null });
+    expect(new SettingsStore(path).get().autoLockMinutes).toBeNull();
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+  });
+
+  it.each([[{ autoLockMinutes: 7 }], [{ recallEnabled: 'yes' }], [{ unknown: true }], [null], [['autoLockMinutes']]])(
+    'rejects %j whole',
+    (patch) => {
+      const path = join(tempDir(), 'settings.json');
+      const store = new SettingsStore(path);
+      expect(() => store.update(patch)).toThrow();
+      expect(store.get()).toEqual(DEFAULT_SETTINGS);
+    },
+  );
+
+  it('keeps valid fields from a damaged file', () => {
+    const path = join(tempDir(), 'settings.json');
+    writeFileSync(path, JSON.stringify({ autoLockMinutes: 15, recallEnabled: 'garbage' }));
+    expect(new SettingsStore(path).get()).toEqual({ ...DEFAULT_SETTINGS, autoLockMinutes: 15 });
+  });
+});
