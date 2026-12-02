@@ -6,7 +6,7 @@ import { createChat } from '../state/conversations';
 import { holdIncognito, incognito } from '../state/incognito';
 import { models, useChatModels } from '../state/models';
 import { settings as appSettings } from '../state/settings';
-import { openChat } from '../state/ui';
+import { openChat, ui } from '../state/ui';
 
 export const DEFAULT_CHAT_SETTINGS: ChatSettings = {
   modelId: null,
@@ -61,6 +61,12 @@ export function useChosenModel(settings: ChatSettings): ModelChoice {
   return chosenModel(settings, defaultModelId, loadedModelId, installed);
 }
 
+/** The project the new chat on screen will be made in, if any. */
+export function newChatProject(): Id | null {
+  const { route } = ui.get();
+  return route.name === 'chat' && route.chatId === null ? (route.projectId ?? null) : null;
+}
+
 /** Whether the chosen model thinks before answering in this chat. */
 export const thinkingOn = (settings: ChatSettings) => settings.thinking !== false;
 
@@ -70,7 +76,12 @@ export const thinkingOn = (settings: ChatSettings) => settings.thinking !== fals
  */
 export async function ensureChat(chatId: Id | null, extra: Partial<ChatSettings> = {}): Promise<Id | null> {
   if (chatId) return chatId;
-  const chat = await createChat({ ...newChatSettings.get(), ...extra }, incognito.get().pending);
+  const projectId = newChatProject();
+  const chat = await createChat(
+    { ...newChatSettings.get(), ...extra },
+    incognito.get().pending && !projectId,
+    projectId ?? undefined,
+  );
   if (!chat) return null;
   if (chat.incognito) holdIncognito(chat.id);
   newChatSettings.set({});

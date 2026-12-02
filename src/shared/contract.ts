@@ -25,6 +25,9 @@ import type {
   ModelKind,
   ModelRuntimeState,
   Page,
+  Project,
+  ProjectChanged,
+  ProjectPatch,
   SearchIndexStatus,
   SearchResults,
   Settings,
@@ -73,8 +76,8 @@ export interface RequestMap {
 
   'chats:list': Request<{ filter: ChatListFilter; cursor?: string; limit?: number }, Page<ChatSummary>>;
   'chats:get': Request<{ chatId: Id }, Chat>;
-  /** An incognito chat replaces any incognito chat main still holds. */
-  'chats:create': Request<{ settings?: Partial<ChatSettings>; incognito?: boolean }, Chat>;
+  /** An incognito chat replaces any incognito chat main still holds, and cannot be made in a project. */
+  'chats:create': Request<{ settings?: Partial<ChatSettings>; incognito?: boolean; projectId?: Id }, Chat>;
   'chats:update': Request<{ chatId: Id; patch: ChatPatch }, Chat>;
   /** For an incognito chat, discards it and everything in it. */
   'chats:delete': Request<{ chatId: Id }, undefined>;
@@ -110,6 +113,15 @@ export interface RequestMap {
 
   'instructions:get': Request<undefined, { text: string }>;
   'instructions:set': Request<{ text: string }, { text: string }>;
+
+  /** Every project, by name. */
+  'projects:list': Request<undefined, Project[]>;
+  'projects:create': Request<{ name: string; instructions?: string }, Project>;
+  'projects:update': Request<{ projectId: Id; patch: ProjectPatch }, Project>;
+  /** Its chats go back to Recents, or with `deleteChats` are deleted with it. */
+  'projects:delete': Request<{ projectId: Id; deleteChats?: boolean }, undefined>;
+  /** A project's chats that have messages and are not archived, newest first; starred ones included. */
+  'projects:chats': Request<{ projectId: Id; cursor?: string; limit?: number }, Page<ChatSummary>>;
 }
 
 /** Every main → renderer event. */
@@ -123,6 +135,7 @@ export interface EventMap {
   'downloads:changed': Download;
 
   'chats:changed': ChatChanged;
+  'projects:changed': ProjectChanged;
 
   'generation:delta': GenerationDelta;
   'generation:recall': GenerationRecall;
@@ -185,6 +198,11 @@ export const REQUEST_CHANNELS = Object.keys({
   'memory:delete': 1,
   'instructions:get': 1,
   'instructions:set': 1,
+  'projects:list': 1,
+  'projects:create': 1,
+  'projects:update': 1,
+  'projects:delete': 1,
+  'projects:chats': 1,
 } satisfies Record<RequestChannel, 1>) as RequestChannel[];
 
 export const EVENT_CHANNELS = Object.keys({
@@ -195,6 +213,7 @@ export const EVENT_CHANNELS = Object.keys({
   'downloads:progress': 1,
   'downloads:changed': 1,
   'chats:changed': 1,
+  'projects:changed': 1,
   'generation:delta': 1,
   'generation:recall': 1,
   'generation:memory-saved': 1,

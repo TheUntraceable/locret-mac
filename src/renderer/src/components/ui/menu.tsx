@@ -1,5 +1,6 @@
 import { ContextMenu } from '@base-ui/react/context-menu';
 import { Menu } from '@base-ui/react/menu';
+import { ChevronRight } from 'lucide-react';
 import type { ComponentProps, ReactNode } from 'react';
 
 export const POPUP_CLASS = 'pop rounded-card border border-border-2 bg-surface p-1 text-base text-fg outline-none';
@@ -48,6 +49,34 @@ export function MenuItem({ tone = 'default', hint, className = '', children, ...
       {children}
       {hint && <span className="ml-auto pl-4 text-faint text-xs">{hint}</span>}
     </Menu.Item>
+  );
+}
+
+/** An item that opens a menu of its own beside it; works inside context menus too. */
+export function MenuSubmenu({ label, children }: { label: ReactNode; children: ReactNode }) {
+  return (
+    <Menu.SubmenuRoot>
+      <Menu.SubmenuTrigger className={`${ITEM_CLASS} data-popup-open:bg-surface-3`}>
+        {label}
+        <ChevronRight size={14} strokeWidth={1.75} aria-hidden className="ml-auto" />
+      </Menu.SubmenuTrigger>
+      <Menu.Portal>
+        <Menu.Positioner
+          side="right"
+          align="start"
+          sideOffset={2}
+          alignOffset={-4}
+          collisionPadding={12}
+          className="z-40 outline-none"
+        >
+          <Menu.Popup
+            className={`${POPUP_CLASS} max-h-[min(360px,var(--available-height))] min-w-44 max-w-64 overflow-y-auto`}
+          >
+            {children}
+          </Menu.Popup>
+        </Menu.Positioner>
+      </Menu.Portal>
+    </Menu.SubmenuRoot>
   );
 }
 

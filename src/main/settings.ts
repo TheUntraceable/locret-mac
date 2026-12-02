@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { AUTO_LOCK_OPTIONS, type Settings } from '../shared/types';
+import { AUTO_LOCK_OPTIONS, PROJECT_LIMITS, type Settings } from '../shared/types';
 import { AppError } from './errors';
 import { writePrivateFile } from './private-files';
 
@@ -8,6 +8,7 @@ export const DEFAULT_SETTINGS: Settings = {
   defaultModelId: null,
   recallEnabled: true,
   sidebarCollapsed: false,
+  expandedProjects: [],
 };
 
 const VALIDATORS: { [K in keyof Settings]-?: (value: unknown) => value is Settings[K] } = {
@@ -16,6 +17,10 @@ const VALIDATORS: { [K in keyof Settings]-?: (value: unknown) => value is Settin
   defaultModelId: (value): value is string | null => value === null || (typeof value === 'string' && value.length > 0),
   recallEnabled: (value): value is boolean => typeof value === 'boolean',
   sidebarCollapsed: (value): value is boolean => typeof value === 'boolean',
+  expandedProjects: (value): value is string[] =>
+    Array.isArray(value) &&
+    value.length <= PROJECT_LIMITS.count &&
+    value.every((id) => typeof id === 'string' && id.length > 0 && id.length <= 100),
 };
 
 /** Plain JSON, deliberately outside the vault: nothing stored here may describe chat content. */

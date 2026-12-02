@@ -37,6 +37,7 @@ describe('migration', () => {
     raw.exec(`
       DROP TABLE chunks_fts; DROP TABLE chunk_vectors; DROP TABLE recalls; DROP TABLE memories; DROP TABLE chunks;
       ALTER TABLE chats DROP COLUMN thinking;
+      DROP INDEX chats_project; ALTER TABLE chats DROP COLUMN project_id; DROP TABLE projects;
     `);
     raw.pragma('user_version = 2');
     const shipped = new Database(':memory:');
@@ -52,7 +53,7 @@ describe('migration', () => {
     h.runtime.embeddingState = 'stopped';
     h.embedder.model = 'test/embedder@1';
     await h.vault.unlock();
-    expect(h.vault.database.pragma('user_version', { simple: true })).toBe(3);
+    expect(h.vault.database.pragma('user_version', { simple: true })).toBe(4);
     expect((await h.call('chats:get', { chatId: chat.id })).settings.thinking).toBeNull();
     const path = await h.call('messages:path', { chatId: chat.id });
     expect(path.messages.map((message) => message.content)).toEqual([

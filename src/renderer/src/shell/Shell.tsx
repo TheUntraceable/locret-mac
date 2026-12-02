@@ -5,6 +5,7 @@ import { on } from '../ipc';
 import { actionForKey } from '../lib/actions';
 import { useStore } from '../lib/store';
 import { ModelsScreen } from '../models/ModelsScreen';
+import { ProjectView } from '../projects/ProjectView';
 import { SettingsScreen } from '../settings/SettingsScreen';
 import { discardIncognito, incognito, stayIncognito } from '../state/incognito';
 import { generationFor } from '../state/live';
@@ -62,7 +63,8 @@ export default function Shell() {
     <div className="flex h-full">
       {!collapsed && <Sidebar />}
       <main className="@container flex min-w-0 flex-1 flex-col">
-        {route.name === 'chat' && <ChatView chatId={route.chatId} />}
+        {route.name === 'chat' && <ChatView chatId={route.chatId} projectId={route.projectId ?? null} />}
+        {route.name === 'project' && <ProjectView projectId={route.projectId} />}
         {route.name === 'models' && <ModelsScreen />}
         {route.name === 'settings' && <SettingsScreen section={route.section} />}
       </main>

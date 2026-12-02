@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest';
-import type { ChatSummary, MessageSearchHit } from '../../../shared/types';
+import type { ChatSummary, MessageSearchHit, Project } from '../../../shared/types';
 import type { Action } from '../lib/actions';
-import { activeIndex, matchingChats, namesAction, withoutTitleEchoes } from './palette';
+import { activeIndex, matchingChats, matchingProjects, namesAction, withoutTitleEchoes } from './palette';
 
 const chat = (id: string, title: string, updatedAt: number, archived = false): ChatSummary => ({
   id,
@@ -102,5 +102,33 @@ describe('commands named in the query', () => {
     expect(namesAction(actions, 'preferences')).toBe(false);
     expect(namesAction(actions, 'lock code')).toBe(false);
     expect(namesAction([], 'lock')).toBe(false);
+  });
+});
+
+describe('projects in the palette', () => {
+  const project = (id: string, name: string, updatedAt: number): Project => ({
+    id,
+    name,
+    instructions: '',
+    chatCount: 0,
+    createdAt: 0,
+    updatedAt,
+  });
+  const all = [
+    project('garden', 'Garden rebuild', 1),
+    project('trip', 'Lisbon trip', 2),
+    project('road', 'Road trip to Wales', 3),
+  ];
+
+  test('names holding every word typed, those starting with the first word first', () => {
+    expect(matchingProjects(all, 'trip').map((p) => p.id)).toEqual(['road', 'trip']);
+    expect(matchingProjects(all, 'TRIP lis').map((p) => p.id)).toEqual(['trip']);
+    expect(matchingProjects(all, 'lisbon').map((p) => p.id)).toEqual(['trip']);
+  });
+
+  test('nothing typed, no projects; at most four', () => {
+    expect(matchingProjects(all, ' ')).toEqual([]);
+    const many = Array.from({ length: 7 }, (_, i) => project(`p${i}`, `Course ${i}`, i));
+    expect(matchingProjects(many, 'course')).toHaveLength(4);
   });
 });

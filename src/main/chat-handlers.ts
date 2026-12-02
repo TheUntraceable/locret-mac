@@ -1,6 +1,6 @@
 import { readFile, stat } from 'node:fs/promises';
 import { basename } from 'node:path';
-import { ATTACHMENT_LIMITS, type ChatListFilter, type ChatSettings, type Id } from '../shared/types';
+import { ATTACHMENT_LIMITS, type ChatListFilter, type ChatSettings, type Id, PROJECT_LIMITS } from '../shared/types';
 import { assertFileSize, prepareAttachment } from './chat/attachments';
 import type { Generations } from './chat/generation';
 import type { IncognitoChats } from './chat/incognito';
@@ -25,9 +25,10 @@ export interface ChatServices {
 const MAX_TITLE = 200;
 const MAX_MESSAGE = 500_000;
 const MAX_SYSTEM_PROMPT = 20_000;
-export const MAX_INSTRUCTIONS = 8_000;
+export const MAX_INSTRUCTIONS = PROJECT_LIMITS.instructionsChars;
 const MAX_ID = 100;
 const PAGE_LIMIT = 200;
+const INCOGNITO_PROJECT = 'An incognito chat can’t be in a project';
 const FILTERS: readonly ChatListFilter[] = ['recents', 'starred', 'archived'];
 
 export function registerChatHandlers(router: IpcRouter, services: ChatServices): void {
@@ -64,7 +65,12 @@ export function registerChatHandlers(router: IpcRouter, services: ChatServices):
       thinking: null,
       ...patch,
     };
-    if (!optional(request, 'incognito', (value) => boolean(value, 'incognito'))) return store.createChat(settings);
+    const projectId = optional(request, 'projectId', (value) => string(value, 'projectId', MAX_ID));
+    if (!optional(request, 'incognito', (value) => boolean(value, 'incognito'))) {
+      if (projectId !== undefined) store.getProject(projectId);
+      return store.createChat(settings, undefined, projectId ?? null);
+    }
+    if (projectId !== undefined) throw invalid(INCOGNITO_PROJECT);
     discardIncognito();
     return incognito.create(settings);
   });
@@ -72,13 +78,19 @@ export function registerChatHandlers(router: IpcRouter, services: ChatServices):
     const chatId = id(request, 'chatId');
     const patch = field(request, 'patch');
     if (!isObject(patch)) throw invalid('patch must be an object');
-    const known = ['title', 'starred', 'archived', 'settings', 'incognito'];
+    const known = ['title', 'starred', 'archived', 'settings', 'incognito', 'projectId'];
     for (const key of Object.keys(patch)) if (!known.includes(key)) throw invalid(`Unknown chat field ${key}`);
     const title = optional(patch, 'title', (value) => string(value, 'title', MAX_TITLE, true));
     const wanted = optional(patch, 'incognito', (value) => boolean(value, 'incognito'));
+    const projectId = optional(patch, 'projectId', (value) =>
+      nullable(value, () => string(value, 'projectId', MAX_ID)),
+    );
     const settings = patch.settings === undefined ? undefined : chatSettings(patch.settings, registry);
     let target = storeFor(chatId);
     const before = target.getChat(chatId);
+    const inProject = projectId === undefined ? Boolean(before.projectId) : projectId !== null;
+    if ((wanted ?? target.incognito) && inProject) throw invalid(INCOGNITO_PROJECT);
+    if (projectId) store.getProject(projectId);
     if (wanted !== undefined && wanted !== target.incognito) {
       if (before.activeLeafId !== null) {
         throw invalid('Only a new chat can change to or from incognito, before its first message is sent');
@@ -91,6 +103,7 @@ export function registerChatHandlers(router: IpcRouter, services: ChatServices):
       starred: optional(patch, 'starred', (value) => boolean(value, 'starred')),
       archived: optional(patch, 'archived', (value) => boolean(value, 'archived')),
       settings,
+      projectId,
     });
     if (before.activeLeafId !== null && !target.incognito) {
       const { settings: _settings, activeLeafId: _leaf, ...summary } = chat;
@@ -200,6 +213,61 @@ export function registerChatHandlers(router: IpcRouter, services: ChatServices):
     return { text: store.setInstructions(text.trim()) };
   });
 
+  router.handle('projects:list', () => store.listProjects());
+  router.handle('projects:create', (request) => {
+    const instructions = optional(request, 'instructions', (value) =>
+      string(value, 'instructions', MAX_INSTRUCTIONS, true),
+    );
+    const project = store.createProject(projectName(field(request, 'name')), instructions?.trim() ?? '');
+    router.emit('projects:changed', { projectId: project.id, change: 'created', project });
+    return project;
+  });
+  router.handle('projects:update', (request) => {
+    const projectId = id(request, 'projectId');
+    const patch = field(request, 'patch');
+    if (!isObject(patch)) throw invalid('patch must be an object');
+    for (const key of Object.keys(patch)) {
+      if (key !== 'name' && key !== 'instructions') throw invalid(`Unknown project field ${key}`);
+    }
+    const name = optional(patch, 'name', projectName);
+    const instructions = optional(patch, 'instructions', (value) =>
+      string(value, 'instructions', MAX_INSTRUCTIONS, true),
+    );
+    const project = store.updateProject(projectId, { name, instructions: instructions?.trim() });
+    router.emit('projects:changed', { projectId, change: 'updated', project });
+    return project;
+  });
+  router.handle('projects:delete', (request) => {
+    const projectId = id(request, 'projectId');
+    const deleteChats = optional(request, 'deleteChats', (value) => boolean(value, 'deleteChats')) ?? false;
+    store.getProject(projectId);
+    const chats = store.projectChats(projectId);
+    if (deleteChats) {
+      for (const chat of chats) {
+        generations.cancelChat(chat.id);
+        search.forgetChat(chat.id);
+      }
+    }
+    store.deleteProject(projectId, deleteChats);
+    for (const chat of chats) {
+      if (!chat.listed) continue;
+      router.emit(
+        'chats:changed',
+        deleteChats
+          ? { chatId: chat.id, change: 'deleted', chat: null }
+          : { chatId: chat.id, change: 'updated', chat: store.summary(chat.id) },
+      );
+    }
+    router.emit('projects:changed', { projectId, change: 'deleted', project: null });
+    return undefined;
+  });
+  router.handle('projects:chats', (request) => {
+    const projectId = id(request, 'projectId');
+    store.getProject(projectId);
+    const cursor = optional(request, 'cursor', (value) => string(value, 'cursor', 1000));
+    return store.listProjectChats(projectId, cursor ?? null, limit(request, 50));
+  });
+
   /**
    * A chat nothing has been sent in yet moves between the vault and incognito with its settings and the
    * files already added to it, ids kept, so the draft showing them still holds. Returns its new store.
@@ -264,6 +332,18 @@ function chatSettings(value: unknown, registry: Pick<ModelRegistry, 'get'>): Par
   const thinking = optional(value, 'thinking', (raw) => nullable(raw, () => boolean(raw, 'thinking')));
   if (thinking !== undefined) settings.thinking = thinking;
   return settings;
+}
+
+/** One line, trimmed: a name is shown in lists and menus. */
+function projectName(value: unknown): string {
+  const name = string(value, 'name', PROJECT_LIMITS.nameChars * 2)
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!name) throw invalid('A project needs a name');
+  if (name.length > PROJECT_LIMITS.nameChars) {
+    throw invalid(`A project name can be at most ${PROJECT_LIMITS.nameChars} characters`);
+  }
+  return name;
 }
 
 function messageBody(request: unknown): { content: string; attachmentIds: Id[] } {

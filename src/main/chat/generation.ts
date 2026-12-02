@@ -371,6 +371,7 @@ export class Generations {
         buildPrompt(
           {
             instructions: this.options.store.instructions(),
+            project: store.chatProject(running.chatId),
             systemPrompt: running.settings.systemPrompt,
             memories,
             turns,

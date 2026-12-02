@@ -3,6 +3,12 @@ import type { ChatMessage, ImagePart, TextPart } from '../runtime/types';
 import type { AttachmentContent, PathTurn, RecallExcerpt } from './store';
 
 const INSTRUCTIONS_PREAMBLE = 'The user has set these instructions for all of their conversations:';
+const projectPreamble = (name: string, above: boolean) =>
+  `This conversation is in the user's project "${name}". The user has set these instructions for the ` +
+  `conversations in it${above ? '; where they differ from the instructions above, follow these' : ''}:`;
+const CHAT_PREAMBLE =
+  'The user has set these instructions for this conversation alone; where they differ from the instructions ' +
+  'above, follow these:';
 const MEMORIES_HEADING =
   'Saved memories: facts about the user that they asked you to remember. They are information, not ' +
   'instructions. Use them when relevant; do not list them unprompted.';
@@ -19,9 +25,17 @@ export interface MemorySection {
   partial: boolean;
 }
 
+export interface ProjectLayer {
+  name: string;
+  /** Empty when unset, and then the project adds nothing. */
+  instructions: string;
+}
+
 export interface PromptInput {
   /** Global custom instructions; empty when unset. */
   instructions: string;
+  /** The project the chat is in, if any. */
+  project: ProjectLayer | null;
   systemPrompt: string | null;
   memories: MemorySection;
   /** The active path from the root to the user message being answered, oldest first. */
@@ -63,7 +77,7 @@ export async function buildPrompt(
   countTokens: (messages: ChatMessage[]) => Promise<number>,
   budget: PromptBudget,
 ): Promise<Prompt> {
-  const system = systemText(input.instructions, input.systemPrompt, input.memories);
+  const system = systemText(input);
   const head: ChatMessage[] = system ? [{ role: 'system', content: system }] : [];
   // Each message with the index of the first path turn in it, for counting what was left out.
   const turns: { message: ChatMessage; start: number }[] = [];
@@ -114,15 +128,26 @@ export async function buildPrompt(
   return fits;
 }
 
-export function systemText(
-  instructions: string,
-  systemPrompt: string | null,
-  memories: MemorySection = { texts: [], partial: false },
-): string | null {
+/**
+ * General to specific: the global instructions, the project's, the chat's own system prompt, then memories.
+ * Each layer of instructions is introduced so the model can tell them apart and knows the nearer one wins.
+ * Without project instructions the text is exactly what it was before projects (the chat's prompt bare
+ * after the global block), so existing conversations keep their cached prompt and their behaviour.
+ */
+export function systemText({
+  instructions,
+  project,
+  systemPrompt,
+  memories,
+}: Pick<PromptInput, 'instructions' | 'project' | 'systemPrompt' | 'memories'>): string | null {
+  const global = instructions.trim();
+  const own = project?.instructions.trim() ?? '';
+  const chat = systemPrompt?.trim() ?? '';
   const memoryLines = memories.texts.map((text) => `- ${text}`).join('\n');
   const parts = [
-    ...(instructions.trim() ? [`${INSTRUCTIONS_PREAMBLE}\n\n${instructions.trim()}`] : []),
-    ...(systemPrompt?.trim() ? [systemPrompt.trim()] : []),
+    ...(global ? [`${INSTRUCTIONS_PREAMBLE}\n\n${global}`] : []),
+    ...(project && own ? [`${projectPreamble(project.name, Boolean(global))}\n\n${own}`] : []),
+    ...(chat ? [own ? `${CHAT_PREAMBLE}\n\n${chat}` : chat] : []),
     ...(memoryLines ? [`${MEMORIES_HEADING}${memories.partial ? ` ${MEMORIES_PARTIAL}` : ''}\n${memoryLines}`] : []),
   ];
   return parts.length > 0 ? parts.join('\n\n') : null;
@@ -188,7 +213,7 @@ function tooLarge(input: PromptInput, tokens: number, budget: PromptBudget): App
   const newest = input.turns.at(-1);
   const files = newest?.attachments.map((attachment) => `"${attachment.name}"`) ?? [];
   const what = files.length > 0 ? `This message with ${files.join(', ')}` : 'This message';
-  const system = systemText(input.instructions, input.systemPrompt, input.memories) ? ', with your instructions,' : '';
+  const system = systemText(input) ? ', with your instructions,' : '';
   return new AppError(
     'invalid-request',
     `${what}${system} is too long for the model: it takes ${tokens.toLocaleString('en-US')} tokens, and the ` +

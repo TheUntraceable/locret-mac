@@ -1,7 +1,7 @@
 import { Dialog } from '@base-ui/react/dialog';
-import { ArrowRight, CornerDownLeft, MessageSquare, Search, SquareSlash } from 'lucide-react';
+import { ArrowRight, CornerDownLeft, Folder, MessageSquare, Search, SquareSlash } from 'lucide-react';
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { ChatSummary, MessageSearchHit, SearchMatch, SearchResults } from '../../../shared/types';
+import type { ChatSummary, Id, MessageSearchHit, SearchMatch, SearchResults } from '../../../shared/types';
 import { ICON, ICON_SM } from '../components/ui/icon';
 import { Kbd } from '../components/ui/kbd';
 import { call, errorMessage } from '../ipc';
@@ -11,9 +11,10 @@ import { useStore } from '../lib/store';
 import { chats } from '../state/chats';
 import { focusMessage } from '../state/conversations';
 import { loadSearchStatus, models } from '../state/models';
+import { projects } from '../state/projects';
 import { navigate, openChat, setPaletteOpen, ui } from '../state/ui';
 import { ACTIONS } from './commands';
-import { activeIndex, matchingChats, namesAction, withoutTitleEchoes } from './palette';
+import { activeIndex, matchingChats, matchingProjects, namesAction, withoutTitleEchoes } from './palette';
 
 interface Item {
   key: string;
@@ -37,7 +38,11 @@ export function SearchPalette() {
     <Dialog.Root open={open} onOpenChange={setPaletteOpen}>
       <Dialog.Portal>
         <Dialog.Backdrop className="fixed inset-0 z-50 bg-bg/60 transition-opacity duration-(--duration-fast) data-ending-style:opacity-0 data-starting-style:opacity-0" />
-        <Dialog.Popup className="pop fixed top-[12vh] left-1/2 z-50 flex max-h-[min(560px,76vh)] w-[min(640px,calc(100vw-32px))] -translate-x-1/2 flex-col overflow-hidden rounded-card border border-border-2 bg-surface text-fg outline-none [--transform-origin:top]">
+        {/* Not back to where focus was when New project has put it in the sidebar's name field. */}
+        <Dialog.Popup
+          finalFocus={() => !ui.get().creatingProject}
+          className="pop fixed top-[12vh] left-1/2 z-50 flex max-h-[min(560px,76vh)] w-[min(640px,calc(100vw-32px))] -translate-x-1/2 flex-col overflow-hidden rounded-card border border-border-2 bg-surface text-fg outline-none [--transform-origin:top]"
+        >
           <Dialog.Title className="sr-only">Search</Dialog.Title>
           {open && <Palette />}
         </Dialog.Popup>
@@ -52,7 +57,8 @@ function Palette() {
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const list = useRef<HTMLDivElement>(null);
   const listId = useId();
-  const { byId, lists } = useStore(chats, (state) => state);
+  const { byId, lists, projects: projectLists } = useStore(chats, (state) => state);
+  const projectItems = useStore(projects, (state) => state.items);
   const index = useStore(models, (state) => state.search);
   const trimmed = query.trim();
   const meaning = index.status === 'ready' ? index.value.embeddingModel : null;
@@ -112,6 +118,8 @@ function Palette() {
     );
     const commandFirst = namesAction(matched, trimmed);
     if (commandFirst) out.push(...actionItems);
+    const projectName = (projectId: Id | null | undefined) =>
+      projectId ? projectItems.find((project) => project.id === projectId)?.name : undefined;
     const chatItem = (chat: ChatSummary, group: string): Item => ({
       key: `chat-${chat.id}`,
       group,
@@ -123,18 +131,41 @@ function Palette() {
         <>
           <MessageSquare {...ICON} className="shrink-0 text-faint" />
           <span className="flex-1 truncate">{chat.title}</span>
+          <InProject name={projectName(chat.projectId)} />
         </>
       ),
     });
 
     if (!trimmed) {
-      const recent = [...lists.starred.ids, ...lists.recents.ids]
+      const recent = [
+        ...new Set([
+          ...lists.starred.ids,
+          ...lists.recents.ids,
+          ...Object.values(projectLists).flatMap((list) => list.ids),
+        ]),
+      ]
         .map((id) => byId[id])
         .filter((chat): chat is ChatSummary => chat !== undefined)
         .sort((a, b) => b.updatedAt - a.updatedAt)
         .slice(0, 5);
       for (const chat of recent) out.push(chatItem(chat, 'Recent chats'));
     } else {
+      for (const project of matchingProjects(projectItems, trimmed)) {
+        out.push({
+          key: `project-${project.id}`,
+          group: 'Projects',
+          run: () => {
+            close();
+            navigate({ name: 'project', projectId: project.id });
+          },
+          content: (
+            <>
+              <Folder {...ICON} className="shrink-0 text-faint" />
+              <span className="flex-1 truncate">{project.name}</span>
+            </>
+          ),
+        });
+      }
       const found = results?.chats.map((hit) => hit.chat) ?? [];
       const listed = matchingChats(Object.values(byId), trimmed, found);
       for (const chat of listed) out.push(chatItem(chat, 'Chats'));
@@ -147,13 +178,13 @@ function Palette() {
             openChat(hit.chatId);
             void focusMessage(hit.chatId, hit.messageId);
           },
-          content: <MessageHit hit={hit} />,
+          content: <MessageHit hit={hit} project={projectName(hit.projectId)} />,
         });
       }
     }
     if (!commandFirst) out.push(...actionItems);
     return out;
-  }, [trimmed, byId, lists, results]);
+  }, [trimmed, byId, lists, projectLists, projectItems, results]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new query starts again from the top
   useEffect(() => setActiveKey(null), [trimmed]);
@@ -179,7 +210,7 @@ function Palette() {
           autoFocus
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          placeholder="Search chats and messages, or type a command"
+          placeholder="Search chats, projects and messages, or type a command"
           role="combobox"
           aria-expanded="true"
           aria-controls={listId}
@@ -228,7 +259,7 @@ function Palette() {
           <p className="px-2.5 py-2 text-danger-fg text-sm">Couldn’t search inside messages. {search.error}</p>
         )}
         {nothing && search.status !== 'error' && (
-          <p className="px-2.5 pt-3 pb-2 text-muted text-sm">No chats or messages match “{trimmed}”.</p>
+          <p className="px-2.5 pt-3 pb-2 text-muted text-sm">No chats, projects or messages match “{trimmed}”.</p>
         )}
         {items.map((item, i) => (
           <div key={item.key}>
@@ -267,7 +298,11 @@ function Palette() {
 
 const MATCH_LABEL: Record<SearchMatch, string> = { keyword: 'Words', semantic: 'Meaning', both: 'Words and meaning' };
 
-function MessageHit({ hit }: { hit: MessageSearchHit }) {
+function InProject({ name }: { name: string | undefined }) {
+  return name ? <span className="max-w-[40%] shrink-0 truncate text-faint text-xs">{name}</span> : null;
+}
+
+function MessageHit({ hit, project }: { hit: MessageSearchHit; project: string | undefined }) {
   const parts: ReactNode[] = [];
   let at = 0;
   for (const [start, end] of hit.highlights) {
@@ -284,7 +319,10 @@ function MessageHit({ hit }: { hit: MessageSearchHit }) {
   return (
     <div className="min-w-0 flex-1 py-0.5">
       <div className="flex items-center gap-2">
-        <span className="truncate text-fg-2 text-xs">{hit.chatTitle}</span>
+        <span className="truncate text-fg-2 text-xs">
+          {project && <span className="text-faint">{project} / </span>}
+          {hit.chatTitle}
+        </span>
         <span className="ml-auto shrink-0 text-2xs text-faint">{MATCH_LABEL[hit.match]}</span>
       </div>
       <div className="mt-0.5 line-clamp-2 text-muted">

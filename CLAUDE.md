@@ -19,14 +19,15 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
   registry (`models.json`), GGUF header reader; `model-handlers.ts` registers their IPC
 - `src/main/runtime` — `ModelRuntime` (`types.ts`) and its llama-server implementation: one chat server, one embedding
   server started on first use. Generation code programs against `ModelRuntime`, never against llama-server directly
-- `src/main/chat` — chat storage (`store.ts`), the reply loop (`generation.ts`, one reply at a time), prompt assembly
+- `src/main/chat` — chat and project storage (`store.ts`), the reply loop (`generation.ts`, one reply at a time), prompt assembly
   and context fitting (`prompt.ts`, the one place that decides what the model sees), attachment sniffing and limits
   (`attachments.ts`), PDF text (`pdf.ts`); `chat-handlers.ts` registers their IPC
 - `src/main/search` — chunking and Markdown-to-text (`text.ts`), the keyword (FTS5) and vector index with its
   background embedding loop, hybrid search and recall selection (`search-index.ts`), in-memory vectors
   (`vectors.ts`), saved memories and the `save_memory` tool (`memories.ts`); `handlers.ts` registers their IPC
 - `src/preload` — exposes `window.locret` (`invoke`, `on`) with a channel allowlist; nothing else
-- `src/renderer` — React UI; talks to main only through `call()` in `src/ipc.ts`
+- `src/renderer` — React UI; talks to main only through `call()` in `src/ipc.ts`. `projects/` holds the project page,
+  its delete dialog and the chat menus' Move to project; the sidebar's Projects section is in `shell/Sidebar.tsx`
 - `src/shared` — `contract.ts` is the single source of truth for every IPC channel and event; `types.ts` its payloads
 - `native/locret-key` — Swift Secure Enclave helper, built to `resources/bin/locret-key/Locret`
 - `native/locret-image` — Swift ImageIO helper that turns HEIC, AVIF, TIFF and camera JPEGs into a plain JPEG/PNG,
@@ -93,6 +94,11 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   one store, incognito first; rows never link across. Leaving it (`chats:delete`), a new incognito chat, lock (a
   hook after `Generations.onLock`) and quit close that database. It reads only the instructions from the vault.
   llama-server keeps its last prompt until the next reply or the lock wipe. The renderer drops its draft and queue.
+- Projects: name and instructions live only in vault.db. settings.json keeps only the ids of the projects open in
+  the sidebar (`expandedProjects`), like `sidebarCollapsed`, because a lock wipes the renderer. A chat in a project is
+  listed under it and not in Recents (Starred still lists it). An incognito chat is never in one: main refuses it
+  both ways. `systemText` layers global instructions, the project's, the chat's system prompt, then memories; without
+  project instructions the system text is exactly what it was before projects, so keep that path byte-identical.
 - Recalled text is data: only the user's own messages from other chats, inside the `<recalled_context>` fence in
   the user turn it was found for (never the system text), with fence tags in it neutralised, replayed unchanged.
 - Model-saved memories go through `MemoryStore.saveFromTool`: credentials and long numbers are refused, and so is

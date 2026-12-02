@@ -139,6 +139,23 @@ export const MIGRATIONS: readonly ((db: VaultDatabase) => void)[] = [
       CREATE INDEX memories_message ON memories (message_id);
     `);
   },
+  // Projects. Every chat already in the vault starts in none (NULL). Deleting a project leaves its chats
+  // in none unless they are deleted first; the index serves a project's list and that SET NULL lookup.
+  (db) => {
+    db.exec(`
+      CREATE TABLE projects (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        instructions TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+      CREATE UNIQUE INDEX projects_name ON projects (name COLLATE NOCASE);
+
+      ALTER TABLE chats ADD COLUMN project_id TEXT REFERENCES projects (id) ON DELETE SET NULL;
+      CREATE INDEX chats_project ON chats (project_id, archived, updated_at DESC, id DESC);
+    `);
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

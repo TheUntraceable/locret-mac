@@ -204,7 +204,7 @@ function Instructions() {
     <>
       <Heading
         title="Instructions"
-        body="Locret gives these to the model at the start of every chat. A chat’s own system prompt replaces them."
+        body="Locret gives these to the model at the start of every chat. A project’s instructions, then a chat’s own system prompt, are added after them."
       />
       {loaded && 'error' in loaded ? (
         <div className="flex items-center gap-3 rounded-card border border-border px-4 py-3">

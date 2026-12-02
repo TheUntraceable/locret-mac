@@ -132,9 +132,13 @@ export async function switchVersion(chatId: Id, message: Message, step: -1 | 1) 
   }
 }
 
-export async function createChat(settings: Partial<ChatSettings>, incognito = false): Promise<Chat | null> {
+export async function createChat(
+  settings: Partial<ChatSettings>,
+  incognito = false,
+  projectId?: Id,
+): Promise<Chat | null> {
   try {
-    const chat = await call('chats:create', { settings, incognito });
+    const chat = await call('chats:create', { settings, incognito, ...(projectId ? { projectId } : {}) });
     conversations.set((state) => ({ ...state, [chat.id]: blank(chat.id, chat) }));
     rememberChat(chat);
     return chat;

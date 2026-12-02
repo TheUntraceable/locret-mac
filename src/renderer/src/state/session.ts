@@ -14,6 +14,7 @@ import {
   setRuntime,
   setSearchStatus,
 } from './models';
+import { applyProjectChanged, loadProjects } from './projects';
 import { replyQueue } from './queue';
 import { loadSettings, setSettings } from './settings';
 import { openChat, ui } from './ui';
@@ -26,6 +27,7 @@ export function subscribeToMain(): () => void {
     on('downloads:progress', applyDownloadProgress),
     on('downloads:changed', applyDownloadChanged),
     on('chats:changed', applyChatChanged),
+    on('projects:changed', applyProjectChanged),
     on('generation:delta', pushDelta),
     on('generation:recall', applyRecall),
     on('generation:memory-saved', applyMemorySaved),
@@ -64,6 +66,7 @@ export async function loadSession({ land = true } = {}) {
     loadSettings(),
     loadChatList('starred'),
     loadChatList('recents'),
+    loadProjects(),
     loadInstalled(),
     loadRuntime(),
     loadDownloads(),
@@ -83,8 +86,8 @@ function landInContext() {
     openChat(running.chatId);
     return;
   }
-  const { byId, lists } = chats.get();
-  const latest = [...lists.starred.ids, ...lists.recents.ids]
+  const { byId, lists, projects } = chats.get();
+  const latest = [...lists.starred.ids, ...lists.recents.ids, ...Object.values(projects).flatMap((list) => list.ids)]
     .map((id) => byId[id])
     .filter((chat) => chat !== undefined)
     .sort((a, b) => b.updatedAt - a.updatedAt)[0];

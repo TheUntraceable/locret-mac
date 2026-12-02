@@ -195,6 +195,106 @@ export const scenarios = [
       await page.wait(400);
     },
   },
+  // Projects: none yet (only the way to add one), collapsed, open, and many.
+  { name: 'projects-none' },
+  { name: 'projects-collapsed', query: 'projects=some' },
+  { name: 'projects-expanded', query: 'projects=some&expanded=proj-garden' },
+  { name: 'projects-many', query: 'projects=many&expanded=proj-work,proj-money' },
+  {
+    name: 'project-new',
+    steps: async (page) => {
+      await page.click('[aria-label="New project"]');
+      await page.type('Japan in April');
+    },
+  },
+  {
+    name: 'project-page',
+    query: 'projects=some',
+    steps: async (page) => {
+      await page.click(row('Garden rebuild'));
+      await page.wait(400);
+    },
+  },
+  {
+    name: 'project-page-empty',
+    query: 'projects=many',
+    steps: async (page) => {
+      await page.click(row('House move in January'));
+      await page.wait(400);
+    },
+  },
+  {
+    name: 'project-move-menu',
+    query: 'projects=some',
+    steps: async (page) => {
+      await page.rightClick(row('Cover letter for the library job'));
+      await page.click({ text: 'Move to project', selector: '[role=menuitem]' });
+      await page.wait(300);
+    },
+  },
+  {
+    name: 'project-header-move-menu',
+    query: 'projects=some&expanded=proj-garden',
+    steps: async (page) => {
+      await openChat('Tomato seedlings getting leggy')(page);
+      await page.click('main header [aria-label="More"]');
+      await page.hover({ text: 'Move to project', selector: '[role=menuitem]' });
+      await page.wait(400);
+    },
+  },
+  {
+    name: 'project-moved',
+    query: 'projects=some&expanded=proj-lisbon',
+    steps: async (page) => {
+      await page.rightClick(row('Cover letter for the library job'));
+      await page.click({ text: 'Move to project', selector: '[role=menuitem]' });
+      await page.click({ text: 'Lisbon trip', selector: '[role=menuitem]' });
+      await page.wait(500);
+    },
+  },
+  {
+    name: 'project-delete',
+    query: 'projects=some',
+    steps: async (page) => {
+      await page.click(row('Garden rebuild'));
+      await page.click('main [aria-label="More"]');
+      await page.click({ text: 'Delete project…', selector: '[role=menuitem]' });
+      await page.wait(400);
+    },
+  },
+  {
+    name: 'project-delete-with-chats',
+    query: 'projects=some',
+    steps: async (page) => {
+      await page.click(row('Garden rebuild'));
+      await page.click('main [aria-label="More"]');
+      await page.click({ text: 'Delete project…', selector: '[role=menuitem]' });
+      await page.click({ text: 'Delete all 3 chats too', selector: 'label span' });
+      await page.wait(300);
+    },
+  },
+  {
+    name: 'project-chat',
+    query: 'projects=some&expanded=proj-garden',
+    steps: openChat('Tomato seedlings getting leggy'),
+  },
+  {
+    name: 'project-new-chat',
+    query: 'projects=some&expanded=proj-garden',
+    steps: async (page) => {
+      await page.hover(row('Garden rebuild'));
+      await page.click('[aria-label="New chat in Garden rebuild"]');
+    },
+  },
+  {
+    name: 'palette-project',
+    query: 'projects=some',
+    steps: async (page) => {
+      await page.key('k', ['meta']);
+      await page.type('garden');
+      await page.wait(900);
+    },
+  },
   {
     name: 'new-chat',
     steps: async (page) => {

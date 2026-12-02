@@ -45,6 +45,8 @@ export interface Settings {
   recallEnabled: boolean;
   /** A window preference, kept here because the renderer's own storage is wiped on every lock. */
   sidebarCollapsed?: boolean;
+  /** Projects shown open in the sidebar, kept for the same reason; random ids that say nothing of their contents. */
+  expandedProjects?: Id[];
 }
 
 // Models and downloads (installed list and files are unencrypted by design)
@@ -148,6 +150,8 @@ export interface ChatSummary {
   archived: boolean;
   createdAt: Timestamp;
   updatedAt: Timestamp;
+  /** The project it is filed in; null or absent for none. Listed under the project instead of Recents. */
+  projectId?: Id | null;
 }
 
 /** Null fields fall back to the model's or the app's defaults. */
@@ -180,6 +184,41 @@ export interface ChatPatch {
   settings?: Partial<ChatSettings>;
   /** Moves a chat nothing has been sent in yet into or out of incognito; refused after the first message. */
   incognito?: boolean;
+  /** Moves the chat into a project, or out of any with null. An incognito chat is never in one. */
+  projectId?: Id | null;
+}
+
+// Projects: related chats kept together, with instructions every chat in them gets.
+
+/** What main accepts; the renderer counts against the same numbers. */
+export const PROJECT_LIMITS = {
+  count: 100,
+  nameChars: 100,
+  instructionsChars: 8000,
+} as const;
+
+export interface Project {
+  id: Id;
+  /** Unique, ignoring case. */
+  name: string;
+  /** Given to the model in each of its chats, after the global instructions; empty when unset. */
+  instructions: string;
+  /** Its chats that have messages, archived ones included. */
+  chatCount: number;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface ProjectPatch {
+  name?: string;
+  instructions?: string;
+}
+
+export interface ProjectChanged {
+  projectId: Id;
+  change: 'created' | 'updated' | 'deleted';
+  /** Present for created/updated. */
+  project: Project | null;
 }
 
 // Messages form a tree: edits and retries create siblings under the same parent.
@@ -342,6 +381,8 @@ export interface ChatSearchHit {
 export interface MessageSearchHit {
   chatId: Id;
   chatTitle: string;
+  /** The chat's project, if it is in one. */
+  projectId?: Id | null;
   messageId: Id;
   role: MessageRole;
   snippet: string;

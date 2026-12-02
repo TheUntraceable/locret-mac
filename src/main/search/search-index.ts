@@ -343,7 +343,7 @@ export class SearchIndex {
 
     const db = this.options.db();
     const detail = db.prepare(
-      `SELECT c.text, m.id, m.role, m.chat_id, ch.title
+      `SELECT c.text, m.id, m.role, m.chat_id, ch.title, ch.project_id
        FROM chunks c JOIN messages m ON m.seq = c.message_seq JOIN chats ch ON ch.id = m.chat_id
        WHERE c.id = ?`,
     );
@@ -352,13 +352,14 @@ export class SearchIndex {
     for (const [, entry] of ranked) {
       if (messages.length >= limit) break;
       const row = detail.get(entry.chunkId) as
-        | { text: string; id: Id; role: MessageRole; chat_id: Id; title: string }
+        | { text: string; id: Id; role: MessageRole; chat_id: Id; title: string; project_id: Id | null }
         | undefined;
       // A message of a word or two ("Madrid", "OK") is close to every short query: found by keyword or not at all.
       if (!row || (!entry.keyword && row.text.length < SEARCH_SEMANTIC_MIN_CHARS)) continue;
       messages.push({
         chatId: row.chat_id,
         chatTitle: row.title,
+        projectId: row.project_id,
         messageId: row.id,
         role: row.role,
         ...snippet(row.text, terms),
@@ -373,7 +374,7 @@ export class SearchIndex {
     const rows = this.options
       .db()
       .prepare(
-        `SELECT id, title, title_is_custom, starred, archived, created_at, updated_at FROM chats
+        `SELECT id, title, title_is_custom, starred, archived, created_at, updated_at, project_id FROM chats
          WHERE active_leaf_id IS NOT NULL ORDER BY updated_at DESC, id DESC`,
       )
       .all() as {
@@ -384,6 +385,7 @@ export class SearchIndex {
       archived: number;
       created_at: number;
       updated_at: number;
+      project_id: Id | null;
     }[];
     const hits: ChatSearchHit[] = [];
     for (const row of rows) {
@@ -398,6 +400,7 @@ export class SearchIndex {
           archived: row.archived === 1,
           createdAt: row.created_at,
           updatedAt: row.updated_at,
+          projectId: row.project_id,
         },
       });
       if (hits.length >= limit) break;

@@ -60,7 +60,9 @@ function hasContent(chatId: Id | null): boolean {
  */
 export function holdNavigation(route: Route): boolean {
   const { pending, chatId } = incognito.get();
-  if ((!pending && chatId === null) || route.name !== 'chat' || route.chatId === chatId) return false;
+  // A new chat in a project is not the incognito one: no incognito chat is ever in a project.
+  const staying = route.name === 'chat' && route.chatId === chatId && !route.projectId;
+  if ((!pending && chatId === null) || route.name !== 'chat' || staying) return false;
   if (hasContent(chatId)) {
     incognito.set((state) => ({ ...state, leaving: route }));
     return true;

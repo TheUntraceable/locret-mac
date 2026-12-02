@@ -594,6 +594,39 @@ const SHORT_CHATS: [Id, string, string, string][] = [
   ],
 ];
 
+/** Projects for `?projects=some` (the first three) or `?projects=many`, with the chats filed in each. */
+export const SEED_PROJECTS: { id: Id; name: string; instructions: string; chats: Id[] }[] = [
+  {
+    id: 'proj-garden',
+    name: 'Garden rebuild',
+    instructions:
+      'South-facing garden in Leeds, heavy clay soil, about 8 by 12 metres. We want low upkeep and somewhere to grow tomatoes and herbs. Budget is £3,000 including tools.',
+    chats: ['chat-long', 'chat-tomato', 'chat-plant'],
+  },
+  {
+    id: 'proj-lisbon',
+    name: 'Lisbon trip',
+    instructions: 'Two adults, four days in March. Prices in euros. We like walking and would rather avoid taxis.',
+    chats: ['chat-lisbon-starred'],
+  },
+  {
+    id: 'proj-work',
+    name: 'Data pipeline at work',
+    instructions: 'Postgres 16, Python 3.12 and TypeScript. Show the code first, then explain it briefly.',
+    chats: ['chat-sql', 'chat-python', 'chat-git', 'chat-ts', 'chat-css'],
+  },
+  { id: 'proj-spanish', name: 'Spanish course', instructions: 'I am at A2 level.', chats: ['chat-spanish'] },
+  { id: 'proj-money', name: 'Money', instructions: '', chats: ['chat-budget', 'chat-mortgage', 'chat-tax'] },
+  { id: 'proj-move', name: 'House move in January', instructions: '', chats: [] },
+  {
+    id: 'proj-kitchen',
+    name: 'Cooking',
+    instructions: 'Vegetarian on weekdays.',
+    chats: ['chat-curry', 'chat-pancakes'],
+  },
+  { id: 'proj-puppy', name: 'Puppy', instructions: '', chats: ['chat-dog'] },
+];
+
 const ARCHIVED: [Id, string][] = [
   ['chat-old-1', 'Wedding speech draft'],
   ['chat-old-2', 'Fixing the dishwasher filter'],

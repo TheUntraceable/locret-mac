@@ -6,7 +6,9 @@ import { holdNavigation } from './incognito';
 export type SettingsSection = 'general' | 'instructions' | 'memory' | 'search' | 'vault' | 'about';
 
 export type Route =
-  | { name: 'chat'; chatId: Id | null }
+  /** `projectId` puts a new chat (chatId null) in that project. */
+  | { name: 'chat'; chatId: Id | null; projectId?: Id }
+  | { name: 'project'; projectId: Id }
   | { name: 'models' }
   | { name: 'settings'; section: SettingsSection };
 
@@ -19,6 +21,10 @@ interface UiState {
   sidebarCollapsed: boolean;
   /** The sidebar lists archived chats instead of starred and recent ones. */
   showingArchived: boolean;
+  /** Projects open in the sidebar, showing their chats. */
+  expandedProjects: Id[];
+  /** The sidebar shows the field that names a new project. */
+  creatingProject: boolean;
   paletteOpen: boolean;
   vaultDialog: VaultDialog;
 }
@@ -28,6 +34,8 @@ export const ui = createStore<UiState>({
   lastChat: null,
   sidebarCollapsed: false,
   showingArchived: false,
+  expandedProjects: [],
+  creatingProject: false,
   paletteOpen: false,
   vaultDialog: null,
 });
@@ -57,6 +65,25 @@ export function toggleSidebar() {
   restoreSidebar(sidebarCollapsed);
   call('settings:update', { sidebarCollapsed }).catch(() => {});
 }
+
+export const restoreExpandedProjects = (expandedProjects: Id[]) => ui.set((state) => ({ ...state, expandedProjects }));
+
+/** Kept in main's settings like the sidebar's own state, and as quietly. */
+export function expandProject(projectId: Id, expanded: boolean) {
+  const current = ui.get().expandedProjects;
+  if (current.includes(projectId) === expanded) return;
+  const expandedProjects = expanded ? [...current, projectId] : current.filter((id) => id !== projectId);
+  restoreExpandedProjects(expandedProjects);
+  call('settings:update', { expandedProjects }).catch(() => {});
+}
+
+/** Shows the sidebar's new-project field, bringing the sidebar back first if it was hidden. */
+export function startNewProject() {
+  if (ui.get().sidebarCollapsed) toggleSidebar();
+  ui.set((state) => ({ ...state, showingArchived: false, creatingProject: true, paletteOpen: false }));
+}
+
+export const stopNewProject = () => ui.set((state) => ({ ...state, creatingProject: false }));
 
 export const setPaletteOpen = (paletteOpen: boolean) => ui.set((state) => ({ ...state, paletteOpen }));
 export const setShowingArchived = (showingArchived: boolean) => ui.set((state) => ({ ...state, showingArchived }));

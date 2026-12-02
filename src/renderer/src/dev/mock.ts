@@ -22,6 +22,7 @@ import type {
   MessagePathPage,
   ModelFit,
   ModelRuntimeState,
+  Project,
   SearchIndexStatus,
   Settings,
   VaultState,
@@ -34,6 +35,7 @@ import {
   MODELS,
   REASONING_PLANS,
   REPLIES,
+  SEED_PROJECTS,
   type SeedAttachment,
   type SeedMessage,
   stats,
@@ -100,12 +102,30 @@ export async function installMock(params: URLSearchParams): Promise<void> {
     params.get('downloads') === 'none' ? [] : seed.downloads.map((d) => [d.id, d]),
   );
   let memory: MemoryItem[] = seed.memory;
+  // `projects=some` files a few seeded chats in three projects; `projects=many` adds five more.
+  const projectsParam = params.get('projects');
+  const seededProjects =
+    projectsParam === 'many' ? SEED_PROJECTS : projectsParam === 'some' ? SEED_PROJECTS.slice(0, 3) : [];
+  const projects = new Map<Id, Omit<Project, 'chatCount'>>(
+    seededProjects.map(({ id, name, instructions }, i) => [
+      id,
+      { id, name, instructions, createdAt: ago(40 - i), updatedAt: ago(10 - i) },
+    ]),
+  );
+  for (const { id, chats: filed } of seededProjects) {
+    for (const chatId of filed) {
+      const chat = chats.get(chatId);
+      if (chat) chats.set(chatId, { ...chat, projectId: id });
+    }
+  }
   let instructions =
     'Answer briefly, with the conclusion first. Use metric units and British spelling. When I ask for a recipe, give quantities for two.';
   let settings: Settings = {
     autoLockMinutes: 15,
     defaultModelId: installed.some((m) => m.id === MODELS.qwen.id) ? MODELS.qwen.id : null,
     recallEnabled: true,
+    // `expanded=proj-garden,proj-work` opens those projects in the sidebar.
+    expandedProjects: (params.get('expanded') ?? '').split(',').filter(Boolean),
   };
   let runtime: ModelRuntimeState = settings.defaultModelId
     ? { status: 'loaded', modelId: settings.defaultModelId, contextLength: 16_384, error: null }
@@ -572,6 +592,31 @@ export async function installMock(params: URLSearchParams): Promise<void> {
 
   const visibleChats = () => [...chats.values()].filter((c) => !c.archived && !c.incognito);
 
+  function projectOut(project: Omit<Project, 'chatCount'>): Project {
+    const chatCount = [...chats.values()].filter((c) => c.projectId === project.id && c.activeLeafId !== null).length;
+    return { ...project, chatCount };
+  }
+
+  function requireProject(projectId: Id) {
+    const project = projects.get(projectId);
+    if (!project) throw new MockError('not-found', 'That project no longer exists.');
+    return project;
+  }
+
+  function projectName(raw: string, except: Id | null) {
+    const name = raw.replace(/\s+/g, ' ').trim();
+    if (!name) throw new MockError('invalid-request', 'A project needs a name');
+    const taken = [...projects.values()].find((p) => p.id !== except && p.name.toLowerCase() === name.toLowerCase());
+    if (taken) throw new MockError('invalid-request', `You already have a project called “${name}”`);
+    return name;
+  }
+
+  function listPage(all: Chat[], cursor: string | undefined, limit: number) {
+    const offset = Number(cursor ?? 0);
+    const items = all.slice(offset, offset + limit).map(summary);
+    return { items, nextCursor: offset + limit < all.length ? String(offset + limit) : null };
+  }
+
   const handlers: Handlers = {
     'vault:status': () => {
       const prompt = autoPrompt;
@@ -706,19 +751,19 @@ export async function installMock(params: URLSearchParams): Promise<void> {
 
     'chats:list': ({ filter, cursor, limit = 30 }) => {
       const matches: Record<ChatListFilter, (chat: Chat) => boolean> = {
-        recents: (c) => !c.archived && !c.starred,
+        recents: (c) => !c.archived && !c.starred && !c.projectId,
         starred: (c) => !c.archived && c.starred,
         archived: (c) => c.archived,
       };
       const all = [...chats.values()]
         .filter((chat) => chat.activeLeafId !== null && !chat.incognito && matches[filter](chat))
         .sort((a, b) => b.updatedAt - a.updatedAt);
-      const offset = Number(cursor ?? 0);
-      const items = all.slice(offset, offset + limit).map(summary);
-      return { items, nextCursor: offset + limit < all.length ? String(offset + limit) : null };
+      return listPage(all, cursor, limit);
     },
     'chats:get': ({ chatId }) => requireChat(chatId),
-    'chats:create': ({ settings: chatSettings, incognito }) => {
+    'chats:create': ({ settings: chatSettings, incognito, projectId }) => {
+      if (projectId && incognito) throw new MockError('invalid-request', 'An incognito chat can’t be in a project');
+      if (projectId) requireProject(projectId);
       // As main holds it: one incognito chat at a time, never listed or searched.
       if (incognito) for (const held of [...chats.values()]) if (held.incognito) chats.delete(held.id);
       const at = Date.now();
@@ -740,6 +785,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
           ...chatSettings,
         },
         activeLeafId: null,
+        projectId: projectId ?? null,
         ...(incognito ? { incognito: true } : {}),
       };
       // Announced with its first message; a chat nothing is sent in is never listed.
@@ -754,8 +800,13 @@ export async function installMock(params: URLSearchParams): Promise<void> {
           'Only a new chat can change to or from incognito, before its first message is sent',
         );
       }
+      if (patch.projectId && (chat.incognito || patch.incognito)) {
+        throw new MockError('invalid-request', 'An incognito chat can’t be in a project');
+      }
+      if (patch.projectId) requireProject(patch.projectId);
       const next: Chat = {
         ...chat,
+        ...(patch.projectId === undefined ? {} : { projectId: patch.projectId }),
         ...(patch.incognito === undefined ? {} : { incognito: patch.incognito || undefined }),
         ...(patch.title !== undefined ? { title: patch.title, titleIsCustom: true } : {}),
         ...(patch.starred !== undefined ? { starred: patch.starred } : {}),
@@ -894,6 +945,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
           hits.set(message.id, {
             chatId: chat.id,
             chatTitle: chat.title,
+            projectId: chat.projectId ?? null,
             messageId: message.id,
             role: message.role,
             ...snippetAround(message.content, at, words),
@@ -918,6 +970,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
             hits.set(message.id, {
               chatId: chat.id,
               chatTitle: chat.title,
+              projectId: chat.projectId ?? null,
               messageId: message.id,
               role: message.role,
               ...snippetAround(message.content, Math.max(0, lower.indexOf(term)), [term]),
@@ -963,6 +1016,64 @@ export async function installMock(params: URLSearchParams): Promise<void> {
     'instructions:set': ({ text }) => {
       instructions = text;
       return { text };
+    },
+
+    'projects:list': () =>
+      [...projects.values()]
+        .map(projectOut)
+        .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })),
+    'projects:create': ({ name, instructions: text = '' }) => {
+      const at = Date.now();
+      const project = {
+        id: newId('proj'),
+        name: projectName(name, null),
+        instructions: text.trim(),
+        createdAt: at,
+        updatedAt: at,
+      };
+      projects.set(project.id, project);
+      const out = projectOut(project);
+      emit('projects:changed', { projectId: project.id, change: 'created', project: out });
+      return out;
+    },
+    'projects:update': ({ projectId, patch }) => {
+      const project = requireProject(projectId);
+      const next = {
+        ...project,
+        ...(patch.name === undefined ? {} : { name: projectName(patch.name, projectId) }),
+        ...(patch.instructions === undefined ? {} : { instructions: patch.instructions.trim() }),
+        updatedAt: Date.now(),
+      };
+      projects.set(projectId, next);
+      const out = projectOut(next);
+      emit('projects:changed', { projectId, change: 'updated', project: out });
+      return out;
+    },
+    'projects:delete': ({ projectId, deleteChats }) => {
+      requireProject(projectId);
+      for (const chat of [...chats.values()]) {
+        if (chat.projectId !== projectId) continue;
+        if (deleteChats) {
+          chats.delete(chat.id);
+          for (const message of [...messages.values()]) if (message.chatId === chat.id) messages.delete(message.id);
+          if (chat.activeLeafId !== null) emit('chats:changed', { chatId: chat.id, change: 'deleted', chat: null });
+        } else {
+          const next = { ...chat, projectId: null };
+          chats.set(chat.id, next);
+          if (chat.activeLeafId !== null)
+            emit('chats:changed', { chatId: chat.id, change: 'updated', chat: summary(next) });
+        }
+      }
+      projects.delete(projectId);
+      emit('projects:changed', { projectId, change: 'deleted', project: null });
+      return undefined;
+    },
+    'projects:chats': ({ projectId, cursor, limit = 50 }) => {
+      requireProject(projectId);
+      const all = [...chats.values()]
+        .filter((chat) => chat.projectId === projectId && chat.activeLeafId !== null && !chat.archived)
+        .sort((a, b) => b.updatedAt - a.updatedAt);
+      return listPage(all, cursor, limit);
     },
   };
 

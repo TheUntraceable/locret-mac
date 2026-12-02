@@ -1,7 +1,23 @@
-import type { ChatSummary, MessageSearchHit } from '../../../shared/types';
+import type { ChatSummary, MessageSearchHit, Project } from '../../../shared/types';
 import type { Action } from '../lib/actions';
 
 const MAX_CHATS = 6;
+const MAX_PROJECTS = 4;
+
+/** Projects whose names hold every word typed, the ones whose name starts with the first word first. */
+export function matchingProjects(projects: Project[], query: string): Project[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return [];
+  const first = words[0] ?? '';
+  return projects
+    .filter((project) => words.every((word) => project.name.toLowerCase().includes(word)))
+    .sort(
+      (a, b) =>
+        Number(!a.name.toLowerCase().startsWith(first)) - Number(!b.name.toLowerCase().startsWith(first)) ||
+        b.updatedAt - a.updatedAt,
+    )
+    .slice(0, MAX_PROJECTS);
+}
 
 /**
  * Chats whose titles hold every word typed. The ones already listed here come first, newest first, so

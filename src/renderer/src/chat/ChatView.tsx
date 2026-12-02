@@ -1,25 +1,31 @@
 import { Archive, ArchiveRestore, Ellipsis, Ghost, SlidersHorizontal, Star, Trash2 } from 'lucide-react';
 import { type DragEvent, useEffect, useState } from 'react';
-import type { Chat, Id } from '../../../shared/types';
+import type { Chat, Id, Project } from '../../../shared/types';
 import { Button, IconButton } from '../components/ui/button';
 import { ConfirmDialog } from '../components/ui/dialog';
 import { ICON, ICON_SM } from '../components/ui/icon';
 import { MenuContent, MenuItem, MenuRoot, MenuSeparator, MenuTrigger } from '../components/ui/menu';
 import { useStore } from '../lib/store';
+import { MoveToProject } from '../projects/MoveToProject';
 import { HeaderBar } from '../shell/HeaderBar';
 import { RenameField } from '../shell/Sidebar';
 import { archiveChat, chats, deleteChat, updateChat } from '../state/chats';
 import { conversations, loadConversation } from '../state/conversations';
 import { incognito, setIncognito } from '../state/incognito';
+import { projects } from '../state/projects';
+import { navigate } from '../state/ui';
 import { attachFiles } from './attach';
 import { ChatSettingsPopover } from './ChatSettingsPopover';
 import { Composer } from './Composer';
 import { INCOGNITO_NOTE, MessageList } from './MessageList';
 
-export function ChatView({ chatId }: { chatId: Id | null }) {
+/** `projectId` is the project a new chat (chatId null) will be made in. */
+export function ChatView({ chatId, projectId }: { chatId: Id | null; projectId: Id | null }) {
   const conversation = useStore(conversations, (state) => (chatId ? state[chatId] : undefined));
   const summary = useStore(chats, (state) => (chatId ? state.byId[chatId] : undefined));
   const pendingIncognito = useStore(incognito, (state) => state.pending);
+  const inProject = chatId === null ? projectId : (conversation?.chat?.projectId ?? summary?.projectId ?? null);
+  const project = useStore(projects, (state) => state.items.find((item) => item.id === inProject));
   const [dragging, setDragging] = useState(false);
 
   useEffect(() => {
@@ -28,7 +34,7 @@ export function ChatView({ chatId }: { chatId: Id | null }) {
 
   const chat = conversation?.chat ?? null;
   const empty = chatId === null || (conversation?.status === 'ready' && conversation.messages.length === 0);
-  const ghost = chatId === null ? pendingIncognito : Boolean(chat?.incognito);
+  const ghost = chatId === null ? pendingIncognito && !projectId : Boolean(chat?.incognito);
 
   const hasFiles = (event: DragEvent) => event.dataTransfer.types.includes('Files');
   const dropProps = {
@@ -58,6 +64,7 @@ export function ChatView({ chatId }: { chatId: Id | null }) {
         chatId={empty ? null : chatId}
         chat={chat}
         ghost={ghost}
+        project={project ?? null}
         title={chat?.title ?? summary?.title ?? ''}
       />
       {chat?.archived && (
@@ -113,22 +120,43 @@ export function ChatView({ chatId }: { chatId: Id | null }) {
   );
 }
 
+/** The project a chat is in, quietly ahead of its title; it leads to the project's page. */
+function ProjectCrumb({ project }: { project: Project }) {
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => navigate({ name: 'project', projectId: project.id })}
+        title="Open project"
+        className="no-drag h-7 max-w-40 shrink-0 truncate rounded-control px-1.5 text-muted text-sm hover:bg-surface hover:text-fg"
+      >
+        {project.name}
+      </button>
+      <span className="shrink-0 text-faint text-sm" aria-hidden>
+        /
+      </span>
+    </>
+  );
+}
+
 function ChatHeader({
   chatId,
   chat,
   ghost,
+  project,
   title,
 }: {
   chatId: Id | null;
   chat: Chat | null;
   ghost: boolean;
+  project: Project | null;
   title: string;
 }) {
   const [renaming, setRenaming] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
 
   // Nothing about an incognito chat is kept, so it has no name, star or archive; once its first
-  // message is sent it stays incognito.
+  // message is sent it stays incognito. Nor is one ever in a project, so a new chat in one has no switch.
   if (chatId === null || ghost) {
     return (
       <HeaderBar>
@@ -138,10 +166,13 @@ function ChatHeader({
             Incognito
           </span>
         ) : (
-          <span className="px-1.5 text-faint text-sm">New chat</span>
+          <div className="flex min-w-0 items-center gap-0.5">
+            {project && <ProjectCrumb project={project} />}
+            <span className="px-1.5 text-faint text-sm">New chat</span>
+          </div>
         )}
         <div className="flex-1" />
-        {chatId === null && (
+        {chatId === null && !project && (
           <IconButton
             label={ghost ? 'Turn incognito off' : 'Go incognito'}
             aria-pressed={ghost}
@@ -166,6 +197,7 @@ function ChatHeader({
   return (
     <HeaderBar>
       <div className="flex min-w-0 items-center gap-0.5">
+        {project && <ProjectCrumb project={project} />}
         {renaming ? (
           <RenameField
             title={title}
@@ -217,6 +249,7 @@ function ChatHeader({
               }
             />
             <MenuContent align="end">
+              <MoveToProject chat={chat} />
               <MenuItem onClick={() => void archiveChat(chatId, !chat.archived)}>
                 {chat.archived ? <ArchiveRestore {...ICON} /> : <Archive {...ICON} />}
                 {chat.archived ? 'Unarchive' : 'Archive'}

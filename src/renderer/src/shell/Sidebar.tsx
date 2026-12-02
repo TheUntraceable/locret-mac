@@ -2,12 +2,16 @@ import {
   Archive,
   ArchiveRestore,
   ArrowLeft,
+  ChevronRight,
   Cpu,
   Ellipsis,
+  Folder,
+  FolderOpen,
   Lock,
   type LucideIcon,
   PanelLeft,
   Pencil,
+  Plus,
   Search,
   Settings,
   SquarePen,
@@ -16,10 +20,10 @@ import {
   Trash2,
 } from 'lucide-react';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
-import type { ChatListFilter, ChatSummary } from '../../../shared/types';
+import { type ChatSummary, type Id, PROJECT_LIMITS, type Project } from '../../../shared/types';
 import { IconButton } from '../components/ui/button';
 import { ConfirmDialog } from '../components/ui/dialog';
-import { ICON } from '../components/ui/icon';
+import { ICON, ICON_SM } from '../components/ui/icon';
 import {
   ContextMenuContent,
   ContextMenuRoot,
@@ -31,18 +35,41 @@ import {
   MenuTrigger,
 } from '../components/ui/menu';
 import { useStore } from '../lib/store';
-import { archiveChat, chats, deleteChat, loadChatList, loadMoreChats, updateChat } from '../state/chats';
+import { DeleteProjectDialog } from '../projects/DeleteProjectDialog';
+import { MoveToProject } from '../projects/MoveToProject';
+import {
+  archiveChat,
+  type ChatList,
+  chats,
+  deleteChat,
+  loadChatList,
+  loadMoreChats,
+  loadMoreProjectChats,
+  loadProjectChats,
+  updateChat,
+} from '../state/chats';
 import { conversations } from '../state/conversations';
 import { useGenerating } from '../state/live';
 import { models } from '../state/models';
-import { navigate, openChat, setPaletteOpen, setShowingArchived, toggleSidebar, ui } from '../state/ui';
-import { lock, newChat } from './commands';
+import { createProject, loadProjects, projects, updateProject } from '../state/projects';
+import {
+  expandProject,
+  navigate,
+  openChat,
+  setPaletteOpen,
+  setShowingArchived,
+  startNewProject,
+  stopNewProject,
+  toggleSidebar,
+  ui,
+} from '../state/ui';
+import { lock, newChat, newChatIn } from './commands';
 
 export function Sidebar() {
   const route = useStore(ui, (state) => state.route);
   const onNewChat = useStore(conversations, (state) => {
     if (route.name !== 'chat') return false;
-    if (route.chatId === null) return true;
+    if (route.chatId === null) return !route.projectId;
     const conversation = state[route.chatId];
     return conversation?.status === 'ready' && conversation.messages.length === 0;
   });
@@ -120,23 +147,24 @@ function NavRow({
   );
 }
 
-function useSortedChats(filter: ChatListFilter) {
-  const { byId, lists } = useStore(chats, (state) => state);
+function useSortedChats(list: ChatList | undefined) {
+  const byId = useStore(chats, (state) => state.byId);
   return useMemo(
     () =>
-      lists[filter].ids
+      (list?.ids ?? [])
         .map((id) => byId[id])
         .filter((chat): chat is ChatSummary => chat !== undefined)
         .sort((a, b) => b.updatedAt - a.updatedAt),
-    [byId, lists, filter],
+    [byId, list],
   );
 }
 
 function ChatSections() {
-  const starred = useSortedChats('starred');
-  const recents = useSortedChats('recents');
   const recentList = useStore(chats, (state) => state.lists.recents);
   const starredList = useStore(chats, (state) => state.lists.starred);
+  const starred = useSortedChats(starredList);
+  const recents = useSortedChats(recentList);
+  const noProjects = useStore(projects, (state) => state.status === 'ready' && state.items.length === 0);
   const failed = recentList.status === 'error' ? recentList : starredList.status === 'error' ? starredList : null;
   const ready = recentList.status === 'ready' && starredList.status === 'ready';
 
@@ -152,13 +180,12 @@ function ChatSections() {
             onClick={() => {
               void loadChatList('starred');
               void loadChatList('recents');
+              void loadProjects();
             }}
           >
             Try again
           </button>
         </div>
-      ) : ready && starred.length === 0 && recents.length === 0 ? (
-        <p className="px-2 py-1 text-faint text-sm">Your chats will appear here.</p>
       ) : (
         <>
           {starred.length > 0 && (
@@ -168,6 +195,7 @@ function ChatSections() {
               ))}
             </Section>
           )}
+          <ProjectsSection />
           {recents.length > 0 && (
             <Section label="Recents">
               {recents.map((chat) => (
@@ -175,7 +203,10 @@ function ChatSections() {
               ))}
             </Section>
           )}
-          {recentList.cursor && <LoadMore filter="recents" />}
+          {recentList.cursor && <LoadMore load={() => loadMoreChats('recents')} />}
+          {ready && noProjects && starred.length === 0 && recents.length === 0 && (
+            <p className="px-2 py-1 text-faint text-sm">Your chats will appear here.</p>
+          )}
         </>
       )}
       {ready && (
@@ -193,8 +224,8 @@ function ChatSections() {
 }
 
 function ArchivedChats() {
-  const archived = useSortedChats('archived');
   const list = useStore(chats, (state) => state.lists.archived);
+  const archived = useSortedChats(list);
 
   useEffect(() => {
     void loadChatList('archived');
@@ -221,7 +252,7 @@ function ArchivedChats() {
           <ChatRow key={chat.id} chat={chat} />
         ))}
       </div>
-      {list.cursor && <LoadMore filter="archived" />}
+      {list.cursor && <LoadMore load={() => loadMoreChats('archived')} />}
     </div>
   );
 }
@@ -236,21 +267,237 @@ function Section({ label, children }: { label: string; children: ReactNode }) {
 }
 
 /** Loads the next page when it scrolls into view. */
-function LoadMore({ filter }: { filter: ChatListFilter }) {
+function LoadMore({ load }: { load: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
+  const latest = useRef(load);
+  latest.current = load;
   useEffect(() => {
     const element = ref.current;
     if (!element) return;
     const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) void loadMoreChats(filter);
+      if (entries.some((entry) => entry.isIntersecting)) latest.current();
     });
     observer.observe(element);
     return () => observer.disconnect();
-  }, [filter]);
+  }, []);
   return <div ref={ref} className="h-8" aria-hidden />;
 }
 
-function ChatRow({ chat }: { chat: ChatSummary }) {
+/** Quiet until used: a heading with one way to add a project, then a row per project. */
+function ProjectsSection() {
+  const { status, items } = useStore(projects, (state) => state);
+  const creating = useStore(ui, (state) => state.creatingProject);
+
+  return (
+    <section className="mb-4" aria-label="Projects">
+      <div className="flex h-7 items-center justify-between pr-0.5 pl-2">
+        <h2 className="font-medium text-faint text-xs">Projects</h2>
+        <IconButton label="New project" size="sm" onClick={startNewProject} className="size-6 text-faint">
+          <Plus {...ICON_SM} />
+        </IconButton>
+      </div>
+      <div className="flex flex-col gap-px">
+        {creating && <NewProjectField />}
+        {status === 'error' && <p className="px-2 py-1 text-faint text-xs">Couldn’t load your projects.</p>}
+        {items.map((project) => (
+          <ProjectRow key={project.id} project={project} />
+        ))}
+      </div>
+    </section>
+  );
+}
+
+/** Return makes the project and opens it, ready for its instructions; leaving the field with a name keeps it. */
+function NewProjectField() {
+  const ref = useRef<HTMLInputElement>(null);
+  const done = useRef(false);
+  const finish = async (value: string, open: boolean) => {
+    if (done.current) return;
+    done.current = true;
+    stopNewProject();
+    const name = value.trim();
+    if (!name) return;
+    const project = await createProject(name);
+    if (project && open) navigate({ name: 'project', projectId: project.id });
+  };
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => ref.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, []);
+  return (
+    <div className="flex h-8 items-center gap-2.5 rounded-control border border-border-strong bg-field pl-2">
+      <Folder {...ICON} className="shrink-0 text-muted" />
+      <input
+        ref={ref}
+        aria-label="Project name"
+        placeholder="Project name"
+        maxLength={PROJECT_LIMITS.nameChars}
+        onBlur={(event) => {
+          // From ⌘K, the palette keeps pulling focus into itself until it has finished closing.
+          if (event.relatedTarget instanceof Element && event.relatedTarget.closest('[role=dialog]')) {
+            requestAnimationFrame(() => ref.current?.focus());
+            return;
+          }
+          void finish(event.currentTarget.value, false);
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' && !event.nativeEvent.isComposing) void finish(event.currentTarget.value, true);
+          if (event.key === 'Escape') {
+            event.stopPropagation();
+            void finish('', false);
+          }
+        }}
+        className="no-drag selectable h-full min-w-0 flex-1 bg-transparent pr-2 text-fg text-sm outline-none placeholder:text-faint"
+      />
+    </div>
+  );
+}
+
+function ProjectRow({ project }: { project: Project }) {
+  const expanded = useStore(ui, (state) => state.expandedProjects.includes(project.id));
+  const current = useStore(ui, (state) => state.route.name === 'project' && state.route.projectId === project.id);
+  const [renaming, setRenaming] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const renameChosen = useRef(false);
+  const open = () => navigate({ name: 'project', projectId: project.id });
+  const toggle = () => expandProject(project.id, !expanded);
+
+  const items = (
+    <>
+      <MenuItem onClick={open}>
+        <FolderOpen {...ICON} />
+        Open project
+      </MenuItem>
+      <MenuItem onClick={() => newChatIn(project.id)}>
+        <SquarePen {...ICON} />
+        New chat in project
+      </MenuItem>
+      <MenuItem
+        onClick={() => {
+          renameChosen.current = true;
+          setRenaming(true);
+        }}
+      >
+        <Pencil {...ICON} />
+        Rename
+      </MenuItem>
+      <MenuSeparator />
+      <MenuItem tone="danger" onClick={() => setConfirmingDelete(true)}>
+        <Trash2 {...ICON} />
+        Delete project…
+      </MenuItem>
+    </>
+  );
+  const finalFocus = () => {
+    const skip = renameChosen.current;
+    renameChosen.current = false;
+    return !skip;
+  };
+
+  return (
+    <div>
+      <ContextMenuRoot>
+        <ContextMenuTrigger className="group relative data-popup-open:[&>div:first-child]:bg-raised">
+          {renaming ? (
+            <RenameField
+              title={project.name}
+              label="Project name"
+              maxLength={PROJECT_LIMITS.nameChars}
+              className="w-full"
+              onDone={(name) => {
+                setRenaming(false);
+                if (name && name !== project.name) void updateProject(project.id, { name });
+              }}
+            />
+          ) : (
+            <div
+              className={`flex h-8 items-center rounded-control text-sm transition-colors duration-(--duration-fast) ${current ? 'bg-surface text-fg' : 'text-fg-2 hover:bg-raised hover:text-fg'}`}
+            >
+              <button
+                type="button"
+                onClick={toggle}
+                aria-expanded={expanded}
+                aria-label={`${expanded ? 'Collapse' : 'Expand'} ${project.name}`}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-control text-muted hover:text-fg"
+              >
+                <span className="group-hover:hidden">{expanded ? <FolderOpen {...ICON} /> : <Folder {...ICON} />}</span>
+                <ChevronRight
+                  {...ICON}
+                  className={`hidden transition-transform duration-(--duration-fast) group-hover:block ${expanded ? 'rotate-90' : ''}`}
+                />
+              </button>
+              <button
+                type="button"
+                onClick={open}
+                aria-current={current ? 'page' : undefined}
+                className="flex h-8 min-w-0 flex-1 items-center pr-16 text-left"
+              >
+                <span className="truncate">{project.name}</span>
+              </button>
+            </div>
+          )}
+          {!renaming && (
+            <div className="absolute top-0.5 right-0.5 flex items-center">
+              <IconButton
+                label={`New chat in ${project.name}`}
+                size="sm"
+                tooltip={false}
+                onClick={() => newChatIn(project.id)}
+                className={`opacity-0 focus-visible:opacity-100 group-hover:opacity-100 ${current ? 'hover:bg-surface-3' : ''}`}
+              >
+                <SquarePen {...ICON_SM} />
+              </IconButton>
+              <MenuRoot>
+                <MenuTrigger
+                  render={
+                    <IconButton
+                      label={`Actions for ${project.name}`}
+                      size="sm"
+                      tooltip={false}
+                      className={`opacity-0 focus-visible:opacity-100 group-hover:opacity-100 data-popup-open:opacity-100 ${current ? 'hover:bg-surface-3' : ''}`}
+                    >
+                      <Ellipsis {...ICON} />
+                    </IconButton>
+                  }
+                />
+                <MenuContent finalFocus={finalFocus}>{items}</MenuContent>
+              </MenuRoot>
+            </div>
+          )}
+        </ContextMenuTrigger>
+        <ContextMenuContent finalFocus={finalFocus}>{items}</ContextMenuContent>
+      </ContextMenuRoot>
+      {expanded && <ProjectChats projectId={project.id} />}
+      <DeleteProjectDialog project={project} open={confirmingDelete} onOpenChange={setConfirmingDelete} />
+    </div>
+  );
+}
+
+function ProjectChats({ projectId }: { projectId: Id }) {
+  const list = useStore(chats, (state) => state.projects[projectId]);
+  const sorted = useSortedChats(list);
+
+  useEffect(() => {
+    if (!list) void loadProjectChats(projectId);
+  }, [list, projectId]);
+
+  return (
+    <div className="flex flex-col gap-px pt-px">
+      {sorted.map((chat) => (
+        <ChatRow key={chat.id} chat={chat} indent />
+      ))}
+      {list?.status === 'ready' && sorted.length === 0 && (
+        <p className="flex h-7 items-center pl-8 text-faint text-xs">No chats yet</p>
+      )}
+      {list?.status === 'error' && (
+        <p className="flex h-7 items-center pl-8 text-faint text-xs">Couldn’t load these chats.</p>
+      )}
+      {list?.cursor && <LoadMore load={() => loadMoreProjectChats(projectId)} />}
+    </div>
+  );
+}
+
+function ChatRow({ chat, indent = false }: { chat: ChatSummary; indent?: boolean }) {
   const current = useStore(ui, (state) => state.route.name === 'chat' && state.route.chatId === chat.id);
   const generating = useGenerating(chat.id);
   const [renaming, setRenaming] = useState(false);
@@ -273,6 +520,7 @@ function ChatRow({ chat }: { chat: ChatSummary }) {
         {chat.starred ? <StarOff {...ICON} /> : <Star {...ICON} />}
         {chat.starred ? 'Unstar' : 'Star'}
       </MenuItem>
+      <MoveToProject chat={chat} />
       <MenuItem onClick={() => void archiveChat(chat.id, !chat.archived)}>
         {chat.archived ? <ArchiveRestore {...ICON} /> : <Archive {...ICON} />}
         {chat.archived ? 'Unarchive' : 'Archive'}
@@ -307,7 +555,7 @@ function ChatRow({ chat }: { chat: ChatSummary }) {
             type="button"
             onClick={() => openChat(chat.id)}
             aria-current={current ? 'page' : undefined}
-            className={`flex h-8 w-full items-center rounded-control pr-9 pl-2 text-left text-sm transition-colors duration-(--duration-fast) ${current ? 'bg-surface text-fg' : 'text-fg-2 hover:bg-raised hover:text-fg'}`}
+            className={`flex h-8 w-full items-center rounded-control pr-9 text-left text-sm transition-colors duration-(--duration-fast) ${indent ? 'pl-8' : 'pl-2'} ${current ? 'bg-surface text-fg' : 'text-fg-2 hover:bg-raised hover:text-fg'}`}
           >
             <span className="truncate">{chat.title}</span>
           </button>
@@ -355,10 +603,14 @@ function ChatRow({ chat }: { chat: ChatSummary }) {
 export function RenameField({
   title,
   onDone,
+  label = 'Chat title',
+  maxLength = 200,
   className = '',
 }: {
   title: string;
   onDone: (title: string | null) => void;
+  label?: string;
+  maxLength?: number;
   className?: string;
 }) {
   const ref = useRef<HTMLInputElement>(null);
@@ -380,8 +632,8 @@ export function RenameField({
     <input
       ref={ref}
       defaultValue={title}
-      aria-label="Chat title"
-      maxLength={200}
+      aria-label={label}
+      maxLength={maxLength}
       onBlur={(event) => finish(event.currentTarget.value)}
       onKeyDown={(event) => {
         if (event.key === 'Enter' && !event.nativeEvent.isComposing) finish(event.currentTarget.value);

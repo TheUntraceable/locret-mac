@@ -1,8 +1,18 @@
-import type { AppCommand } from '../../../shared/types';
+import type { AppCommand, Id } from '../../../shared/types';
 import { call } from '../ipc';
 import type { Action } from '../lib/actions';
 import { createStore } from '../lib/store';
-import { navigate, openChat, setPaletteOpen, setShowingArchived, setVaultDialog, toggleSidebar, ui } from '../state/ui';
+import {
+  expandProject,
+  navigate,
+  openChat,
+  setPaletteOpen,
+  setShowingArchived,
+  setVaultDialog,
+  startNewProject,
+  toggleSidebar,
+  ui,
+} from '../state/ui';
 
 /** Bumped to ask the composer on screen to take focus. */
 export const composerFocus = createStore(0);
@@ -10,6 +20,13 @@ export const focusComposer = () => composerFocus.set((n) => n + 1);
 
 export function newChat() {
   openChat(null);
+  focusComposer();
+}
+
+/** The project opens in the sidebar, so the chat is seen arriving in it. */
+export function newChatIn(projectId: Id) {
+  expandProject(projectId, true);
+  navigate({ name: 'chat', chatId: null, projectId });
   focusComposer();
 }
 
@@ -55,6 +72,7 @@ export const ACTIONS: readonly Action[] = [
       setPaletteOpen(false);
     },
   },
+  { id: 'new-project', title: 'New project', keywords: ['folder', 'create'], run: startNewProject },
   { id: 'export', title: 'Export vault…', keywords: ['backup', 'save'], run: () => setVaultDialog('export') },
   { id: 'import', title: 'Import vault…', keywords: ['restore'], run: () => setVaultDialog('import') },
   { id: 'lock', title: 'Lock', keywords: ['touch', 'id'], shortcut: { key: 'l' }, run: lock },

@@ -1,20 +1,22 @@
 import { randomUUID } from 'node:crypto';
-import type {
-  AttachmentData,
-  AttachmentKind,
-  AttachmentMeta,
-  Chat,
-  ChatListFilter,
-  ChatSettings,
-  ChatSummary,
-  Id,
-  Message,
-  MessagePathPage,
-  MessageRole,
-  MessageStats,
-  MessageStatus,
-  Page,
-  RecallSource,
+import {
+  type AttachmentData,
+  type AttachmentKind,
+  type AttachmentMeta,
+  type Chat,
+  type ChatListFilter,
+  type ChatSettings,
+  type ChatSummary,
+  type Id,
+  type Message,
+  type MessagePathPage,
+  type MessageRole,
+  type MessageStats,
+  type MessageStatus,
+  type Page,
+  PROJECT_LIMITS,
+  type Project,
+  type RecallSource,
 } from '../../shared/types';
 import { AppError } from '../errors';
 import { type MemoryRow, toMemoryItem } from '../search/memories';
@@ -51,7 +53,20 @@ interface ChatRow {
   active_leaf_id: string | null;
   created_at: number;
   updated_at: number;
+  project_id: string | null;
 }
+
+interface ProjectRow {
+  id: string;
+  name: string;
+  instructions: string;
+  created_at: number;
+  updated_at: number;
+  chat_count: number;
+}
+
+const PROJECT_COLUMNS = `id, name, instructions, created_at, updated_at,
+  (SELECT count(*) FROM chats c WHERE c.project_id = projects.id AND c.active_leaf_id IS NOT NULL) AS chat_count`;
 
 interface MessageRow {
   id: string;
@@ -158,9 +173,19 @@ export class ChatStore {
   listChats(filter: ChatListFilter, cursor: string | null, limit: number): Page<ChatSummary> {
     const where = {
       starred: 'archived = 0 AND starred = 1',
-      recents: 'archived = 0 AND starred = 0',
+      // A chat in a project is listed under it instead.
+      recents: 'archived = 0 AND starred = 0 AND project_id IS NULL',
       archived: 'archived = 1',
     }[filter];
+    return this.#page(where, [], cursor, limit);
+  }
+
+  /** A project's chats with messages, not archived, newest first; starred ones are listed here too. */
+  listProjectChats(projectId: Id, cursor: string | null, limit: number): Page<ChatSummary> {
+    return this.#page('project_id = ? AND archived = 0', [projectId], cursor, limit);
+  }
+
+  #page(where: string, params: unknown[], cursor: string | null, limit: number): Page<ChatSummary> {
     const after = cursor === null ? null : decodeCursor(cursor);
     const rows = this.db()
       .prepare(
@@ -168,7 +193,7 @@ export class ChatStore {
          ${after ? 'AND (updated_at < ? OR (updated_at = ? AND id < ?))' : ''}
          ORDER BY updated_at DESC, id DESC LIMIT ?`,
       )
-      .all(...(after ? [after.updatedAt, after.updatedAt, after.id] : []), limit + 1) as ChatRow[];
+      .all(...params, ...(after ? [after.updatedAt, after.updatedAt, after.id] : []), limit + 1) as ChatRow[];
     const items = rows.slice(0, limit).map(toSummary);
     const last = items.at(-1);
     return { items, nextCursor: rows.length > limit && last ? encodeCursor(last) : null };
@@ -186,13 +211,13 @@ export class ChatStore {
     return chat;
   }
 
-  createChat(settings: ChatSettings, id: Id = randomUUID()): Chat {
+  createChat(settings: ChatSettings, id: Id = randomUUID(), projectId: Id | null = null): Chat {
     const now = this.stamp();
     this.db()
       .prepare(
         `INSERT INTO chats (id, title, model_id, system_prompt, temperature, max_tokens, context_length,
-           recall_enabled, thinking, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           recall_enabled, thinking, created_at, updated_at, project_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -206,6 +231,7 @@ export class ChatStore {
         thinkingColumn(settings.thinking),
         now,
         now,
+        projectId,
       );
     return this.getChat(id);
   }
@@ -213,18 +239,25 @@ export class ChatStore {
   /** `title` null hands the title back to the first message. */
   updateChat(
     chatId: Id,
-    patch: { title?: string | null; starred?: boolean; archived?: boolean; settings?: Partial<ChatSettings> },
+    patch: {
+      title?: string | null;
+      starred?: boolean;
+      archived?: boolean;
+      settings?: Partial<ChatSettings>;
+      projectId?: Id | null;
+    },
   ): Chat {
     return this.transaction(() => {
       const chat = this.getChat(chatId);
       const settings = { ...chat.settings, ...patch.settings };
       const db = this.db();
       db.prepare(
-        `UPDATE chats SET starred = ?, archived = ?, model_id = ?, system_prompt = ?, temperature = ?,
-           max_tokens = ?, context_length = ?, recall_enabled = ?, thinking = ? WHERE id = ?`,
+        `UPDATE chats SET starred = ?, archived = ?, project_id = ?, model_id = ?, system_prompt = ?,
+           temperature = ?, max_tokens = ?, context_length = ?, recall_enabled = ?, thinking = ? WHERE id = ?`,
       ).run(
         (patch.starred ?? chat.starred) ? 1 : 0,
         (patch.archived ?? chat.archived) ? 1 : 0,
+        patch.projectId === undefined ? (chat.projectId ?? null) : patch.projectId,
         settings.modelId,
         settings.systemPrompt,
         settings.temperature,
@@ -591,6 +624,85 @@ export class ChatStore {
     });
   }
 
+  // Projects
+
+  listProjects(): Project[] {
+    return (
+      this.db()
+        .prepare(`SELECT ${PROJECT_COLUMNS} FROM projects ORDER BY name COLLATE NOCASE, created_at`)
+        .all() as ProjectRow[]
+    ).map(toProject);
+  }
+
+  getProject(projectId: Id): Project {
+    const row = this.db().prepare(`SELECT ${PROJECT_COLUMNS} FROM projects WHERE id = ?`).get(projectId) as
+      | ProjectRow
+      | undefined;
+    if (!row) throw new AppError('not-found', 'That project no longer exists');
+    return toProject(row);
+  }
+
+  createProject(name: string, instructions: string): Project {
+    return this.transaction(() => {
+      const { count } = this.db().prepare('SELECT count(*) AS count FROM projects').get() as { count: number };
+      if (count >= PROJECT_LIMITS.count) {
+        throw new AppError('invalid-request', `You can have at most ${PROJECT_LIMITS.count} projects`);
+      }
+      this.#refuseTakenName(name, null);
+      const id = randomUUID();
+      const now = this.stamp();
+      this.db()
+        .prepare('INSERT INTO projects (id, name, instructions, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+        .run(id, name, instructions, now, now);
+      return this.getProject(id);
+    });
+  }
+
+  updateProject(projectId: Id, patch: { name?: string; instructions?: string }): Project {
+    return this.transaction(() => {
+      const project = this.getProject(projectId);
+      if (patch.name !== undefined) this.#refuseTakenName(patch.name, projectId);
+      this.db()
+        .prepare('UPDATE projects SET name = ?, instructions = ?, updated_at = ? WHERE id = ?')
+        .run(patch.name ?? project.name, patch.instructions ?? project.instructions, this.stamp(), projectId);
+      return this.getProject(projectId);
+    });
+  }
+
+  /** Every chat in the project, drafts and archived ones included, and whether each is listed anywhere. */
+  projectChats(projectId: Id): { id: Id; listed: boolean }[] {
+    return (
+      this.db()
+        .prepare('SELECT id, active_leaf_id IS NOT NULL AS listed FROM chats WHERE project_id = ?')
+        .all(projectId) as { id: Id; listed: number }[]
+    ).map((row) => ({ id: row.id, listed: row.listed === 1 }));
+  }
+
+  /** Its chats go with it when `deleteChats`, else they are left in no project. */
+  deleteProject(projectId: Id, deleteChats: boolean): void {
+    this.transaction(() => {
+      const db = this.db();
+      if (deleteChats) db.prepare('DELETE FROM chats WHERE project_id = ?').run(projectId);
+      const result = db.prepare('DELETE FROM projects WHERE id = ?').run(projectId);
+      if (result.changes === 0) throw new AppError('not-found', 'That project no longer exists');
+    });
+  }
+
+  /** The project a chat's replies take instructions from; null when it is in none. */
+  chatProject(chatId: Id): { name: string; instructions: string } | null {
+    const row = this.db()
+      .prepare('SELECT p.name, p.instructions FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?')
+      .get(chatId) as { name: string; instructions: string } | undefined;
+    return row ?? null;
+  }
+
+  #refuseTakenName(name: string, except: Id | null): void {
+    const taken = this.db()
+      .prepare('SELECT 1 FROM projects WHERE name = ? COLLATE NOCASE AND id IS NOT ?')
+      .get(name, except);
+    if (taken) throw new AppError('invalid-request', `You already have a project called “${name}”`);
+  }
+
   // Instructions
 
   instructions(): string {
@@ -679,6 +791,18 @@ function toSummary(row: ChatRow): ChatSummary {
     titleIsCustom: row.title_is_custom === 1,
     starred: row.starred === 1,
     archived: row.archived === 1,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    projectId: row.project_id,
+  };
+}
+
+function toProject(row: ProjectRow): Project {
+  return {
+    id: row.id,
+    name: row.name,
+    instructions: row.instructions,
+    chatCount: row.chat_count,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
