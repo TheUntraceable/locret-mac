@@ -430,6 +430,15 @@ export async function installMock(params: URLSearchParams): Promise<void> {
     });
     const best = [...files].reverse().find((f) => f.fit === 'fits' && f.quantization !== 'F16');
     if (best) best.fit = 'recommended';
+    // Real repos also hold files whose names carry no quantisation; the list must stay readable with them.
+    const patchBytes = Math.round(params * 0.5 * GB);
+    files.push({
+      path: `patches/${base}-abliterated-patch-all-0.gguf`,
+      sizeBytes: patchBytes,
+      quantization: null,
+      shardCount: 1,
+      fit: fitFor(patchBytes),
+    });
     const projectors: HfGgufFile[] = /vl|vision|gemma-3|mistral-small/i.test(repoId)
       ? [{ path: 'mmproj-F16.gguf', sizeBytes: Math.round(0.85 * GB), quantization: 'F16', shardCount: 1, fit: 'fits' }]
       : [];

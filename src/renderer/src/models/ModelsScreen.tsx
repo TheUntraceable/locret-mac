@@ -32,6 +32,7 @@ import {
   unloadModel,
   upsertDownload,
 } from '../state/models';
+import { rowDetail } from './row-detail';
 
 export function ModelsScreen() {
   const system = useStore(models, (state) => state.system);
@@ -229,10 +230,10 @@ function FileRow({ file }: { file: HfGgufFile }) {
       <span className="flex size-4 shrink-0 items-center justify-center rounded-full border border-border-strong group-focus-visible:border-fg group-data-checked:border-fg">
         <Radio.Indicator className="size-2 rounded-full bg-fg" />
       </span>
-      <span className="w-20 font-medium text-fg text-sm tabular-nums">{file.quantization ?? fileName(file.path)}</span>
-      <span className="w-20 text-muted text-sm tabular-nums">{formatBytes(file.sizeBytes)}</span>
-      <span className="flex-1 truncate text-faint text-xs">
-        {file.shardCount > 1 ? `${file.shardCount} parts` : ''}
+      <span className="w-20 shrink-0 font-medium text-fg text-sm tabular-nums">{file.quantization ?? '—'}</span>
+      <span className="w-20 shrink-0 text-muted text-sm tabular-nums">{formatBytes(file.sizeBytes)}</span>
+      <span className="min-w-0 flex-1 truncate text-faint text-xs" title={file.path}>
+        {rowDetail(file)}
       </span>
       <Badge tone={fit.tone}>{fit.label}</Badge>
     </Radio.Root>
