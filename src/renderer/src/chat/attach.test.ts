@@ -15,7 +15,7 @@ const meta = (id: string, name: string): AttachmentMeta => ({
   createdAt: 0,
 });
 
-const HEIC = '“photo.heic” is a HEIC image, which Locret cannot read yet. Convert it to JPEG or PNG first.';
+const UNREADABLE = '“setup.exe” is not a file Locret can read. Attach images, PDFs, or text files.';
 const calls: { channel: RequestChannel; request: unknown }[] = [];
 
 beforeEach(() => {
@@ -27,11 +27,15 @@ beforeEach(() => {
       invoke: async (channel: RequestChannel, request: { name?: string }) => {
         calls.push({ channel, request });
         if (channel === 'attachments:add') {
-          if (request.name === 'photo.heic') return { ok: false, error: { code: 'invalid-request', message: HEIC } };
+          if (request.name === 'setup.exe')
+            return { ok: false, error: { code: 'invalid-request', message: UNREADABLE } };
           return { ok: true, value: meta(`id-${request.name}`, request.name ?? '') };
         }
         if (channel === 'attachments:pick') {
-          return { ok: false, error: { code: 'invalid-request', message: `“IMG_1.HEIC” is a HEIC image` } };
+          return {
+            ok: false,
+            error: { code: 'invalid-request', message: '“Archive.zip” is not a file Locret can read' },
+          };
         }
         return { ok: true, value: undefined };
       },
@@ -47,9 +51,9 @@ const file = (name: string, size = 10) =>
 
 describe('attaching dropped or pasted files', () => {
   test('a refused file is named under the composer, with main’s words, and the others are attached', async () => {
-    await attachFiles('chat', [file('a.png'), file('photo.heic'), file('b.png')]);
+    await attachFiles('chat', [file('a.png'), file('setup.exe'), file('b.png')]);
     expect(drafts.get('chat').attachments.map((a) => a.name)).toEqual(['a.png', 'b.png']);
-    expect(attachProblems.get().chat).toEqual({ title: 'One of those files wasn’t attached.', details: [HEIC] });
+    expect(attachProblems.get().chat).toEqual({ title: 'One of those files wasn’t attached.', details: [UNREADABLE] });
   });
 
   test('a file too large for main is refused here without being read or sent', async () => {
@@ -76,7 +80,7 @@ describe('attaching dropped or pasted files', () => {
   });
 
   test('a new attempt clears the last problem', async () => {
-    await attachFiles('chat', [file('photo.heic')]);
+    await attachFiles('chat', [file('setup.exe')]);
     await attachFiles('chat', [file('c.png')]);
     expect(attachProblems.get().chat).toBeUndefined();
   });
@@ -88,7 +92,7 @@ describe('attaching from the open panel', () => {
     expect(drafts.get('chat').attachments).toEqual([]);
     expect(attachProblems.get().chat).toEqual({
       title: 'Nothing was attached.',
-      details: ['“IMG_1.HEIC” is a HEIC image.'],
+      details: ['“Archive.zip” is not a file Locret can read.'],
     });
   });
 });

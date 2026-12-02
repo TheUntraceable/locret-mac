@@ -1,5 +1,6 @@
 import { ATTACHMENT_LIMITS } from '../../shared/types';
 import { AppError } from '../errors';
+import { convertImage } from './image-helper';
 import { extractPdfText } from './pdf';
 import type { NewAttachment } from './store';
 
@@ -9,16 +10,20 @@ const MAX_NAME = 200;
 /**
  * Formats the bundled llama-server decodes and the renderer can show. Tested against b12909: it also
  * accepts TIFF, and HEIC/AVIF when small, but a full-size iPhone HEIC or AVIF (a tiled image) is dropped
- * without an error and the model answers as if no image was sent, so those are refused here.
+ * without an error and the model answers as if no image was sent.
  */
 type ImageType = 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp' | 'image/bmp';
 
+/** Formats Chromium cannot show or llama-server cannot be trusted with; stored as what the image helper makes of them. */
+type PhotoFormat = 'HEIC' | 'AVIF' | 'TIFF';
+
 export type Sniffed =
   | { kind: 'image'; mimeType: ImageType; width: number; height: number }
+  | { kind: 'photo'; format: PhotoFormat }
   | { kind: 'damaged-image'; mimeType: ImageType }
   | { kind: 'pdf' }
   | { kind: 'text'; text: string }
-  | { kind: 'unsupported'; format: string | null };
+  | { kind: 'unsupported' };
 
 /** Decides what a file is from its bytes alone; the name and declared type are never trusted. */
 export function sniff(bytes: Uint8Array): Sniffed {
@@ -29,18 +34,20 @@ export function sniff(bytes: Uint8Array): Sniffed {
   }
   const header = latin1(bytes, 0, Math.min(bytes.length, 1024)).indexOf('%PDF-');
   if (header === 0) return { kind: 'pdf' };
-  const known = knownUnsupported(bytes);
-  if (known) return { kind: 'unsupported', format: known };
+  const photo = photoFormat(bytes);
+  if (photo) return { kind: 'photo', format: photo };
   const text = utf8Text(bytes);
   if (text !== null) return { kind: 'text', text };
   // Readers accept a PDF header anywhere in the first kilobyte; a text file that mentions one stays text.
-  return header > 0 ? { kind: 'pdf' } : { kind: 'unsupported', format: null };
+  return header > 0 ? { kind: 'pdf' } : { kind: 'unsupported' };
 }
 
+/** `imageHelper` is the path to native/locret-image, which converts photos in memory. */
 export async function prepareAttachment(
   rawName: string,
   declaredType: string,
   bytes: Uint8Array,
+  imageHelper: string,
 ): Promise<NewAttachment> {
   const name = cleanName(rawName);
   const quoted = `“${name}”`;
@@ -55,12 +62,19 @@ export async function prepareAttachment(
         height > ATTACHMENT_LIMITS.imageSide ||
         width * height > ATTACHMENT_LIMITS.imagePixels
       ) {
-        throw new AppError('invalid-request', `${quoted} is ${width} × ${height} pixels, too large to attach`);
+        throw tooManyPixels(quoted, width, height);
+      }
+      // A camera's JPEG carries its EXIF: often the GPS position, and an orientation llama-server ignores.
+      if (sniffed.mimeType === 'image/jpeg' && jpegHasMetadata(bytes)) {
+        return convertPhoto(name, quoted, bytes, imageHelper);
       }
       return { kind: 'image', name, mimeType: sniffed.mimeType, text: null, pageCount: null, bytes };
     }
+    case 'photo':
+      within(quoted, bytes.byteLength, ATTACHMENT_LIMITS.imageBytes, 'Images');
+      return convertPhoto(name, quoted, bytes, imageHelper);
     case 'damaged-image':
-      throw new AppError('invalid-request', `${quoted} looks like an image but could not be read; it may be damaged`);
+      throw damaged(quoted);
     case 'pdf': {
       const { text, pageCount } = await extractPdfText(bytes, quoted, {
         pages: ATTACHMENT_LIMITS.pdfPages,
@@ -77,13 +91,47 @@ export async function prepareAttachment(
     case 'unsupported':
       throw new AppError(
         'invalid-request',
-        sniffed.format
-          ? `${quoted} is a ${sniffed.format} image, which Locret cannot read yet. Convert it to JPEG or PNG first ` +
-              '(in Preview: File › Export).'
-          : `${quoted} is not a file Locret can read. Attach images (PNG, JPEG, GIF, WebP), PDFs, or text files.`,
+        `${quoted} is not a file Locret can read. Attach images (JPEG, PNG, HEIC, GIF, WebP and the like), PDFs, ` +
+          'or text files.',
       );
   }
 }
+
+/** Upright, metadata-free and no larger than the model can use; see native/locret-image for the details. */
+async function convertPhoto(name: string, quoted: string, bytes: Uint8Array, helper: string): Promise<NewAttachment> {
+  const result = await convertImage(helper, bytes);
+  if (!result.ok) {
+    switch (result.error) {
+      case 'unreadable':
+        throw damaged(quoted);
+      case 'too-large':
+        throw result.width && result.height
+          ? tooManyPixels(quoted, result.width, result.height)
+          : new AppError('invalid-request', `${quoted} is too large to attach`);
+      case 'timeout':
+        throw new AppError('invalid-request', `${quoted} took too long to convert; it may be damaged`);
+      case 'failed':
+        throw new AppError('internal', `${quoted} could not be converted: ${result.detail}`);
+    }
+  }
+  // Whatever the helper says, only an image this module itself recognises is stored.
+  const check = sniff(result.bytes);
+  if (
+    check.kind !== 'image' ||
+    check.mimeType !== result.mimeType ||
+    check.width !== result.width ||
+    check.height !== result.height
+  ) {
+    throw new AppError('internal', `${quoted} could not be converted: the converter’s output did not check out`);
+  }
+  return { kind: 'image', name, mimeType: result.mimeType, text: null, pageCount: null, bytes: result.bytes };
+}
+
+const damaged = (quoted: string) =>
+  new AppError('invalid-request', `${quoted} looks like an image but could not be read; it may be damaged`);
+
+const tooManyPixels = (quoted: string, width: number, height: number) =>
+  new AppError('invalid-request', `${quoted} is ${width} × ${height} pixels, too large to attach`);
 
 /** The largest any attachment may be, checked before a picked file is read. */
 export function assertFileSize(name: string, size: number): void {
@@ -131,7 +179,7 @@ function imageType(bytes: Uint8Array): ImageType | null {
   return null;
 }
 
-function knownUnsupported(bytes: Uint8Array): string | null {
+function photoFormat(bytes: Uint8Array): PhotoFormat | null {
   const head = latin1(bytes, 0, 16);
   if (head.slice(4, 8) === 'ftyp') {
     const brand = head.slice(8, 12);
@@ -214,6 +262,18 @@ function jpegSize(
     offset += 2 + length;
   }
   return null;
+}
+
+/** EXIF and XMP (APP1) or IPTC (APP13), anywhere before the image data. */
+function jpegHasMetadata(bytes: Uint8Array): boolean {
+  let offset = 2;
+  while (offset + 4 <= bytes.length && bytes[offset] === 0xff) {
+    const marker = bytes[offset + 1] ?? 0;
+    if (marker === 0xe1 || marker === 0xed) return true;
+    if (marker === 0xda) return false;
+    offset += 2 + ((bytes[offset + 2] ?? 0) << 8) + (bytes[offset + 3] ?? 0);
+  }
+  return false;
 }
 
 /** UTF-8 (with or without a byte-order mark) that reads as text: no NULs, hardly any control characters. */

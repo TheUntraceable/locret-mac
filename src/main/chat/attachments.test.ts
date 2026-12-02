@@ -1,10 +1,23 @@
-import { describe, expect, it } from 'vitest';
+import { execFileSync, spawn } from 'node:child_process';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ATTACHMENT_LIMITS } from '../../shared/types';
-import { chatHarness } from '../test/chat-harness';
+import { chatHarness, IMAGE_HELPER } from '../test/chat-harness';
 import { tempDirs } from '../test/helpers';
+import { colourAt, EXIF_MARKERS, makePhotos } from '../test/photos';
 import { cleanName, prepareAttachment, sniff } from './attachments';
+import { convertImage } from './image-helper';
+
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  return { ...actual, spawn: vi.fn(actual.spawn) };
+});
 
 const tempDir = tempDirs();
+const prepare = (name: string, declaredType: string, data: Uint8Array) =>
+  prepareAttachment(name, declaredType, data, IMAGE_HELPER);
 const PDF_MARKER = 'LOCRETPDFMARKER9e2b';
 
 function bytes(...parts: (string | number[])[]): Uint8Array {
@@ -88,16 +101,16 @@ describe('sniffing', () => {
     expect(sniff(text('A note that mentions %PDF-1.7 is still text'))).toMatchObject({ kind: 'text' });
   });
 
-  it('names the formats it refuses and rejects binary', () => {
+  it('recognises photos to convert and rejects binary', () => {
     expect(sniff(bytes([0, 0, 0, 0x18], 'ftypheic', [0, 0, 0, 0], 'mif1heic'))).toEqual({
-      kind: 'unsupported',
+      kind: 'photo',
       format: 'HEIC',
     });
-    expect(sniff(bytes([0, 0, 0, 0x1c], 'ftypavif', [0, 0, 0, 0]))).toEqual({ kind: 'unsupported', format: 'AVIF' });
-    expect(sniff(bytes('II*\0', [8, 0, 0, 0]))).toEqual({ kind: 'unsupported', format: 'TIFF' });
-    expect(sniff(bytes('MZ', [0x90, 0, 3, 0, 0, 0]))).toEqual({ kind: 'unsupported', format: null });
-    expect(sniff(bytes([0xc3, 0x28, 0x41]))).toEqual({ kind: 'unsupported', format: null });
-    expect(sniff(bytes('text with a NUL', [0], 'inside'))).toEqual({ kind: 'unsupported', format: null });
+    expect(sniff(bytes([0, 0, 0, 0x1c], 'ftypavif', [0, 0, 0, 0]))).toEqual({ kind: 'photo', format: 'AVIF' });
+    expect(sniff(bytes('II*\0', [8, 0, 0, 0]))).toEqual({ kind: 'photo', format: 'TIFF' });
+    expect(sniff(bytes('MZ', [0x90, 0, 3, 0, 0, 0]))).toEqual({ kind: 'unsupported' });
+    expect(sniff(bytes([0xc3, 0x28, 0x41]))).toEqual({ kind: 'unsupported' });
+    expect(sniff(bytes('text with a NUL', [0], 'inside'))).toEqual({ kind: 'unsupported' });
     expect(sniff(bytes('\x89PNG\r\n\x1a\n', [0, 0]))).toEqual({ kind: 'damaged-image', mimeType: 'image/png' });
   });
 
@@ -111,28 +124,26 @@ describe('sniffing', () => {
 
 describe('preparing attachments', () => {
   it('trusts the bytes over the name and declared type', async () => {
-    expect(await prepareAttachment('photo.txt', 'text/plain', png(10, 10))).toMatchObject({
+    expect(await prepare('photo.txt', 'text/plain', png(10, 10))).toMatchObject({
       kind: 'image',
       mimeType: 'image/png',
       name: 'photo.txt',
     });
-    expect(await prepareAttachment('notes.png', 'image/png', text('just text'))).toMatchObject({
+    expect(await prepare('notes.png', 'image/png', text('just text'))).toMatchObject({
       kind: 'text',
       mimeType: 'text/plain',
       text: 'just text',
     });
-    expect(await prepareAttachment('a.md', 'text/markdown', text('# A'))).toMatchObject({ mimeType: 'text/markdown' });
+    expect(await prepare('a.md', 'text/markdown', text('# A'))).toMatchObject({ mimeType: 'text/markdown' });
   });
 
   it('refuses what it cannot use, saying why', async () => {
-    const refusal = (name: string, data: Uint8Array) =>
-      prepareAttachment(name, '', data).catch((error: Error) => error);
-    expect(await refusal('IMG_0001.HEIC', bytes([0, 0, 0, 0x18], 'ftypheic'))).toMatchObject({
-      code: 'invalid-request',
-      message: expect.stringMatching(/“IMG_0001.HEIC” is a HEIC image, which Locret cannot read yet. Convert it/),
-    });
+    const refusal = (name: string, data: Uint8Array) => prepare(name, '', data).catch((error: Error) => error);
     expect(await refusal('app.exe', bytes('MZ', [0x90, 0, 3, 0, 0, 0]))).toMatchObject({
-      message: expect.stringMatching(/not a file Locret can read/),
+      code: 'invalid-request',
+      message:
+        '“app.exe” is not a file Locret can read. Attach images (JPEG, PNG, HEIC, GIF, WebP and the like), PDFs, ' +
+        'or text files.',
     });
     expect(await refusal('empty.txt', new Uint8Array())).toMatchObject({ message: '“empty.txt” is empty' });
     expect(await refusal('blank.txt', text('  \n\t '))).toMatchObject({ message: '“blank.txt” has no text in it' });
@@ -155,17 +166,13 @@ describe('preparing attachments', () => {
   });
 
   it('extracts the text of a PDF, page by page', async () => {
-    const prepared = await prepareAttachment(
-      'Report.pdf',
-      'application/pdf',
-      pdf([`Hello ${PDF_MARKER}`, '', 'Page three']),
-    );
+    const prepared = await prepare('Report.pdf', 'application/pdf', pdf([`Hello ${PDF_MARKER}`, '', 'Page three']));
     expect(prepared).toMatchObject({ kind: 'pdf', mimeType: 'application/pdf', pageCount: 3 });
     expect(prepared.text).toBe(`Hello ${PDF_MARKER}\n\nPage three`);
   });
 
   it('says when a PDF has no text, is damaged, or is not a PDF at all', async () => {
-    const refusal = (data: Uint8Array) => prepareAttachment('scan.pdf', '', data).catch((error: Error) => error);
+    const refusal = (data: Uint8Array) => prepare('scan.pdf', '', data).catch((error: Error) => error);
     expect(await refusal(pdf(['', '']))).toMatchObject({
       code: 'invalid-request',
       message:
@@ -173,6 +180,187 @@ describe('preparing attachments', () => {
     });
     expect(await refusal(text('%PDF-1.7\n garbage that is not a PDF'))).toMatchObject({
       message: '“scan.pdf” could not be read as a PDF; it may be damaged',
+    });
+  });
+});
+
+describe('photos', () => {
+  const spawned = vi.mocked(spawn);
+  let dir = '';
+  let photos: ReturnType<typeof makePhotos>;
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), 'locret-photos-'));
+    photos = makePhotos(dir);
+  }, 60_000);
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  beforeEach(() => {
+    spawned.mockClear();
+  });
+
+  const read = (path: string) => new Uint8Array(readFileSync(path));
+  const expectColour = (actual: number[], expected: number[]) =>
+    actual.forEach((value, index) => {
+      expect(Math.abs(value - (expected[index] ?? 0))).toBeLessThan(16);
+    });
+  const RED = [220, 20, 20];
+  const BLUE = [20, 20, 220];
+  const contains = (data: Uint8Array, marker: string) => Buffer.from(data).includes(marker);
+
+  it('converts HEIC, AVIF and TIFF through the handlers into JPEGs the model is sent', async () => {
+    const h = await chatHarness(tempDir());
+    const chat = await h.call('chats:create', { settings: { modelId: 'seer' } });
+    const added = [];
+    for (const [name, path] of [
+      ['IMG_0001.HEIC', photos.heic],
+      ['photo.avif', photos.avif],
+      ['scan.tiff', photos.tiff],
+    ] as const) {
+      const meta = await h.call('attachments:add', { chatId: chat.id, name, mimeType: '', bytes: read(path) });
+      expect(meta).toMatchObject({ kind: 'image', name, mimeType: 'image/jpeg' });
+      const { bytes } = await h.call('attachments:get', { attachmentId: meta.id });
+      expect(meta.sizeBytes).toBe(bytes.byteLength);
+      // 4032 × 3024, as a 12-megapixel phone photo, down to 2048 on the long edge.
+      expect(sniff(bytes)).toEqual({ kind: 'image', mimeType: 'image/jpeg', width: 2048, height: 1536 });
+      expectColour(colourAt(dir, bytes, 1024, 768), RED);
+      added.push(meta);
+    }
+
+    h.picked.push(photos.largeHeic);
+    const [picked] = await h.call('attachments:pick', { chatId: chat.id });
+    if (!picked) throw new Error('nothing picked');
+    expect(picked).toMatchObject({ kind: 'image', name: 'large.heic', mimeType: 'image/jpeg' });
+    const large = (await h.call('attachments:get', { attachmentId: picked.id })).bytes;
+    expect(sniff(large)).toMatchObject({ width: 2048, height: 1536 });
+    expectColour(colourAt(dir, large, 1024, 8), RED);
+    expectColour(colourAt(dir, large, 1024, 1527), BLUE);
+
+    const first = added[0];
+    if (!first) throw new Error('nothing added');
+    const started = await h.call('messages:send', {
+      chatId: chat.id,
+      content: 'What is it?',
+      attachmentIds: [first.id],
+    });
+    await h.finished(started.generationId);
+    const stored = (await h.call('attachments:get', { attachmentId: first.id })).bytes;
+    expect(h.runtime.requests[0]?.messages.at(-1)?.content).toEqual([
+      { type: 'image', mimeType: 'image/jpeg', bytes: stored },
+      { type: 'text', text: 'What is it?' },
+    ]);
+  });
+
+  it('converts a photo for an incognito chat too, keeping it out of the vault', async () => {
+    const h = await chatHarness(tempDir());
+    const chat = await h.call('chats:create', { settings: { modelId: 'seer' }, incognito: true });
+    const meta = await h.call('attachments:add', {
+      chatId: chat.id,
+      name: 'located.heic',
+      mimeType: '',
+      bytes: read(photos.locatedHeic),
+    });
+    expect(meta).toMatchObject({ kind: 'image', mimeType: 'image/jpeg' });
+    const { bytes } = await h.call('attachments:get', { attachmentId: meta.id });
+    expect(sniff(bytes)).toMatchObject({ width: 400, height: 600 });
+    for (const marker of EXIF_MARKERS) expect(contains(bytes, marker)).toBe(false);
+    expect(h.rawBytes().includes(Buffer.from(bytes.subarray(200, 264)))).toBe(false);
+  });
+
+  it('turns photos upright and leaves their EXIF and GPS position behind', async () => {
+    for (const path of [photos.locatedHeic, photos.locatedJpeg]) {
+      const source = read(path);
+      for (const marker of EXIF_MARKERS) expect(contains(source, marker)).toBe(true);
+      const prepared = await prepare('located', '', source);
+      expect(prepared.mimeType).toBe('image/jpeg');
+      // 600 × 400 with orientation 6: red on top as stored, on the right once turned.
+      expect(sniff(prepared.bytes)).toMatchObject({ width: 400, height: 600 });
+      expectColour(colourAt(dir, prepared.bytes, 8, 300), BLUE);
+      expectColour(colourAt(dir, prepared.bytes, 391, 300), RED);
+      for (const marker of [...EXIF_MARKERS, 'GPS']) expect(contains(prepared.bytes, marker)).toBe(false);
+      // The only EXIF ImageIO writes itself: colour space and pixel size, no GPS pointer (tag 0x8825).
+      expect(Buffer.from(prepared.bytes).includes(Buffer.from([0x88, 0x25]))).toBe(false);
+    }
+    expect(spawned).toHaveBeenCalledTimes(2);
+
+    // A JPEG with no metadata is stored as sent, without the helper.
+    const plain = jpeg(640, 480);
+    expect((await prepare('plain.jpg', '', plain)).bytes).toBe(plain);
+    expect(spawned).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps transparency as PNG and never enlarges', async () => {
+    const prepared = await prepare('cutout.heic', '', read(photos.cutoutHeic));
+    expect(sniff(prepared.bytes)).toEqual({ kind: 'image', mimeType: 'image/png', width: 400, height: 300 });
+  });
+
+  it('refuses damaged photos, saying so', async () => {
+    const damaged = {
+      code: 'invalid-request',
+      message: '“IMG.HEIC” looks like an image but could not be read; it may be damaged',
+    };
+    expect(await prepare('IMG.HEIC', '', read(photos.cutShort)).catch((error) => error)).toMatchObject(damaged);
+    const garbage = bytes([0, 0, 0, 0x18], 'ftypheic', [0, 0, 0, 0], 'mif1heic', 'x'.repeat(5000));
+    expect(await prepare('IMG.HEIC', '', garbage).catch((error) => error)).toMatchObject(damaged);
+  });
+
+  it('enforces the limits before the helper and inside it', async () => {
+    const huge = new Uint8Array(ATTACHMENT_LIMITS.imageBytes + 1);
+    huge.set(read(photos.heic));
+    expect(await prepare('huge.heic', '', huge).catch((error) => error)).toMatchObject({
+      message: '“huge.heic” is 20 MB; images can be at most 20 MB',
+    });
+    expect(spawned).not.toHaveBeenCalled();
+
+    // Neither size is known to main: the helper reads it from the header and stops before decoding. The
+    // same TIFF made smaller converts, so it is the size that is refused.
+    expect(sniff((await prepare('small.tiff', '', read(photos.smallTiff))).bytes)).toMatchObject({ width: 300 });
+    expect(await prepare('wide.tiff', '', read(photos.wideTiff)).catch((error) => error)).toMatchObject({
+      message: '“wide.tiff” is 16385 × 4 pixels, too large to attach',
+    });
+    expect(await prepare('many.tiff', '', read(photos.manyPixelsTiff)).catch((error) => error)).toMatchObject({
+      message: '“many.tiff” is 10001 × 10001 pixels, too large to attach',
+    });
+    expect(await convertImage(IMAGE_HELPER, huge)).toEqual({ ok: false, error: 'too-large' });
+  });
+
+  it('gives the helper nothing but stdin, and nothing is written while it works', async () => {
+    const cache = execFileSync('/usr/bin/getconf', ['DARWIN_USER_CACHE_DIR'], { encoding: 'utf8' }).trim();
+    const watched = [tmpdir(), cache];
+    const events: string[] = [];
+    const watchers = watched.map((path) =>
+      watch(path, { recursive: true }, (_event, name) => {
+        // Other test files make their vaults here at the same time.
+        if (name && !String(name).startsWith('locret-test-')) events.push(`${path}: ${name}`);
+      }),
+    );
+    try {
+      await prepare('IMG_0001.HEIC', '', read(photos.heic));
+      await prepare('located.heic', '', read(photos.locatedHeic));
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    } finally {
+      for (const watcher of watchers) watcher.close();
+    }
+    expect(events).toEqual([]);
+    expect(spawned).toHaveBeenCalledTimes(2);
+    for (const call of spawned.mock.calls) {
+      expect(call).toEqual([IMAGE_HELPER, [], { env: {}, stdio: ['pipe', 'pipe', 'ignore'] }]);
+    }
+  });
+
+  it('kills a helper that hangs, and says when the helper fails', async () => {
+    const hang = join(dir, 'hang.sh');
+    writeFileSync(hang, '#!/bin/sh\nexec /bin/sleep 30\n');
+    chmodSync(hang, 0o700);
+    const started = Date.now();
+    expect(await convertImage(hang, read(photos.heic), 300)).toEqual({ ok: false, error: 'timeout' });
+    expect(Date.now() - started).toBeLessThan(5000);
+    const pid = spawned.mock.results[0]?.value.pid;
+    expect(() => process.kill(pid, 0)).toThrow();
+
+    expect(
+      await prepareAttachment('IMG.HEIC', '', read(photos.heic), join(dir, 'missing')).catch((error) => error),
+    ).toMatchObject({
+      code: 'internal',
+      message: expect.stringMatching(/^“IMG.HEIC” could not be converted: the converter could not start/),
     });
   });
 });
