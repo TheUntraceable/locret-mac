@@ -1,0 +1,67 @@
+import { useEffect } from 'react';
+import { ChatView } from '../chat/ChatView';
+import { on } from '../ipc';
+import { actionForKey } from '../lib/actions';
+import { useStore } from '../lib/store';
+import { ModelsScreen } from '../models/ModelsScreen';
+import { SettingsScreen } from '../settings/SettingsScreen';
+import { stopGeneration } from '../state/conversations';
+import { generationFor } from '../state/live';
+import { loadSession, subscribeToMain } from '../state/session';
+import { leaveScreen, ui } from '../state/ui';
+import { ACTIONS, APP_COMMANDS } from './commands';
+import { SearchPalette } from './SearchPalette';
+import { Sidebar } from './Sidebar';
+import { VaultDialogs } from './VaultDialogs';
+
+// Strict mode mounts twice in development; the session must load once.
+let started = false;
+
+function onKeyDown(event: KeyboardEvent) {
+  if (event.defaultPrevented) return;
+  const action = actionForKey(ACTIONS, event);
+  if (action) {
+    event.preventDefault();
+    action.run();
+    return;
+  }
+  // Popups and fields handle their own Escape; this one is for when nothing in particular has focus.
+  const idle = document.activeElement === document.body || document.activeElement === null;
+  if (event.key !== 'Escape' || !idle) return;
+  const { route } = ui.get();
+  if (route.name === 'chat' && route.chatId && generationFor(route.chatId)) void stopGeneration(route.chatId);
+  else if (route.name !== 'chat') leaveScreen();
+}
+
+export default function Shell() {
+  const route = useStore(ui, (state) => state.route);
+  const collapsed = useStore(ui, (state) => state.sidebarCollapsed);
+
+  useEffect(() => {
+    const unsubscribe = subscribeToMain();
+    const offCommand = on('app:command', (command) => APP_COMMANDS[command]());
+    if (!started) {
+      started = true;
+      void loadSession();
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      unsubscribe();
+      offCommand();
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, []);
+
+  return (
+    <div className="flex h-full">
+      {!collapsed && <Sidebar />}
+      <main className="@container flex min-w-0 flex-1 flex-col">
+        {route.name === 'chat' && <ChatView chatId={route.chatId} />}
+        {route.name === 'models' && <ModelsScreen />}
+        {route.name === 'settings' && <SettingsScreen section={route.section} />}
+      </main>
+      <SearchPalette />
+      <VaultDialogs />
+    </div>
+  );
+}

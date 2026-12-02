@@ -1,0 +1,365 @@
+// Each scenario: a name, mock URL parameters (see src/renderer/src/dev/mock.ts) and steps that drive
+// the UI with real input. Sizes default to the run's --sizes.
+const row = (title) => ({ text: title, selector: 'aside button' });
+const scroller = 'main .overflow-y-auto';
+const openChat = (title) => async (page) => {
+  await page.click(row(title));
+  await page.wait(500);
+};
+
+export const scenarios = [
+  { name: 'lock-screen', query: 'vault=locked' },
+  { name: 'create-vault', query: 'vault=no-vault' },
+  { name: 'home-many-chats', settle: 1200 },
+  { name: 'sidebar-empty', query: 'chats=none' },
+  {
+    name: 'sidebar-collapsed',
+    steps: async (page) => {
+      await page.key('b', ['meta']);
+    },
+  },
+  {
+    name: 'sidebar-row-menu',
+    steps: async (page) => {
+      await page.rightClick(row('Cover letter for the library job'));
+    },
+  },
+  {
+    name: 'sidebar-rename',
+    steps: async (page) => {
+      await page.rightClick(row('Cover letter for the library job'));
+      await page.click({ text: 'Rename', selector: '[role=menuitem]' });
+      await page.wait(300);
+    },
+  },
+  {
+    name: 'sidebar-archived',
+    steps: async (page) => {
+      await page.click({ text: 'Archived chats', selector: 'button' });
+      await page.wait(400);
+    },
+  },
+  {
+    name: 'new-chat',
+    steps: async (page) => {
+      await page.key('n', ['meta']);
+    },
+  },
+  {
+    name: 'markdown-top',
+    steps: async (page) => {
+      await openChat('Explain the Fourier transform properly')(page);
+      await page.js(
+        `document.querySelector('[data-message-id="chat-markdown-a1"]').scrollIntoView({ block: 'start' })`,
+      );
+    },
+  },
+  {
+    name: 'markdown-middle',
+    steps: async (page) => {
+      await openChat('Explain the Fourier transform properly')(page);
+      await page.js(
+        `(() => { const e = [...document.querySelectorAll('.typeset h3')].find((h) => h.textContent === 'What to remember'); e.scrollIntoView({ block: 'start' }); })()`,
+      );
+    },
+  },
+  {
+    name: 'markdown-code',
+    steps: async (page) => {
+      await openChat('Explain the Fourier transform properly')(page);
+      await page.js(`document.querySelector('.typeset-code').scrollIntoView({ block: 'start' })`);
+    },
+  },
+  {
+    name: 'markdown-bottom',
+    steps: openChat('Explain the Fourier transform properly'),
+  },
+  {
+    name: 'link-popover',
+    steps: async (page) => {
+      await openChat('Explain the Fourier transform properly')(page);
+      await page.click({ text: '3Blue1Brown video', selector: 'a' });
+    },
+  },
+  {
+    name: 'streaming-reasoning',
+    query: 'stream=hold-reasoning',
+    steps: async (page) => {
+      await page.key('n', ['meta']);
+      await page.type('What should we cook tonight? Something quick for two.');
+      await page.key('Enter');
+      await page.wait(2500);
+    },
+  },
+  {
+    name: 'streaming-answer',
+    query: 'stream=hold',
+    steps: async (page) => {
+      await openChat('Weeknight pasta for two')(page);
+      await page.type('Could I make it the night before? Give me a long answer.');
+      await page.key('Enter');
+      await page.wait(9000);
+    },
+  },
+  {
+    name: 'reasoning-collapsed',
+    steps: openChat('Weeknight pasta for two'),
+  },
+  {
+    name: 'reasoning-open',
+    steps: async (page) => {
+      await openChat('Weeknight pasta for two')(page);
+      await page.click({ text: 'Thought process', prefix: true, selector: 'button' });
+    },
+  },
+  { name: 'stopped', steps: openChat('Summarise the bread-baking article') },
+  { name: 'errored', steps: openChat('Translate the lease into plain English') },
+  {
+    name: 'branches',
+    steps: async (page) => {
+      await openChat('Cover letter for the library job')(page);
+      await page.hover('[data-message-id="chat-branches-edit2"]');
+    },
+  },
+  {
+    name: 'stats-line',
+    steps: async (page) => {
+      await openChat('Cover letter for the library job')(page);
+      await page.click('[aria-label="Show details"]');
+    },
+  },
+  {
+    name: 'retry-menu',
+    steps: async (page) => {
+      await openChat('Cover letter for the library job')(page);
+      await page.click('[aria-label="Retry with another model"]');
+    },
+  },
+  {
+    name: 'editing',
+    steps: async (page) => {
+      await openChat('Cover letter for the library job')(page);
+      await page.hover('[data-message-id="chat-branches-edit2"]');
+      await page.click('[data-message-id="chat-branches-edit2"] [aria-label="Edit"]');
+    },
+  },
+  { name: 'attachments-in-messages', steps: openChat('What’s wrong with this chart?') },
+  {
+    name: 'image-lightbox',
+    steps: async (page) => {
+      await openChat('What’s wrong with this chart?')(page);
+      await page.click('[aria-label="Open energy-use.png"]');
+      await page.wait(500);
+    },
+  },
+  {
+    name: 'attachments-in-composer',
+    steps: async (page) => {
+      await page.key('n', ['meta']);
+      await page.type('What do these say?');
+      await page.click('[aria-label="Attach files"]');
+      await page.wait(1200);
+    },
+  },
+  { name: 'recall-and-memory', steps: openChat('Training plan for a 10K') },
+  {
+    name: 'recall-popover',
+    steps: async (page) => {
+      await openChat('Training plan for a 10K')(page);
+      await page.click({ text: 'Recalled from 3 chats', prefix: true, selector: 'button' });
+    },
+  },
+  {
+    name: 'model-picker',
+    steps: async (page) => {
+      await page.click('[aria-label^="Model:"]');
+    },
+  },
+  {
+    name: 'chat-settings',
+    steps: async (page) => {
+      await page.click('main [aria-label="Chat settings"]');
+    },
+  },
+  {
+    name: 'long-chat-older',
+    steps: async (page) => {
+      await openChat('Planning the garden rebuild')(page);
+      await page.scrollTo(scroller, 0);
+      await page.wait(900);
+      await page.scrollTo(scroller, 0);
+      await page.wait(900);
+    },
+  },
+  {
+    name: 'jump-to-latest',
+    steps: async (page) => {
+      await openChat('Planning the garden rebuild')(page);
+      await page.scrollTo(scroller, 1800);
+      await page.wait(300);
+    },
+  },
+  {
+    name: 'toast-archived',
+    steps: async (page) => {
+      await page.rightClick(row('Self assessment deadline'));
+      await page.click({ text: 'Archive', selector: '[role=menuitem]' });
+      await page.wait(400);
+    },
+  },
+  {
+    name: 'delete-confirm',
+    steps: async (page) => {
+      await page.rightClick(row('Self assessment deadline'));
+      await page.click({ text: 'Delete…', selector: '[role=menuitem]' });
+      await page.wait(400);
+    },
+  },
+  { name: 'no-models', query: 'models=none', steps: async (page) => page.key('n', ['meta']) },
+  {
+    name: 'vision-warning',
+    steps: async (page) => {
+      await page.key('n', ['meta']);
+      await page.click('[aria-label="Attach files"]');
+      await page.wait(1200);
+    },
+  },
+  {
+    name: 'models',
+    steps: async (page) => {
+      await page.click({ text: 'Models', prefix: true, selector: 'aside button' });
+    },
+  },
+  {
+    name: 'models-installed',
+    steps: async (page) => {
+      await page.click({ text: 'Models', prefix: true, selector: 'aside button' });
+      await page.scrollTo(scroller, 'bottom');
+    },
+  },
+  {
+    name: 'models-empty',
+    query: 'models=none&embedding=missing&downloads=none',
+    steps: async (page) => {
+      await page.click({ text: 'Models', prefix: true, selector: 'aside button' });
+    },
+  },
+  ...[
+    ['models-listing', 'unsloth/gemma-3-12b-it-GGUF'],
+    ['models-error-link', 'not a link at all'],
+    ['models-error-missing', 'someone/missing-model'],
+    ['models-error-gated', 'meta-llama/gated-llama-3'],
+    ['models-error-offline', 'someone/offline-test'],
+    ['models-error-nogguf', 'someone/nogguf-model'],
+  ].map(([name, input]) => ({
+    name,
+    steps: async (page) => {
+      await page.click({ text: 'Models', prefix: true, selector: 'aside button' });
+      await page.click('input[aria-label="Hugging Face link"]');
+      await page.type(input);
+      await page.click({ text: 'Find', selector: 'button' });
+      await page.wait(1000);
+    },
+  })),
+  {
+    name: 'palette',
+    steps: async (page) => {
+      await page.key('k', ['meta']);
+    },
+  },
+  {
+    name: 'palette-results',
+    steps: async (page) => {
+      await page.key('k', ['meta']);
+      await page.type('pasta');
+      await page.wait(900);
+    },
+  },
+  {
+    name: 'palette-no-results',
+    steps: async (page) => {
+      await page.key('k', ['meta']);
+      await page.type('zebra crossing');
+      await page.wait(900);
+    },
+  },
+  {
+    name: 'palette-no-embedding',
+    query: 'embedding=missing',
+    steps: async (page) => {
+      await page.key('k', ['meta']);
+      await page.type('run');
+      await page.wait(900);
+    },
+  },
+  ...['General', 'Instructions', 'Memory', 'Search and recall', 'Vault', 'About'].map((section) => ({
+    name: `settings-${section.toLowerCase().replaceAll(' ', '-')}`,
+    steps: async (page) => {
+      await page.key(',', ['meta']);
+      await page.click({ text: section, selector: '[role=tab]' });
+    },
+  })),
+  {
+    name: 'settings-auto-lock-select',
+    steps: async (page) => {
+      await page.key(',', ['meta']);
+      await page.click('[aria-label="Auto-lock"]');
+    },
+  },
+  {
+    name: 'export-dialog',
+    steps: async (page) => {
+      await page.key(',', ['meta']);
+      await page.click({ text: 'Vault', selector: '[role=tab]' });
+      await page.click({ text: 'Export…', selector: 'button' });
+      await page.type('short');
+      await page.click({ text: 'Export…', selector: '[role=dialog] button' });
+    },
+  },
+  {
+    name: 'import-dialog',
+    steps: async (page) => {
+      await page.key(',', ['meta']);
+      await page.click({ text: 'Vault', selector: '[role=tab]' });
+      await page.click({ text: 'Import…', selector: 'button' });
+      await page.type('wrong');
+      await page.click({ text: 'Replace and import…', selector: 'button' });
+      await page.wait(1200);
+    },
+  },
+  {
+    name: 'keyboard-focus',
+    steps: async (page) => {
+      await page.js('document.activeElement.blur()');
+      for (let i = 0; i < 4; i++) await page.key('Tab');
+    },
+  },
+  {
+    name: 'keyboard-focus-composer',
+    steps: async (page) => {
+      await page.js(`document.querySelector('[aria-label="Attach files"]').focus({ focusVisible: true })`);
+    },
+  },
+  {
+    name: 'header-rename',
+    steps: async (page) => {
+      await page.click({ text: 'Explain the Fourier transform properly', selector: 'header button' });
+    },
+  },
+  {
+    name: 'models-search-downloading',
+    query: 'embedding=downloading',
+    steps: async (page) => {
+      await page.click({ text: 'Models', prefix: true, selector: 'aside button' });
+      await page.scrollTo(scroller, 'bottom');
+    },
+  },
+  { name: 'backend-missing', query: 'fail=backend', settle: 1200 },
+  {
+    name: 'backend-missing-settings',
+    query: 'fail=backend',
+    steps: async (page) => {
+      await page.key(',', ['meta']);
+    },
+  },
+];

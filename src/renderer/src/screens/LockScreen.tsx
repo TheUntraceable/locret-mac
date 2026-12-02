@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { IpcErrorCode } from '../../../shared/contract';
 import type { VaultStatus } from '../../../shared/types';
-import { AuthLayout, Button } from '../components/ui';
+import { AuthLayout } from '../components/auth';
+import { Button } from '../components/ui/button';
 import { call, errorCode } from '../ipc';
 
 const MESSAGES: Partial<Record<IpcErrorCode, string>> = {

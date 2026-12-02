@@ -1,25 +1,4 @@
-import type { ButtonHTMLAttributes, ReactNode } from 'react';
-
-type ButtonVariant = 'primary' | 'secondary';
-
-const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
-  primary: 'bg-accent text-accent-fg hover:bg-fg/90 disabled:bg-fg/70',
-  secondary: 'border border-border bg-surface text-fg hover:bg-surface-2 disabled:text-muted',
-};
-
-export function Button({
-  variant = 'primary',
-  className = '',
-  ...props
-}: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: ButtonVariant }) {
-  return (
-    <button
-      type="button"
-      className={`inline-flex h-9 items-center justify-center gap-2 rounded-control px-4 font-medium text-base transition-colors duration-(--duration-fast) ease-(--ease-out) disabled:cursor-default ${BUTTON_VARIANTS[variant]} ${className}`}
-      {...props}
-    />
-  );
-}
+import type { ReactNode } from 'react';
 
 export function KeyMark() {
   return (
@@ -43,7 +22,7 @@ export function KeyMark() {
 
 export function InsecureDevBadge() {
   return (
-    <div className="no-drag fixed top-3.5 right-4 rounded-full border border-warning px-2.5 py-0.5 font-medium text-warning text-xs">
+    <div className="no-drag fixed top-3.5 left-1/2 z-30 -translate-x-1/2 rounded-full border border-warning bg-bg px-2.5 py-0.5 font-medium text-warning text-xs">
       Insecure dev key
     </div>
   );
@@ -72,7 +51,7 @@ export function AuthLayout({
         <div className="flex w-full max-w-80 animate-enter flex-col items-center text-center">
           <KeyMark />
           <h1 className="mt-6 font-semibold text-fg text-xl tracking-[-0.01em]">{title}</h1>
-          <p className="mt-1.5 text-muted text-base">{body}</p>
+          <p className="mt-1.5 text-base text-muted">{body}</p>
           <div className="mt-8 w-full">{action}</div>
           {/* Fixed height so a status message never shifts the layout. */}
           <div className="mt-3 min-h-10 text-sm" aria-live="polite">

@@ -1,0 +1,934 @@
+import type {
+  EventChannel,
+  EventMap,
+  IpcErrorCode,
+  IpcResult,
+  LocretApi,
+  RequestChannel,
+  RequestOf,
+  ResponseOf,
+} from '../../../shared/contract';
+import type {
+  AttachmentMeta,
+  Chat,
+  ChatListFilter,
+  Download,
+  HfGgufFile,
+  HfRepoListing,
+  Id,
+  InstalledModel,
+  MemoryItem,
+  Message,
+  MessagePathPage,
+  ModelFit,
+  ModelRuntimeState,
+  SearchIndexStatus,
+  Settings,
+  VaultState,
+} from '../../../shared/types';
+import {
+  ago,
+  attachmentMeta,
+  createSeed,
+  LONG_REPLY,
+  MODELS,
+  REASONING_PLANS,
+  REPLIES,
+  type SeedAttachment,
+  type SeedMessage,
+  stats,
+} from './seed';
+
+// Searched for by scripts/verify-renderer-bundle.mjs: it must never appear in a production build.
+export const MOCK_MARKER = 'LOCRET-DEV-MOCK';
+
+class MockError extends Error {
+  constructor(
+    readonly code: IpcErrorCode,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+type Handlers = { [C in RequestChannel]: (request: RequestOf<C>) => ResponseOf<C> | Promise<ResponseOf<C>> };
+
+export interface MockControls {
+  pauseStreams(): void;
+  resumeStreams(): void;
+  emit<E extends EventChannel>(event: E, payload: EventMap[E]): void;
+  failNext(channel: RequestChannel, code: IpcErrorCode, message: string): void;
+}
+
+declare global {
+  interface Window {
+    __locretMock?: MockControls;
+  }
+}
+
+const GB = 1_000_000_000;
+const MEMORY_BYTES = 36 * 1024 ** 3;
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+let idCounter = 0;
+const newId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${++idCounter}`;
+
+export async function installMock(params: URLSearchParams): Promise<void> {
+  const vaultParam = params.get('vault');
+  let vaultState: VaultState = vaultParam === 'locked' || vaultParam === 'no-vault' ? vaultParam : 'unlocked';
+  const embedding =
+    (['ready', 'missing', 'downloading'] as const).find((v) => v === params.get('embedding')) ?? 'ready';
+  const seed = createSeed({
+    withChats: params.get('chats') !== 'none',
+    withModels: params.get('models') !== 'none',
+    embedding,
+  });
+  const latency = Number(params.get('latency') ?? 60);
+  const streamMode = params.get('stream') ?? 'normal';
+  const failParam = new Set((params.get('fail') ?? '').split(',').filter(Boolean));
+  const failOnce = new Map<RequestChannel, { code: IpcErrorCode; message: string }>();
+
+  const chats = new Map(seed.chats.map((chat) => [chat.id, chat]));
+  const messages = new Map<Id, SeedMessage>(seed.messages.map((message) => [message.id, message]));
+  const attachments = new Map<Id, SeedAttachment>(seed.attachments.map((a) => [a.meta.id, a]));
+  let installed: InstalledModel[] = seed.models;
+  const downloads = new Map<Id, Download>(
+    params.get('downloads') === 'none' ? [] : seed.downloads.map((d) => [d.id, d]),
+  );
+  let memory: MemoryItem[] = seed.memory;
+  let instructions =
+    'Answer briefly, with the conclusion first. Use metric units and British spelling. When I ask for a recipe, give quantities for two.';
+  let settings: Settings = {
+    autoLockMinutes: 15,
+    defaultModelId: installed.some((m) => m.id === MODELS.qwen.id) ? MODELS.qwen.id : null,
+    recallEnabled: true,
+  };
+  let runtime: ModelRuntimeState = settings.defaultModelId
+    ? { status: 'loaded', modelId: settings.defaultModelId, contextLength: 16_384, error: null }
+    : { status: 'unloaded', modelId: null, contextLength: null, error: null };
+  let search: SearchIndexStatus = {
+    embeddingModel: embedding === 'ready' ? 'ready' : embedding,
+    indexedChunks: embedding === 'ready' ? 1_832 : 0,
+    pendingChunks: embedding === 'ready' ? 0 : 1_832,
+  };
+
+  const listeners = new Map<EventChannel, Set<(payload: never) => void>>();
+  function emit<E extends EventChannel>(event: E, payload: EventMap[E]) {
+    const copy = structuredClone(payload);
+    setTimeout(() => {
+      for (const listener of listeners.get(event) ?? []) (listener as (p: EventMap[E]) => void)(copy);
+    }, 0);
+  }
+
+  // Message tree helpers.
+  const childrenOf = (chatId: Id, parentId: Id | null) =>
+    [...messages.values()]
+      .filter((m) => m.chatId === chatId && m.parentId === parentId)
+      .sort((a, b) => a.createdAt - b.createdAt);
+
+  function withSiblings(message: SeedMessage): Message {
+    const ids = childrenOf(message.chatId, message.parentId).map((m) => m.id);
+    return { ...message, siblings: { ids, index: ids.indexOf(message.id) } };
+  }
+
+  function pathTo(leafId: Id | null): SeedMessage[] {
+    const path: SeedMessage[] = [];
+    let cursor = leafId ? messages.get(leafId) : undefined;
+    while (cursor) {
+      path.unshift(cursor);
+      cursor = cursor.parentId ? messages.get(cursor.parentId) : undefined;
+    }
+    return path;
+  }
+
+  function page(chatId: Id, before?: Id, limit = 40): MessagePathPage {
+    const chat = requireChat(chatId);
+    const path = pathTo(chat.activeLeafId);
+    const end = before ? path.findIndex((m) => m.id === before) : path.length;
+    const start = Math.max(0, end - limit);
+    return {
+      chatId,
+      activeLeafId: chat.activeLeafId,
+      messages: path.slice(start, end).map(withSiblings),
+      olderCursor: start > 0 ? (path[start]?.id ?? null) : null,
+    };
+  }
+
+  function newestLeaf(messageId: Id): Id {
+    let current = messages.get(messageId);
+    while (current) {
+      const next = childrenOf(current.chatId, current.id).at(-1);
+      if (!next) return current.id;
+      current = next;
+    }
+    return messageId;
+  }
+
+  function requireChat(chatId: Id): Chat {
+    const chat = chats.get(chatId);
+    if (!chat) throw new MockError('not-found', 'That chat no longer exists.');
+    return chat;
+  }
+
+  const summary = ({ settings: _s, activeLeafId: _l, ...rest }: Chat) => rest;
+
+  function touch(chat: Chat, patch: Partial<Chat> = {}) {
+    const next = { ...chat, ...patch, updatedAt: Date.now() };
+    chats.set(chat.id, next);
+    emit('chats:changed', { chatId: chat.id, change: 'updated', chat: summary(next) });
+    return next;
+  }
+
+  // Streaming.
+  interface Running {
+    generationId: Id;
+    chatId: Id;
+    messageId: Id;
+    stop: boolean;
+  }
+  const running = new Map<Id, Running>();
+  let paused = false;
+  const waiting: (() => void)[] = [];
+  let recallTurn = 0;
+  const untilResumed = () => (paused ? new Promise<void>((resolve) => waiting.push(resolve)) : Promise.resolve());
+
+  function modelFor(chat: Chat, override?: Id): InstalledModel {
+    const id = override ?? chat.settings.modelId ?? settings.defaultModelId;
+    const model = installed.find((m) => m.id === id && m.kind === 'chat') ?? installed.find((m) => m.kind === 'chat');
+    if (!model) throw new MockError('unavailable', 'No chat model is installed. Install one in Models first.');
+    return model;
+  }
+
+  function pieces(text: string): string[] {
+    const words = text.split(/(?<=\s)/);
+    const out: string[] = [];
+    for (let i = 0; i < words.length; ) {
+      const n = 1 + Math.floor(Math.random() * 3);
+      out.push(words.slice(i, i + n).join(''));
+      i += n;
+    }
+    return out;
+  }
+
+  async function stream(run: Running, model: InstalledModel, userText: string, chat: Chat) {
+    const message = messages.get(run.messageId);
+    if (!message) return;
+    const lower = userText.toLowerCase();
+    const fails = lower.includes('error');
+    const content = lower.includes('long') ? LONG_REPLY : (REPLIES[userText.length % REPLIES.length] ?? '');
+    const reasoning = model.reasoning ? (REASONING_PLANS[userText.length % REASONING_PLANS.length] ?? '') : '';
+    const pace = streamMode === 'slow' ? 4 : 1;
+    const started = performance.now();
+
+    if (chat.settings.recallEnabled && settings.recallEnabled && recallTurn++ % 2 === 0) {
+      const sources = [...messages.values()]
+        .filter((m) => m.chatId !== chat.id && m.role === 'assistant' && m.content.length > 80)
+        .slice(0, 3)
+        .map((m) => ({
+          chatId: m.chatId,
+          chatTitle: chats.get(m.chatId)?.title ?? '',
+          messageId: m.id,
+          snippet: m.content.slice(0, 90),
+          score: 0.7,
+        }));
+      message.recall = sources;
+      emit('generation:recall', { ...run, sources });
+    }
+
+    const emitDelta = (contentDelta: string, reasoningDelta: string) => {
+      message.content += contentDelta;
+      message.reasoning = reasoningDelta || message.reasoning ? (message.reasoning ?? '') + reasoningDelta : null;
+      emit('generation:delta', { ...run, content: contentDelta, reasoning: reasoningDelta });
+    };
+
+    const reasoningPieces = pieces(reasoning);
+    for (const [i, piece] of reasoningPieces.entries()) {
+      if (run.stop) break;
+      if (streamMode === 'hold-reasoning' && i === Math.floor(reasoningPieces.length / 2)) paused = true;
+      await untilResumed();
+      await sleep((60 + Math.random() * 60) * pace);
+      emitDelta('', piece);
+    }
+    const contentPieces = pieces(content);
+    const stopAt = fails ? Math.floor(contentPieces.length * 0.3) : contentPieces.length;
+    for (const [i, piece] of contentPieces.entries()) {
+      if (run.stop || i >= stopAt) break;
+      if (streamMode === 'hold' && i === Math.floor(contentPieces.length * 0.45)) paused = true;
+      await untilResumed();
+      await sleep((25 + Math.random() * 35) * pace);
+      emitDelta(piece, '');
+    }
+
+    if (lower.includes('remember')) {
+      const item: MemoryItem = {
+        id: newId('mem'),
+        text: userText.replace(/^.*remember( that)?/i, '').trim() || userText,
+        source: 'model',
+        chatId: chat.id,
+        messageId: message.id,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+      memory = [...memory, item];
+      message.savedMemories = [...message.savedMemories, item];
+      emit('generation:memory-saved', { ...run, memory: item });
+    }
+
+    const completionTokens = Math.round(message.content.length / 3.6);
+    message.status = run.stop ? 'stopped' : fails ? 'error' : 'complete';
+    message.error = fails ? 'The model stopped responding. It may have run out of memory.' : null;
+    message.stats = stats(model, completionTokens, {
+      reasoningTokens: reasoning ? Math.round(reasoning.length / 3.6) : null,
+      durationMs: Math.round(performance.now() - started),
+      stopReason: run.stop ? 'stopped' : fails ? 'error' : 'end',
+    });
+    running.delete(run.generationId);
+    emit('generation:finished', { generationId: run.generationId, chatId: run.chatId, message: withSiblings(message) });
+    touch(requireChat(chat.id));
+  }
+
+  function startReply(chat: Chat, parentId: Id | null, userText: string, modelOverride?: Id) {
+    const model = modelFor(chat, modelOverride);
+    const assistant: SeedMessage = {
+      id: newId('msg'),
+      chatId: chat.id,
+      parentId,
+      role: 'assistant',
+      content: '',
+      reasoning: null,
+      status: 'streaming',
+      error: null,
+      createdAt: Date.now(),
+      attachments: [],
+      stats: null,
+      recall: [],
+      savedMemories: [],
+    };
+    messages.set(assistant.id, assistant);
+    chats.set(chat.id, { ...chat, activeLeafId: assistant.id });
+    const run: Running = { generationId: newId('gen'), chatId: chat.id, messageId: assistant.id, stop: false };
+    running.set(run.generationId, run);
+    void stream(run, model, userText, chat);
+    return { run, assistant };
+  }
+
+  function addUserMessage(chat: Chat, parentId: Id | null, content: string, attachmentIds: Id[]): SeedMessage {
+    const metas = attachmentIds.map((id) => {
+      const stored = attachments.get(id);
+      if (!stored || stored.chatId !== chat.id) {
+        throw new MockError('invalid-request', 'An attachment was not added to this chat.');
+      }
+      stored.pending = false;
+      return stored.meta;
+    });
+    const user: SeedMessage = {
+      id: newId('msg'),
+      chatId: chat.id,
+      parentId,
+      role: 'user',
+      content,
+      reasoning: null,
+      status: 'complete',
+      error: null,
+      createdAt: Date.now(),
+      attachments: metas,
+      stats: null,
+      recall: [],
+      savedMemories: [],
+    };
+    messages.set(user.id, user);
+    return user;
+  }
+
+  // Models and downloads.
+  function fitFor(bytes: number): ModelFit {
+    const ratio = bytes / MEMORY_BYTES;
+    if (ratio < 0.35) return 'fits';
+    if (ratio < 0.6) return 'tight';
+    return 'too-large';
+  }
+
+  function resolve(input: string): HfRepoListing {
+    const trimmed = input.trim();
+    const match =
+      /^(?:https?:\/\/)?(?:www\.)?huggingface\.co\/([\w.-]+\/[\w.-]+)(?:\/(?:blob|resolve)\/[\w.-]+\/(.+\.gguf))?\/?$/i.exec(
+        trimmed,
+      ) ?? /^([\w.-]+\/[\w.-]+)$/.exec(trimmed);
+    if (!match?.[1]) {
+      throw new MockError(
+        'invalid-request',
+        'That isn’t a Hugging Face link. Paste a link like huggingface.co/user/model, or user/model.',
+      );
+    }
+    const repoId = match[1];
+    const lower = repoId.toLowerCase();
+    if (lower.includes('missing')) throw new MockError('not-found', `Hugging Face has no model called ${repoId}.`);
+    if (lower.includes('gated')) {
+      throw new MockError(
+        'auth-failed',
+        `${repoId} is gated on Hugging Face. Locret can’t sign in, so pick a copy that isn’t gated.`,
+      );
+    }
+    if (lower.includes('offline'))
+      throw new MockError('unavailable', 'Can’t reach Hugging Face. Check your connection and try again.');
+    if (lower.includes('nogguf')) return { repoId, revision: 'main', files: [], projectors: [], recommendedPath: null };
+
+    const params = Number(/(\d+(?:\.\d+)?)b/i.exec(repoId)?.[1] ?? 8);
+    const base = repoId.split('/')[1]?.replace(/-GGUF$/i, '') ?? 'model';
+    const quants: [string, number][] = [
+      ['Q2_K', 0.36],
+      ['Q3_K_M', 0.47],
+      ['Q4_K_S', 0.56],
+      ['Q4_K_M', 0.6],
+      ['Q5_K_M', 0.7],
+      ['Q6_K', 0.82],
+      ['Q8_0', 1.06],
+      ['F16', 2],
+    ];
+    const files: HfGgufFile[] = quants.map(([quantization, bytesPerParam]) => {
+      const sizeBytes = Math.round(params * bytesPerParam * GB);
+      const split = sizeBytes > 50 * GB;
+      return {
+        path: split ? `${quantization}/${base}-${quantization}-00001-of-00002.gguf` : `${base}-${quantization}.gguf`,
+        sizeBytes,
+        quantization,
+        shardCount: split ? 2 : 1,
+        fit: fitFor(sizeBytes),
+      };
+    });
+    const best = [...files].reverse().find((f) => f.fit === 'fits' && f.quantization !== 'F16');
+    if (best) best.fit = 'recommended';
+    const projectors: HfGgufFile[] = /vl|vision|gemma-3|mistral-small/i.test(repoId)
+      ? [{ path: 'mmproj-F16.gguf', sizeBytes: Math.round(0.85 * GB), quantization: 'F16', shardCount: 1, fit: 'fits' }]
+      : [];
+    const named = match[2] && files.find((f) => f.path === match[2]) ? match[2] : null;
+    return { repoId, revision: 'main', files, projectors, recommendedPath: named ?? best?.path ?? null };
+  }
+
+  function finishDownload(download: Download) {
+    download.status = 'verifying';
+    emit('downloads:changed', download);
+    setTimeout(() => {
+      download.status = 'completed';
+      emit('downloads:changed', download);
+      const fileName = download.filePath.split('/').at(-1) ?? download.filePath;
+      const model: InstalledModel = {
+        id: newId('model'),
+        kind: download.kind,
+        repoId: download.repoId,
+        fileName,
+        displayName: fileName
+          .replace(/\.gguf$/, '')
+          .replace(/-(Q\d.*|F16)$/i, '')
+          .replace(/[_-]/g, ' '),
+        sizeBytes: download.totalBytes,
+        quantization: /(Q\d_\w+|Q\d_0|F16)/.exec(fileName)?.[1] ?? null,
+        vision: download.projectorPath !== null,
+        reasoning: false,
+        maxContextLength: 32_768,
+        installedAt: Date.now(),
+      };
+      installed = [...installed, model];
+      emit('models:changed', installed);
+      if (download.kind === 'embedding') {
+        search = { embeddingModel: 'ready', indexedChunks: 1_832, pendingChunks: 0 };
+        emit('search:status', search);
+      }
+    }, 1_200);
+  }
+
+  setInterval(() => {
+    for (const download of downloads.values()) {
+      if (download.status !== 'downloading') continue;
+      const speed = (download.kind === 'embedding' ? 12_000_000 : 38_000_000) * (0.85 + Math.random() * 0.3);
+      download.bytesPerSecond = Math.round(speed);
+      download.receivedBytes = Math.min(download.totalBytes, download.receivedBytes + speed / 2);
+      emit('downloads:progress', {
+        id: download.id,
+        status: download.status,
+        receivedBytes: download.receivedBytes,
+        totalBytes: download.totalBytes,
+        bytesPerSecond: download.bytesPerSecond,
+      });
+      if (download.receivedBytes >= download.totalBytes) finishDownload(download);
+    }
+  }, 500);
+
+  function setRuntime(next: ModelRuntimeState) {
+    runtime = next;
+    emit('models:runtime', runtime);
+  }
+
+  const pngCache = new Map<Id, Promise<Uint8Array>>();
+  function picture(id: Id): Promise<Uint8Array> {
+    const cached = pngCache.get(id);
+    if (cached) return cached;
+    const made = (async () => {
+      const canvas = new OffscreenCanvas(960, 600);
+      const g = canvas.getContext('2d');
+      if (!g) return new Uint8Array();
+      g.fillStyle = '#f4f4f2';
+      g.fillRect(0, 0, 960, 600);
+      g.strokeStyle = '#9a9a96';
+      g.lineWidth = 2;
+      g.beginPath();
+      g.moveTo(80, 60);
+      g.lineTo(80, 520);
+      g.lineTo(900, 520);
+      g.stroke();
+      g.strokeStyle = '#222';
+      g.lineWidth = 5;
+      g.beginPath();
+      const values = [210, 190, 220, 205, 230, 215, 240, 380, 420, 410, 440, 455];
+      values.forEach((v, i) => {
+        const x = 110 + i * 70;
+        const y = 520 - v;
+        if (i === 0) g.moveTo(x, y);
+        else g.lineTo(x, y);
+      });
+      g.stroke();
+      g.fillStyle = '#555';
+      g.font = '28px sans-serif';
+      g.fillText('Daily energy use (kWh)', 100, 46);
+      const blob = await canvas.convertToBlob({ type: 'image/png' });
+      return new Uint8Array(await blob.arrayBuffer());
+    })();
+    pngCache.set(id, made);
+    return made;
+  }
+
+  // Search.
+  const SYNONYMS: Record<string, string[]> = {
+    run: ['10k', 'training', 'run'],
+    money: ['budget', 'mortgage', 'tax', 'deposit'],
+    code: ['typescript', 'sql', 'git', 'python', 'css'],
+    food: ['pasta', 'risotto', 'curry', 'pancakes', 'bread'],
+    trip: ['lisbon', 'edinburgh', 'camping'],
+  };
+
+  function snippetAround(text: string, at: number, words: string[]) {
+    const start = Math.max(0, text.lastIndexOf(' ', Math.max(0, at - 60)) + 1);
+    const endGuess = Math.min(text.length, start + 160);
+    const end = endGuess < text.length ? text.lastIndexOf(' ', endGuess) : text.length;
+    const body = text.slice(start, end).replace(/\s+/g, ' ');
+    const snippet = `${start > 0 ? '…' : ''}${body}${end < text.length ? '…' : ''}`;
+    const lower = snippet.toLowerCase();
+    const highlights: [number, number][] = [];
+    for (const word of words) {
+      for (let i = lower.indexOf(word); i !== -1; i = lower.indexOf(word, i + word.length)) {
+        highlights.push([i, i + word.length]);
+      }
+    }
+    return { snippet, highlights: highlights.sort((a, b) => a[0] - b[0]) };
+  }
+
+  const visibleChats = () => [...chats.values()].filter((c) => !c.archived);
+
+  const handlers: Handlers = {
+    'vault:status': () => ({ state: vaultState, autoPrompt: false, insecureDevKey: false }),
+    'vault:create': async () => {
+      await sleep(400);
+      vaultState = 'unlocked';
+      return { state: vaultState, autoPrompt: false, insecureDevKey: false };
+    },
+    'vault:unlock': async () => {
+      await sleep(400);
+      vaultState = 'unlocked';
+      return { state: vaultState, autoPrompt: false, insecureDevKey: false };
+    },
+    'vault:lock': () => {
+      const url = new URL(location.href);
+      url.searchParams.set('vault', 'locked');
+      history.replaceState(null, '', url);
+      setTimeout(() => location.reload(), 50);
+      return undefined;
+    },
+    'vault:info': () => ({ createdAt: ago(122), schemaVersion: 1 }),
+    'vault:export': async ({ passphrase }) => {
+      if (passphrase.length < 8)
+        throw new MockError('invalid-request', 'The passphrase must be at least 8 characters.');
+      await sleep(700);
+      return { status: 'saved', fileName: 'Locret 2026-12-02.locret' };
+    },
+    'vault:import': async ({ passphrase }) => {
+      await sleep(700);
+      if (passphrase === 'wrong') throw new MockError('auth-failed', 'That passphrase doesn’t open this file.');
+      return { status: 'imported' };
+    },
+
+    'settings:get': () => settings,
+    'settings:update': (patch) => {
+      settings = { ...settings, ...patch };
+      emit('settings:changed', settings);
+      return settings;
+    },
+    'system:info': () => ({ chip: 'Apple M3 Pro', totalMemoryBytes: MEMORY_BYTES, freeDiskBytes: 412 * GB }),
+
+    'models:resolve': async ({ input }) => {
+      await sleep(500);
+      return resolve(input);
+    },
+    'models:list': () => installed,
+    'models:delete': ({ modelId }) => {
+      installed = installed.filter((m) => m.id !== modelId);
+      if (runtime.modelId === modelId)
+        setRuntime({ status: 'unloaded', modelId: null, contextLength: null, error: null });
+      emit('models:changed', installed);
+      return undefined;
+    },
+    'models:load': ({ modelId, contextLength }) => {
+      const loading: ModelRuntimeState = {
+        status: 'loading',
+        modelId,
+        contextLength: contextLength ?? 16_384,
+        error: null,
+      };
+      setRuntime(loading);
+      setTimeout(() => setRuntime({ ...loading, status: 'loaded' }), 1_500);
+      return loading;
+    },
+    'models:unload': () => {
+      setRuntime({ ...runtime, status: 'unloading' });
+      setTimeout(() => setRuntime({ status: 'unloaded', modelId: null, contextLength: null, error: null }), 500);
+      return { ...runtime, status: 'unloading' };
+    },
+    'models:runtime': () => runtime,
+
+    'downloads:list': () => [...downloads.values()],
+    'downloads:start': (request) => {
+      const listing = resolve(request.repoId);
+      const file = listing.files.find((f) => f.path === request.filePath);
+      const projector = listing.projectors.find((p) => p.path === request.projectorPath);
+      const download: Download = {
+        id: newId('dl'),
+        kind: request.kind,
+        repoId: request.repoId,
+        filePath: request.filePath,
+        projectorPath: request.projectorPath,
+        status: 'downloading',
+        receivedBytes: 0,
+        totalBytes: (file?.sizeBytes ?? MODELS.nomic.sizeBytes) + (projector?.sizeBytes ?? 0),
+        bytesPerSecond: null,
+        error: null,
+        startedAt: Date.now(),
+      };
+      downloads.set(download.id, download);
+      if (request.kind === 'embedding') {
+        search = { ...search, embeddingModel: 'downloading' };
+        emit('search:status', search);
+      }
+      return download;
+    },
+    'downloads:pause': ({ downloadId }) => {
+      const download = downloads.get(downloadId);
+      if (!download) throw new MockError('not-found', 'That download no longer exists.');
+      download.status = 'paused';
+      download.bytesPerSecond = null;
+      emit('downloads:changed', download);
+      return download;
+    },
+    'downloads:resume': ({ downloadId }) => {
+      const download = downloads.get(downloadId);
+      if (!download) throw new MockError('not-found', 'That download no longer exists.');
+      download.status = 'downloading';
+      download.error = null;
+      emit('downloads:changed', download);
+      return download;
+    },
+    'downloads:cancel': ({ downloadId }) => {
+      const download = downloads.get(downloadId);
+      if (download) {
+        download.status = 'cancelled';
+        emit('downloads:changed', download);
+        downloads.delete(downloadId);
+      }
+      return undefined;
+    },
+
+    'chats:list': ({ filter, cursor, limit = 30 }) => {
+      const matches: Record<ChatListFilter, (chat: Chat) => boolean> = {
+        recents: (c) => !c.archived && !c.starred,
+        starred: (c) => !c.archived && c.starred,
+        archived: (c) => c.archived,
+      };
+      const all = [...chats.values()].filter(matches[filter]).sort((a, b) => b.updatedAt - a.updatedAt);
+      const offset = Number(cursor ?? 0);
+      const items = all.slice(offset, offset + limit).map(summary);
+      return { items, nextCursor: offset + limit < all.length ? String(offset + limit) : null };
+    },
+    'chats:get': ({ chatId }) => requireChat(chatId),
+    'chats:create': ({ settings: chatSettings }) => {
+      const at = Date.now();
+      const chat: Chat = {
+        id: newId('chat'),
+        title: 'New chat',
+        titleIsCustom: false,
+        starred: false,
+        archived: false,
+        createdAt: at,
+        updatedAt: at,
+        settings: {
+          modelId: null,
+          systemPrompt: null,
+          temperature: null,
+          maxTokens: null,
+          contextLength: null,
+          recallEnabled: true,
+          ...chatSettings,
+        },
+        activeLeafId: null,
+      };
+      chats.set(chat.id, chat);
+      emit('chats:changed', { chatId: chat.id, change: 'created', chat: summary(chat) });
+      return chat;
+    },
+    'chats:update': ({ chatId, patch }) => {
+      const chat = requireChat(chatId);
+      const next: Chat = {
+        ...chat,
+        ...(patch.title !== undefined ? { title: patch.title, titleIsCustom: true } : {}),
+        ...(patch.starred !== undefined ? { starred: patch.starred } : {}),
+        ...(patch.archived !== undefined ? { archived: patch.archived } : {}),
+        settings: { ...chat.settings, ...patch.settings },
+      };
+      chats.set(chatId, next);
+      emit('chats:changed', { chatId, change: 'updated', chat: summary(next) });
+      return next;
+    },
+    'chats:delete': ({ chatId }) => {
+      requireChat(chatId);
+      chats.delete(chatId);
+      for (const message of [...messages.values()]) if (message.chatId === chatId) messages.delete(message.id);
+      emit('chats:changed', { chatId, change: 'deleted', chat: null });
+      return undefined;
+    },
+
+    'messages:path': ({ chatId, before, limit }) => page(chatId, before, limit),
+    'messages:select-branch': ({ chatId, messageId, limit }) => {
+      const chat = requireChat(chatId);
+      chats.set(chatId, { ...chat, activeLeafId: newestLeaf(messageId) });
+      return page(chatId, undefined, limit);
+    },
+    'messages:send': ({ chatId, content, attachmentIds }) => {
+      let chat = requireChat(chatId);
+      const user = addUserMessage(chat, chat.activeLeafId, content, attachmentIds);
+      if (!chat.titleIsCustom && chat.title === 'New chat') {
+        chat = touch(chat, {
+          title: content
+            .split(/\s+/)
+            .slice(0, 6)
+            .join(' ')
+            .replace(/[?.!,]$/, ''),
+        });
+      }
+      const { run, assistant } = startReply(chat, user.id, content);
+      touch(requireChat(chatId));
+      return {
+        generationId: run.generationId,
+        chatId,
+        userMessage: withSiblings(user),
+        assistantMessage: withSiblings(assistant),
+      };
+    },
+    'messages:edit': ({ messageId, content, attachmentIds }) => {
+      const original = messages.get(messageId);
+      if (!original) throw new MockError('not-found', 'That message no longer exists.');
+      const chat = requireChat(original.chatId);
+      const user = addUserMessage(chat, original.parentId, content, attachmentIds);
+      const { run, assistant } = startReply(chat, user.id, content);
+      return {
+        generationId: run.generationId,
+        chatId: chat.id,
+        userMessage: withSiblings(user),
+        assistantMessage: withSiblings(assistant),
+      };
+    },
+    'messages:retry': ({ messageId, modelId }) => {
+      const original = messages.get(messageId);
+      if (!original) throw new MockError('not-found', 'That message no longer exists.');
+      const chat = requireChat(original.chatId);
+      const userText = original.parentId ? (messages.get(original.parentId)?.content ?? '') : '';
+      const { run, assistant } = startReply(chat, original.parentId, userText, modelId);
+      return {
+        generationId: run.generationId,
+        chatId: chat.id,
+        userMessage: null,
+        assistantMessage: withSiblings(assistant),
+      };
+    },
+
+    'generation:stop': ({ generationId }) => {
+      const run = running.get(generationId);
+      if (run) run.stop = true;
+      if (paused) resumeAll();
+      return undefined;
+    },
+    'generation:active': () =>
+      [...running.values()].map(({ generationId, chatId, messageId }) => ({ generationId, chatId, messageId })),
+
+    'attachments:pick': async ({ chatId }) => {
+      requireChat(chatId);
+      await sleep(300);
+      const picked = [
+        attachmentMeta(newId('att'), 'image', 'receipt.png', 248_000, { createdAt: Date.now() }),
+        attachmentMeta(newId('att'), 'pdf', 'Boiler manual.pdf', 1_820_000, { createdAt: Date.now(), pageCount: 24 }),
+      ];
+      for (const meta of picked) attachments.set(meta.id, { meta, chatId, pending: true, bytes: null });
+      return picked;
+    },
+    'attachments:add': ({ chatId, name, mimeType, bytes }) => {
+      requireChat(chatId);
+      const kind: AttachmentMeta['kind'] = mimeType.startsWith('image/')
+        ? 'image'
+        : mimeType === 'application/pdf'
+          ? 'pdf'
+          : 'text';
+      const meta = attachmentMeta(newId('att'), kind, name, bytes.byteLength, { mimeType, createdAt: Date.now() });
+      attachments.set(meta.id, { meta, chatId, pending: true, bytes });
+      return meta;
+    },
+    'attachments:get': async ({ attachmentId }) => {
+      const stored = attachments.get(attachmentId);
+      if (!stored) throw new MockError('not-found', 'That attachment no longer exists.');
+      const bytes = stored.bytes ?? (stored.meta.kind === 'image' ? await picture(attachmentId) : new Uint8Array(16));
+      return { meta: stored.meta, bytes };
+    },
+    'attachments:remove': ({ attachmentId }) => {
+      const stored = attachments.get(attachmentId);
+      if (!stored?.pending) throw new MockError('invalid-request', 'Only attachments not yet sent can be removed.');
+      attachments.delete(attachmentId);
+      return undefined;
+    },
+
+    'search:query': async ({ query, limit = 20 }) => {
+      await sleep(80 + Math.random() * 320);
+      const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+      if (words.length === 0) return { query, chats: [], messages: [] };
+      const chatHits = visibleChats()
+        .filter((c) => words.every((w) => c.title.toLowerCase().includes(w)))
+        .slice(0, 5)
+        .map((c) => ({ chat: summary(c) }));
+      const hits = new Map<Id, ResponseOf<'search:query'>['messages'][number]>();
+      for (const message of messages.values()) {
+        const chat = chats.get(message.chatId);
+        if (!chat || chat.archived) continue;
+        const lower = message.content.toLowerCase();
+        const at = lower.indexOf(words[0] ?? '');
+        if (at !== -1 && words.every((w) => lower.includes(w))) {
+          hits.set(message.id, {
+            chatId: chat.id,
+            chatTitle: chat.title,
+            messageId: message.id,
+            role: message.role,
+            ...snippetAround(message.content, at, words),
+            match: 'keyword',
+            score: 0.9,
+          });
+        }
+      }
+      if (search.embeddingModel === 'ready') {
+        const related = words.flatMap(
+          (w) => Object.entries(SYNONYMS).find(([k, v]) => k === w || v.includes(w))?.[1] ?? [],
+        );
+        for (const message of messages.values()) {
+          const chat = chats.get(message.chatId);
+          if (!chat || chat.archived || message.role !== 'assistant') continue;
+          const lower = message.content.toLowerCase();
+          const term = related.find((r) => lower.includes(r) || chat.title.toLowerCase().includes(r));
+          if (!term) continue;
+          const existing = hits.get(message.id);
+          if (existing) existing.match = 'both';
+          else if (hits.size < limit) {
+            hits.set(message.id, {
+              chatId: chat.id,
+              chatTitle: chat.title,
+              messageId: message.id,
+              role: message.role,
+              ...snippetAround(message.content, Math.max(0, lower.indexOf(term)), [term]),
+              match: 'semantic',
+              score: 0.6,
+            });
+          }
+        }
+      }
+      return { query, chats: chatHits, messages: [...hits.values()].slice(0, limit) };
+    },
+    'search:status': () => search,
+
+    'memory:list': () => memory,
+    'memory:add': ({ text }) => {
+      const item: MemoryItem = {
+        id: newId('mem'),
+        text,
+        source: 'user',
+        chatId: null,
+        messageId: null,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+      memory = [...memory, item];
+      return item;
+    },
+    'memory:update': ({ memoryId, text }) => {
+      const item = memory.find((m) => m.id === memoryId);
+      if (!item) throw new MockError('not-found', 'That memory no longer exists.');
+      const next = { ...item, text, updatedAt: Date.now() };
+      memory = memory.map((m) => (m.id === memoryId ? next : m));
+      return next;
+    },
+    'memory:delete': ({ memoryId }) => {
+      memory = memory.filter((m) => m.id !== memoryId);
+      return undefined;
+    },
+    'instructions:get': () => ({ text: instructions }),
+    'instructions:set': ({ text }) => {
+      instructions = text;
+      return { text };
+    },
+  };
+
+  function resumeAll() {
+    paused = false;
+    for (const resume of waiting.splice(0)) resume();
+  }
+
+  const api: LocretApi = {
+    async invoke(channel, ...args) {
+      await sleep(latency * (0.6 + Math.random() * 0.8));
+      const once = failOnce.get(channel);
+      if (once) {
+        failOnce.delete(channel);
+        return { ok: false, error: once };
+      }
+      const backendOnly = failParam.has('backend') && !/^(vault|settings):/.test(channel);
+      if (failParam.has(channel) || backendOnly) {
+        return { ok: false, error: { code: 'internal', message: `${channel} is not implemented` } };
+      }
+      try {
+        const handler = handlers[channel] as (request: unknown) => unknown;
+        const value = await handler(args[0]);
+        return { ok: true, value: structuredClone(value) } as IpcResult<ResponseOf<typeof channel>>;
+      } catch (error) {
+        if (error instanceof MockError) return { ok: false, error: { code: error.code, message: error.message } };
+        console.error(error);
+        return { ok: false, error: { code: 'internal', message: 'Something went wrong' } };
+      }
+    },
+    on(event, listener) {
+      const set = listeners.get(event) ?? new Set();
+      listeners.set(event, set);
+      set.add(listener as (payload: never) => void);
+      return () => set.delete(listener as (payload: never) => void);
+    },
+  };
+
+  window.locret = api;
+  window.__locretMock = {
+    pauseStreams: () => {
+      paused = true;
+    },
+    resumeStreams: resumeAll,
+    emit,
+    failNext: (channel, code, message) => failOnce.set(channel, { code, message }),
+  };
+  console.info(`${MOCK_MARKER}: window.locret is an in-memory mock`);
+}

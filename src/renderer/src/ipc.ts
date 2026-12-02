@@ -1,4 +1,11 @@
-import type { IpcErrorCode, RequestArgs, RequestChannel, ResponseOf } from '../../shared/contract';
+import type {
+  EventChannel,
+  EventMap,
+  IpcErrorCode,
+  RequestArgs,
+  RequestChannel,
+  ResponseOf,
+} from '../../shared/contract';
 
 export class IpcCallError extends Error {
   constructor(
@@ -16,6 +23,15 @@ export async function call<C extends RequestChannel>(channel: C, ...args: Reques
   return result.value;
 }
 
+export function on<E extends EventChannel>(event: E, listener: (payload: EventMap[E]) => void): () => void {
+  return window.locret.on(event, listener);
+}
+
 export function errorCode(error: unknown): IpcErrorCode {
   return error instanceof IpcCallError ? error.code : 'internal';
+}
+
+/** Main writes its error messages for people, so they are shown as they are. */
+export function errorMessage(error: unknown): string {
+  return error instanceof IpcCallError ? error.message : 'Something went wrong.';
 }

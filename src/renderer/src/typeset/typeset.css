@@ -1,0 +1,287 @@
+/* The r-notes typesetter's rhythm, recoloured for Locret. Family, size, line height and colour come
+   from the container; gaps are whole lines, and other lengths are in ems of the 17px prose they
+   were drawn at, so they scale with the type wherever it is set smaller (reasoning, quotes). */
+
+/* A hostile negative \kern or \raisebox would move maths over whatever sits beside the reply;
+   this clips it to the reply's own box. Wide content scrolls sideways instead of widening the
+   column. */
+.typeset {
+  --rule: var(--color-border-2);
+  /* Contains the footnote label's absolutely positioned screen-reader text, which would otherwise
+     land outside every scroller and make the window itself scroll. */
+  position: relative;
+  overflow: auto hidden;
+  overflow-wrap: break-word;
+}
+
+.typeset > * + *,
+.typeset :is(li, blockquote, section) > * + * {
+  margin-top: 1lh;
+}
+
+.typeset-plain {
+  white-space: pre-wrap;
+}
+
+.typeset :is(h1, h2) {
+  font-size: calc(20em / 17);
+  line-height: 1.4;
+}
+
+.typeset h3 {
+  font-size: calc(18em / 17);
+}
+
+.typeset :is(h1, h2, h3, h4, h5, h6, th, strong, b) {
+  font-weight: 600;
+  color: var(--color-fg);
+}
+
+.typeset > :is(h1, h2, h3) + * {
+  margin-top: 0.5lh;
+}
+
+.typeset > * + :is(h1, h2, h3) {
+  margin-top: 1.5lh;
+}
+
+.typeset :is(ul, ol) {
+  padding-left: calc(24em / 17);
+}
+
+.typeset li > :is(ul, ol) {
+  margin-top: 0;
+}
+
+.typeset li + li {
+  margin-top: 0.25lh;
+}
+
+.typeset ul {
+  list-style-type: square;
+}
+
+.typeset ol {
+  list-style-type: decimal;
+}
+
+.typeset ol ol {
+  list-style-type: lower-alpha;
+}
+
+.typeset li::marker {
+  color: var(--color-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.typeset li.task-list-item {
+  list-style-type: none;
+}
+
+.typeset li.task-list-item input {
+  margin: 0 0.4em 0 calc(-20em / 17);
+  accent-color: var(--color-muted);
+  vertical-align: -0.1em;
+}
+
+.typeset a {
+  text-decoration-line: underline;
+  text-decoration-color: var(--color-border-strong);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.2em;
+  cursor: pointer;
+  transition: text-decoration-color var(--duration-fast) var(--ease-out);
+}
+
+.typeset a:hover,
+.typeset a[data-popup-open] {
+  text-decoration-color: var(--color-fg);
+}
+
+.typeset blockquote {
+  padding-left: calc(14em / 17);
+  box-shadow: inset 1px 0 var(--rule);
+  color: var(--color-muted);
+}
+
+.typeset hr {
+  border: 0;
+  border-top: 1px solid var(--rule);
+}
+
+.typeset del {
+  color: var(--color-muted);
+}
+
+.typeset code {
+  font-family: var(--font-mono);
+  font-size: 0.82em;
+}
+
+.typeset :not(pre) > code {
+  padding: 0.1em calc(4em / 17 / 0.82);
+  border-radius: 4px;
+  background-color: var(--color-surface);
+  box-shadow: 0 0 0 1px var(--color-border);
+  box-decoration-break: clone;
+}
+
+.typeset-scroll {
+  overflow-x: auto;
+}
+
+.typeset table {
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.typeset :is(th, td) {
+  padding: calc(5em / 17) calc(14em / 17);
+  vertical-align: top;
+  box-shadow: inset 0 -1px var(--color-border);
+}
+
+.typeset th {
+  box-shadow: inset 0 -1px var(--rule);
+  white-space: nowrap;
+}
+
+.typeset :is(th, td):first-child {
+  padding-left: 0;
+}
+
+.typeset th:not([align]) {
+  text-align: start;
+}
+
+.typeset tr:last-child > td {
+  box-shadow: none;
+}
+
+.typeset .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.typeset section.footnotes {
+  color: var(--color-muted);
+  font-size: calc(15em / 17);
+}
+
+/* KaTeX centres display maths with a 1em margin; here it starts at the left like everything else,
+   one indent in, and a formula wider than the column scrolls inside itself. */
+.typeset .katex-display {
+  margin: 0;
+  padding-block: 0.25em;
+  overflow: auto hidden;
+}
+
+/* The margin reset above would also remove the gap around a formula that is a block of its own. */
+.typeset > * + .katex-display,
+.typeset > .katex-display + * {
+  margin-top: 0.75lh;
+}
+
+.typeset .katex-display > .katex {
+  text-align: start;
+  padding-left: calc(24em / 17 / 1.21);
+}
+
+.typeset p > .katex-display {
+  margin-block: 0.5lh;
+}
+
+/* Code: a quiet card with its language and a copy button, highlighted in greys only. */
+.typeset-code {
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-field);
+  font-family: var(--font-sans);
+}
+
+.typeset-code-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 32px;
+  padding: 0 4px 0 12px;
+  border-bottom: 1px solid var(--color-border);
+  color: var(--color-faint);
+  font-size: var(--text-xs);
+  line-height: var(--text-xs--line-height);
+}
+
+.typeset-code-bar button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  color: var(--color-muted);
+  transition:
+    color var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out);
+}
+
+.typeset-code-bar button:hover {
+  background: var(--color-surface-2);
+  color: var(--color-fg);
+}
+
+.typeset-code pre {
+  overflow-x: auto;
+  padding: 12px 14px 14px;
+  color: var(--color-fg-2);
+  font-size: 13px;
+  line-height: 1.6;
+  tab-size: 2;
+}
+
+.typeset-code pre code {
+  font-size: inherit;
+}
+
+.typeset-code .hljs-keyword,
+.typeset-code .hljs-built_in,
+.typeset-code .hljs-type,
+.typeset-code .hljs-literal,
+.typeset-code .hljs-selector-tag,
+.typeset-code .hljs-section {
+  color: var(--color-fg);
+  font-weight: 600;
+}
+
+.typeset-code .hljs-title,
+.typeset-code .hljs-number,
+.typeset-code .hljs-symbol,
+.typeset-code .hljs-name {
+  color: var(--color-fg);
+}
+
+.typeset-code .hljs-string,
+.typeset-code .hljs-regexp,
+.typeset-code .hljs-template-variable,
+.typeset-code .hljs-addition,
+.typeset-code .hljs-meta,
+.typeset-code .hljs-attr,
+.typeset-code .hljs-attribute {
+  color: var(--color-muted);
+}
+
+.typeset-code .hljs-comment,
+.typeset-code .hljs-quote,
+.typeset-code .hljs-deletion {
+  color: var(--color-faint);
+  font-style: italic;
+}
+
+.typeset-code .hljs-punctuation,
+.typeset-code .hljs-operator {
+  color: var(--color-muted);
+}

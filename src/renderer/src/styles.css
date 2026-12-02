@@ -6,24 +6,34 @@
   --color-transparent: transparent;
   --color-current: currentColor;
   --color-bg: #000000;
+  /* Hover on black: a step too quiet to read as a surface of its own. */
+  --color-raised: #111112;
   --color-surface: #18181b;
   --color-surface-2: #232325;
   --color-surface-3: #262728;
   --color-field: #171717;
   --color-border: #262626;
+  --color-border-2: #363636;
   --color-border-strong: #525252;
   --color-fg: #fcfcfc;
+  --color-fg-2: #d4d4d4;
   --color-muted: #a1a1a1;
+  /* The quietest text that still reads at 4.5:1 on surface. */
+  --color-faint: #858585;
   --color-accent: #fcfcfc;
   --color-accent-fg: #18181b;
   --color-danger: #c84b39;
+  --color-danger-fg: #e8806f;
   --color-warning: #ffc156;
   --color-success: #24864e;
+  --color-success-fg: #4cb67a;
 
   --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
   --font-serif: "Source Serif 4 Variable", ui-serif, Georgia, serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
 
+  --text-2xs: 11px;
+  --text-2xs--line-height: 14px;
   --text-xs: 12px;
   --text-xs--line-height: 16px;
   --text-sm: 13px;
@@ -34,6 +44,8 @@
   --text-lg--line-height: 22px;
   --text-xl: 20px;
   --text-xl--line-height: 28px;
+  --text-prose: 17px;
+  --text-prose--line-height: 1.65;
 
   --radius-control: 8px;
   --radius-card: 12px;
@@ -43,6 +55,7 @@
   --duration-base: 200ms;
 
   --animate-enter: enter var(--duration-base) var(--ease-out) both;
+  --animate-live: live 1.4s ease-in-out infinite;
 
   @keyframes enter {
     from {
@@ -52,6 +65,16 @@
     to {
       opacity: 1;
       transform: none;
+    }
+  }
+
+  @keyframes live {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.3;
     }
   }
 }
@@ -66,6 +89,7 @@
   html {
     color-scheme: dark;
     background: var(--color-bg);
+    scrollbar-color: var(--color-border-2) transparent;
   }
 
   body {
@@ -75,14 +99,36 @@
     font-family: var(--font-sans);
     font-size: var(--text-base);
     line-height: var(--text-base--line-height);
+    font-feature-settings: "cv11";
     -webkit-font-smoothing: antialiased;
     user-select: none;
     cursor: default;
+    caret-color: var(--color-fg);
+    overflow: hidden;
+  }
+
+  ::selection {
+    background: #3d3d40;
+    color: var(--color-fg);
+  }
+
+  ::placeholder {
+    color: var(--color-faint);
+    opacity: 1;
   }
 
   :focus-visible {
     outline: 2px solid var(--color-fg);
     outline-offset: 2px;
+  }
+
+  /* Text fields show focus with their border instead; a ring around a field reads as an error. */
+  :is(input, textarea):focus-visible {
+    outline: none;
+  }
+
+  button {
+    cursor: default;
   }
 }
 
@@ -94,10 +140,110 @@
   -webkit-app-region: no-drag;
 }
 
+@utility selectable {
+  user-select: text;
+  cursor: auto;
+}
+
+/* Menus, popovers and selects share one entrance: a short fade and a 0.98 scale from their trigger. */
+@utility pop {
+  transform-origin: var(--transform-origin);
+  transition-property: opacity, scale;
+  transition-duration: var(--duration-fast);
+  transition-timing-function: var(--ease-out);
+
+  &[data-starting-style],
+  &[data-ending-style] {
+    opacity: 0;
+    scale: 0.98;
+  }
+}
+
+/* A message opened from search or recall is marked for a moment, then fades back. */
+.message-frame {
+  border-radius: var(--radius-card);
+  transition:
+    background-color 900ms var(--ease-out),
+    box-shadow 900ms var(--ease-out);
+}
+
+.message-frame[data-focused] {
+  background-color: var(--color-surface);
+  box-shadow: 0 0 0 10px var(--color-surface);
+  transition: none;
+}
+
+/* The single thing allowed to move while a reply streams. A utility, so `hidden` variants beat it. */
+@utility live-mark {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: var(--color-fg);
+  animation: var(--animate-live);
+}
+
+@keyframes indeterminate {
+  from {
+    translate: -100% 0;
+  }
+  to {
+    translate: 300% 0;
+  }
+}
+
+/* Base UI's stacked toasts, top right and clear of the composer: the newest in front, older ones
+   peeking below it until hovered. */
+.toast {
+  --gap: 8px;
+  --peek: 7px;
+  --scale: calc(max(0, 1 - (var(--toast-index) * 0.05)));
+  --shrink: calc(1 - var(--scale));
+  --height: var(--toast-frontmost-height, var(--toast-height));
+  --offset-y: calc(var(--toast-offset-y) + (var(--toast-index) * var(--gap)) + var(--toast-swipe-movement-y));
+  z-index: calc(1000 - var(--toast-index));
+  height: var(--height);
+  transform-origin: top center;
+  transform: translateX(var(--toast-swipe-movement-x))
+    translateY(
+      calc(var(--toast-swipe-movement-y) + (var(--toast-index) * var(--peek)) + (var(--shrink) * var(--height)))
+    )
+    scale(var(--scale));
+  transition:
+    transform var(--duration-base) var(--ease-out),
+    opacity var(--duration-base) var(--ease-out),
+    height var(--duration-fast) var(--ease-out);
+}
+
+.toast::after {
+  content: "";
+  position: absolute;
+  top: 100%;
+  left: 0;
+  width: 100%;
+  height: calc(var(--gap) + 1px);
+}
+
+.toast[data-expanded] {
+  height: var(--toast-height);
+  transform: translateX(var(--toast-swipe-movement-x)) translateY(var(--offset-y));
+}
+
+.toast[data-starting-style],
+.toast[data-ending-style]:not([data-swipe-direction]) {
+  opacity: 0;
+  transform: translateY(-8px);
+}
+
+.toast[data-limited] {
+  opacity: 0;
+}
+
 /* All motion reads these two tokens, so zeroing them honours reduced motion everywhere. */
 @media (prefers-reduced-motion: reduce) {
   :root {
     --duration-fast: 0ms;
     --duration-base: 0ms;
+    --animate-live: none;
   }
 }
