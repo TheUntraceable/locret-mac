@@ -34,19 +34,29 @@ async function run() {
           backgroundThrottling: false,
           // A fresh in-memory session each time, so one scenario's preferences (sidebar hidden) never leak.
           partition: `shot-${scenario.name}-${sizeName}`,
+          webgl: scenario.webgl ?? true,
         },
       });
+      window.webContents.setFrameRate(60);
       const consoleErrors = [];
       window.webContents.on('console-message', (event) => {
         if (event.level === 'error') consoleErrors.push(event.message);
       });
       try {
-        const page = makePage(window);
-        await load(window, `${options.url}?mock&${scenario.query ?? ''}`);
-        // An offscreen window is never the key window, so focus rings would never paint; Chromium can
-        // be told to behave as if the page had focus.
+        const page = makePage(window, (suffix) => join(options.out, `${scenario.name}--${sizeName}--${suffix}.png`));
+        // An offscreen window is never the key window, so focus rings would never paint and the page
+        // would think it is in the background; Chromium can be told to behave as if the page had focus.
+        // Set before loading, as a real window is focused when the page starts; the debugger answers
+        // only once something has loaded.
+        await window.loadURL('about:blank');
         window.webContents.debugger.attach();
         await window.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
+        if (scenario.reducedMotion) {
+          await window.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', {
+            features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
+          });
+        }
+        await load(window, `${options.url}?mock&${scenario.query ?? ''}`);
         window.webContents.focus();
         await page.waitFor('document.getElementById("root")?.childElementCount > 0');
         await page.wait(scenario.settle ?? 700);
@@ -81,7 +91,7 @@ async function load(window, url) {
   }
 }
 
-function makePage(window) {
+function makePage(window, shotPath) {
   const contents = window.webContents;
   const js = (code) => contents.executeJavaScript(code, true);
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -129,10 +139,73 @@ function makePage(window) {
     await wait(250);
   }
 
+  /**
+   * Records the frames the window paints after `when` (a page expression) first becomes true, and
+   * writes the one on screen at each of `times` ms (the first frame after it, for 0). `trigger`
+   * starts it; with `reload`, `when` is watched from the next page's first load.
+   */
+  async function filmstrip(name, { when, times, trigger, reload = false }) {
+    const marker = `film:${name}:${Date.now()}`;
+    const watch = `(() => {
+      const check = () => { if (!(${when})) return false; console.log(${JSON.stringify(marker)}); return true; };
+      if (check()) return;
+      const observer = new MutationObserver(() => { if (check()) observer.disconnect(); });
+      observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true });
+    })()`;
+    let start = null;
+    const picks = new Map();
+    const onConsole = (event) => {
+      if (event.message === marker && start === null) start = performance.now();
+    };
+    const onPaint = (_event, _dirty, image) => {
+      if (start === null) return;
+      const elapsed = performance.now() - start;
+      for (const time of times) {
+        if (!picks.has(time) || elapsed <= time) picks.set(time, { image, elapsed });
+      }
+    };
+    contents.on('console-message', onConsole);
+    contents.on('paint', onPaint);
+    let script = null;
+    try {
+      if (reload) {
+        await contents.debugger.sendCommand('Page.enable');
+        script = await contents.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument', {
+          source: `document.addEventListener('DOMContentLoaded', () => ${watch})`,
+        });
+      } else {
+        await js(watch);
+      }
+      await trigger();
+      const last = Math.max(...times);
+      const end = Date.now() + 10_000;
+      while (start === null || performance.now() - start < last + 100) {
+        if (Date.now() > end)
+          throw new Error(`filmstrip ${name}: ${start === null ? 'never started' : 'ran out of time'}`);
+        await wait(20);
+      }
+    } finally {
+      contents.off('console-message', onConsole);
+      contents.off('paint', onPaint);
+      if (script) await contents.debugger.sendCommand('Page.removeScriptToEvaluateOnNewDocument', script);
+    }
+    for (const time of times) {
+      const pick = picks.get(time);
+      if (!pick) throw new Error(`filmstrip ${name}: no frame for ${time} ms`);
+      const suffix = `${name}-${String(time).padStart(4, '0')}ms`;
+      writeFileSync(shotPath(suffix), pick.image.toPNG());
+      console.log(`    ${suffix}: frame painted at ${Math.round(pick.elapsed)} ms`);
+    }
+  }
+
   return {
     js,
     wait,
     waitFor,
+    filmstrip,
+    async shot(suffix) {
+      writeFileSync(shotPath(suffix), (await contents.capturePage()).toPNG());
+    },
     click: (target) => mouse(target),
     rightClick: (target) => mouse(target, 'right'),
     async hover(target) {
@@ -144,6 +217,8 @@ function makePage(window) {
     async key(keyCode, modifiers = []) {
       contents.sendInputEvent({ type: 'keyDown', keyCode, modifiers });
       if (keyCode.length === 1 && modifiers.length === 0) contents.sendInputEvent({ type: 'char', keyCode, modifiers });
+      // Return also types a carriage return, which is what presses a focused button.
+      if (keyCode === 'Enter' && modifiers.length === 0) contents.sendInputEvent({ type: 'char', keyCode: '\r' });
       contents.sendInputEvent({ type: 'keyUp', keyCode, modifiers });
       await wait(200);
     },

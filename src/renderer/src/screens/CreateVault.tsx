@@ -1,11 +1,14 @@
+import { FingerprintPattern } from 'lucide-react';
 import { useState } from 'react';
 import type { IpcErrorCode } from '../../../shared/contract';
 import type { VaultStatus } from '../../../shared/types';
-import { AuthLayout } from '../components/auth';
+import { AuthLayout, type MarkState } from '../components/auth';
 import { Button } from '../components/ui/button';
+import { ICON } from '../components/ui/icon';
 import { toast } from '../components/ui/toast';
 import { ImportForm } from '../components/vault-import';
 import { call, errorCode } from '../ipc';
+import { openVault, prefersReducedMotion } from '../lib/opening';
 
 const MESSAGES: Partial<Record<IpcErrorCode, string>> = {
   cancelled: 'Touch ID was cancelled, so no vault was created.',
@@ -15,33 +18,57 @@ const MESSAGES: Partial<Record<IpcErrorCode, string>> = {
 
 const QUIET_LINK = 'no-drag rounded-control px-2 py-1 text-muted text-sm hover:text-fg';
 
-export function CreateVault({ onCreated }: { onCreated: (status: VaultStatus) => void }) {
+export function CreateVault({
+  onOpening,
+  onCreated,
+}: {
+  onOpening: () => void;
+  onCreated: (status: VaultStatus) => void;
+}) {
   const [importing, setImporting] = useState(false);
   const [waiting, setWaiting] = useState(false);
+  const [opening, setOpening] = useState(false);
   const [error, setError] = useState<IpcErrorCode | null>(null);
+  const [failures, setFailures] = useState(0);
+
+  const open = (request: () => Promise<VaultStatus>) =>
+    openVault(request, {
+      onOpening: () => {
+        setOpening(true);
+        onOpening();
+      },
+      onOpened: onCreated,
+      reducedMotion: prefersReducedMotion(),
+    });
 
   const create = async () => {
     setWaiting(true);
     setError(null);
     try {
-      onCreated(await call('vault:create'));
+      await open(() => call('vault:create'));
     } catch (failure) {
-      setError(errorCode(failure));
+      const code = errorCode(failure);
+      setError(code);
+      if (code === 'auth-failed') setFailures((count) => count + 1);
       setWaiting(false);
     }
   };
 
   // Main leaves an imported vault open and, with no vault to lock first, keeps this page.
   const imported = async () => {
-    onCreated(await call('vault:status'));
+    await open(() => call('vault:status'));
     toast('Vault imported.');
   };
+
+  const mark: MarkState = { arrival: 'fade', waiting, failures, opening };
 
   if (importing) {
     return (
       <AuthLayout
-        title="Import a vault"
+        title="Import a vault."
         body="Open a vault you exported from Locret, on this Mac or another."
+        mark={mark}
+        compact
         action={
           <ImportForm
             replacing={false}
@@ -49,9 +76,8 @@ export function CreateVault({ onCreated }: { onCreated: (status: VaultStatus) =>
             actions={(submit) => <div className="mt-5">{submit}</div>}
           />
         }
-        status={null}
         secondary={
-          <button type="button" onClick={() => setImporting(false)} className={QUIET_LINK}>
+          <button type="button" onClick={() => setImporting(false)} className={`mt-4 ${QUIET_LINK}`}>
             Create a new vault instead
           </button>
         }
@@ -61,10 +87,12 @@ export function CreateVault({ onCreated }: { onCreated: (status: VaultStatus) =>
 
   return (
     <AuthLayout
-      title="Welcome to Locret"
+      title="Welcome to Locret."
       body="Everything stays on this Mac."
+      mark={mark}
       action={
-        <Button className="w-full" onClick={create} disabled={waiting}>
+        <Button className="w-full" onClick={create} disabled={waiting} autoFocus>
+          <FingerprintPattern {...ICON} />
           {waiting ? 'Waiting for Touch ID…' : error ? 'Try again' : 'Create vault with Touch ID'}
         </Button>
       }

@@ -1,5 +1,5 @@
 import { CSPProvider } from '@base-ui/react/csp-provider';
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import type { VaultStatus } from '../../shared/types';
 import { InsecureDevBadge } from './components/auth';
 import { ToastProvider, toast } from './components/ui/toast';
@@ -18,6 +18,10 @@ let initialStatus: Promise<VaultStatus> | null = null;
 // Locking reloads this whole page in a new renderer process, so there is no transition to unlocked → locked here.
 export function App() {
   const [status, setStatus] = useState<VaultStatus | null>(null);
+  // Set the moment the vault opens: the shell mounts under the lock screen's opening, so its code and
+  // session load while the animation plays. It rises in when it has laid itself out, whenever that is.
+  const [opened, setOpened] = useState(false);
+  const onOpening = useCallback(() => setOpened(true), []);
 
   useEffect(() => {
     initialStatus ??= call('vault:status');
@@ -35,12 +39,16 @@ export function App() {
     <CSPProvider disableStyleElements>
       <TooltipProvider>
         <ToastProvider>
-          {status.state === 'no-vault' && <CreateVault onCreated={setStatus} />}
-          {status.state === 'locked' && <LockScreen autoPrompt={status.autoPrompt} onUnlocked={setStatus} />}
-          {status.state === 'unlocked' && (
-            <Suspense fallback={null}>
-              <Shell />
-            </Suspense>
+          {(status.state === 'unlocked' || opened) && (
+            <div className={`h-full ${opened ? '*:animate-shell-in' : ''}`}>
+              <Suspense fallback={null}>
+                <Shell />
+              </Suspense>
+            </div>
+          )}
+          {status.state === 'no-vault' && <CreateVault onOpening={onOpening} onCreated={setStatus} />}
+          {status.state === 'locked' && (
+            <LockScreen autoPrompt={status.autoPrompt} onOpening={onOpening} onUnlocked={setStatus} />
           )}
           {status.insecureDevKey && <InsecureDevBadge />}
         </ToastProvider>

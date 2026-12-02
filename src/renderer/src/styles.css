@@ -56,6 +56,14 @@
 
   --animate-enter: enter var(--duration-base) var(--ease-out) both;
   --animate-live: live 1.4s ease-in-out infinite;
+  --animate-fade-in: fade-in 400ms var(--ease-out) both;
+  /* The vault opening (lib/opening.ts): the lock screen's words go first; the shell rises as soon as
+     it has loaded, about when the key breaks into static, and clears the static's last grains. */
+  --animate-recede: recede 180ms var(--ease-out) both;
+  --animate-shell-in: shell-in 300ms var(--ease-out) both;
+  /* The drawn key, when WebGL is unavailable. */
+  --animate-key-turn: key-turn 420ms var(--ease-out) both;
+  --animate-key-shake: key-shake 420ms ease-out both;
 
   @keyframes enter {
     from {
@@ -75,6 +83,57 @@
     }
     50% {
       opacity: 0.3;
+    }
+  }
+
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+  }
+
+  @keyframes recede {
+    to {
+      opacity: 0;
+      transform: translateY(-4px);
+    }
+  }
+
+  @keyframes shell-in {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+
+  /* A quarter turn about the shaft, seen face on: the key thins to its edge, then is gone. */
+  @keyframes key-turn {
+    60% {
+      opacity: 1;
+      transform: scaleY(0.12);
+    }
+    to {
+      opacity: 0;
+      transform: scaleY(0.12);
+    }
+  }
+
+  @keyframes key-shake {
+    20% {
+      transform: translateX(-6px);
+    }
+    40% {
+      transform: translateX(5px);
+    }
+    60% {
+      transform: translateX(-3px);
+    }
+    80% {
+      transform: translateX(1px);
     }
   }
 }
@@ -245,5 +304,8 @@
     --duration-fast: 0ms;
     --duration-base: 0ms;
     --animate-live: none;
+    --animate-shell-in: fade-in 160ms var(--ease-out) both;
+    --animate-key-shake: none;
+    --animate-key-turn: none;
   }
 }

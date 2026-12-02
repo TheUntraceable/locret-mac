@@ -1,9 +1,14 @@
+import { FingerprintPattern } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { IpcErrorCode } from '../../../shared/contract';
 import type { VaultStatus } from '../../../shared/types';
 import { AuthLayout } from '../components/auth';
 import { Button } from '../components/ui/button';
+import { ICON } from '../components/ui/icon';
+import { Kbd } from '../components/ui/kbd';
 import { call, errorCode } from '../ipc';
+import { greeting } from '../lib/greeting';
+import { openVault, prefersReducedMotion } from '../lib/opening';
 
 const MESSAGES: Partial<Record<IpcErrorCode, string>> = {
   cancelled: 'Unlock cancelled.',
@@ -12,15 +17,24 @@ const MESSAGES: Partial<Record<IpcErrorCode, string>> = {
   corrupt: 'Your vault key can’t be opened on this Mac. It may be damaged or from another Mac.',
 };
 
+const isBlocked = (error: IpcErrorCode | null) => error === 'unavailable' || error === 'corrupt';
+
 export function LockScreen({
   autoPrompt,
+  onOpening,
   onUnlocked,
 }: {
   autoPrompt: boolean;
+  /** The vault is open and the opening has begun; must be stable, like `onUnlocked`. */
+  onOpening: () => void;
   onUnlocked: (status: VaultStatus) => void;
 }) {
   const [waiting, setWaiting] = useState(false);
+  const [opening, setOpening] = useState(false);
   const [error, setError] = useState<IpcErrorCode | null>(null);
+  const [failures, setFailures] = useState(0);
+  const [hour, setHour] = useState(() => new Date().getHours());
+  const button = useRef<HTMLButtonElement>(null);
   const inFlight = useRef(false);
   // Set when the window loses focus while no prompt is showing. The Touch ID sheet itself takes focus,
   // so blur during a prompt must not count, or cancelling would immediately prompt again.
@@ -32,14 +46,23 @@ export function LockScreen({
     setWaiting(true);
     setError(null);
     try {
-      onUnlocked(await call('vault:unlock'));
+      await openVault(() => call('vault:unlock'), {
+        onOpening: () => {
+          setOpening(true);
+          onOpening();
+        },
+        onOpened: onUnlocked,
+        reducedMotion: prefersReducedMotion(),
+      });
     } catch (failure) {
-      setError(errorCode(failure));
+      const code = errorCode(failure);
+      setError(code);
+      if (code !== 'cancelled' && !isBlocked(code)) setFailures((count) => count + 1);
       setWaiting(false);
     } finally {
       inFlight.current = false;
     }
-  }, [onUnlocked]);
+  }, [onOpening, onUnlocked]);
 
   useEffect(() => {
     if (!autoPrompt) return;
@@ -64,22 +87,51 @@ export function LockScreen({
     };
   }, [unlock]);
 
-  const blocked = error === 'unavailable' || error === 'corrupt';
+  // The focused button already answers Return; this catches it after a click elsewhere took focus away.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Enter' && event.target === document.body) void unlock();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [unlock]);
+
+  // A disabled button drops focus; hand it back once the prompt is over.
+  useEffect(() => {
+    if (!waiting) button.current?.focus();
+  }, [waiting]);
+
+  // The screen can stay up for hours; the greeting catches up whenever the window comes back.
+  useEffect(() => {
+    const onFocus = () => setHour(new Date().getHours());
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, []);
+
+  const blocked = isBlocked(error);
 
   return (
     <AuthLayout
-      title="Welcome back"
+      title={greeting(hour)}
       body="Your chats are locked."
+      mark={{ arrival: autoPrompt ? 'fade' : 'assemble', waiting, failures, opening }}
       action={
-        <Button className="w-full" onClick={unlock} disabled={waiting}>
+        <Button ref={button} className="w-full" onClick={unlock} disabled={waiting}>
+          <FingerprintPattern {...ICON} />
           {waiting ? 'Waiting for Touch ID…' : error && !blocked ? 'Try again' : 'Unlock with Touch ID'}
         </Button>
       }
       status={
-        error && (
+        error ? (
           <p className={error === 'cancelled' ? 'text-muted' : 'text-danger'}>
             {MESSAGES[error] ?? 'Something went wrong. Try again.'}
           </p>
+        ) : (
+          !waiting && (
+            <p className="text-faint text-xs">
+              or press <Kbd className="text-muted">Return</Kbd>
+            </p>
+          )
         )
       }
     />
