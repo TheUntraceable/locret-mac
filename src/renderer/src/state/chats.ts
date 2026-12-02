@@ -3,6 +3,7 @@ import { toast } from '../components/ui/toast';
 import { call, errorMessage } from '../ipc';
 import { createStore } from '../lib/store';
 import { conversations } from './conversations';
+import { live } from './live';
 import { openChat, ui } from './ui';
 
 export interface ChatList {
@@ -37,12 +38,13 @@ const summary = ({ id, title, titleIsCustom, starred, archived, createdAt, updat
 });
 
 /**
- * Puts a chat in the lists its flags say it belongs to and takes it out of the others. Lists not
- * loaded yet are left alone; they will come from main whole.
+ * Puts a chat in the lists its flags say it belongs to and takes it out of the others, as main files
+ * them: a starred chat is in Starred only. Lists not loaded yet are left alone; they will come from
+ * main whole.
  */
 export function placeChat(lists: ChatsState['lists'], chat: ChatSummary | null, chatId: Id): ChatsState['lists'] {
   const member: Record<ChatListFilter, boolean> = {
-    recents: chat !== null && !chat.archived,
+    recents: chat !== null && !chat.archived && !chat.starred,
     starred: Boolean(chat?.starred && !chat.archived),
     archived: Boolean(chat?.archived),
   };
@@ -102,10 +104,12 @@ export async function loadMoreChats(filter: ChatListFilter) {
   }
 }
 
+/** A chat nothing has been sent in yet is known but not listed: main announces it with its first message. */
 export function rememberChat(chat: Chat | ChatSummary) {
+  const empty = 'activeLeafId' in chat && chat.activeLeafId === null;
   chats.set((state) => ({
     byId: { ...state.byId, [chat.id]: summary(chat) },
-    lists: placeChat(state.lists, chat, chat.id),
+    lists: empty ? state.lists : placeChat(state.lists, chat, chat.id),
   }));
 }
 
@@ -134,6 +138,11 @@ function forgetChat(chatId: Id) {
     delete next[chatId];
     return next;
   });
+  // Deleting a chat ends its reply without a finished event.
+  live.set((replies) => {
+    const kept = Object.entries(replies).filter(([, reply]) => reply.chatId !== chatId);
+    return kept.length === Object.keys(replies).length ? replies : Object.fromEntries(kept);
+  });
   const route = ui.get().route;
   if (route.name === 'chat' && route.chatId === chatId) openChat(null);
 }
@@ -149,7 +158,7 @@ const FAILURES: Record<keyof Omit<ChatPatch, 'settings'> | 'settings', string> =
 export async function updateChat(chatId: Id, patch: ChatPatch): Promise<boolean> {
   const before = chats.get();
   const conversationBefore = conversations.get()[chatId];
-  const known = before.byId[chatId] ?? conversationBefore?.chat;
+  const known = conversationBefore?.chat ?? before.byId[chatId];
   if (known) {
     const { settings: _settings, ...flags } = patch;
     rememberChat({ ...known, ...flags });

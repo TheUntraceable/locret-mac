@@ -3,12 +3,15 @@ import { toast } from '../components/ui/toast';
 import { call, errorMessage } from '../ipc';
 import { createStore } from '../lib/store';
 import type { Loadable } from './models';
+import { restoreSidebar } from './ui';
 
 export const settings = createStore<Loadable<Settings>>({ status: 'loading' });
 
 export async function loadSettings() {
   try {
-    settings.set({ status: 'ready', value: await call('settings:get') });
+    const value = await call('settings:get');
+    restoreSidebar(value.sidebarCollapsed ?? false);
+    settings.set({ status: 'ready', value });
   } catch (error) {
     settings.set({ status: 'error', error: errorMessage(error) });
   }

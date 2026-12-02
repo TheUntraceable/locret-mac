@@ -109,7 +109,43 @@ export const scenarios = [
     name: 'reasoning-open',
     steps: async (page) => {
       await openChat('Weeknight pasta for two')(page);
-      await page.click({ text: 'Thought process', prefix: true, selector: 'button' });
+      await page.click({ text: 'Thought for', prefix: true, selector: 'button' });
+    },
+  },
+  {
+    name: 'loading-model',
+    query: 'load=8000',
+    steps: async (page) => {
+      await page.key('n', ['meta']);
+      await page.click('main [aria-label="Chat settings"]');
+      await page.click({ text: 'Context length', selector: '[role=dialog] label' });
+      await page.type('32768');
+      await page.key('Enter');
+      await page.key('Escape');
+      await page.click('textarea[aria-label="Message"]');
+      await page.type('What should we cook tonight?');
+      await page.key('Enter');
+      await page.wait(1500);
+    },
+  },
+  { name: 'token-limit', steps: openChat('Prove there are infinitely many primes') },
+  { name: 'omitted-note', steps: openChat('Planning the garden rebuild') },
+  {
+    name: 'thinking-off',
+    steps: async (page) => {
+      await page.key('n', ['meta']);
+      await page.click('[aria-label="Thinking is on"]');
+      await page.hover('[aria-label="Thinking is off"]');
+      await page.wait(700);
+    },
+  },
+  {
+    name: 'attach-refused',
+    query: 'pick=refused',
+    steps: async (page) => {
+      await page.key('n', ['meta']);
+      await page.click('[aria-label="Attach files"]');
+      await page.wait(800);
     },
   },
   { name: 'stopped', steps: openChat('Summarise the bread-baking article') },

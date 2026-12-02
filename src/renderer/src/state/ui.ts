@@ -1,4 +1,5 @@
 import type { Id } from '../../../shared/types';
+import { call } from '../ipc';
 import { createStore } from '../lib/store';
 
 export type SettingsSection = 'general' | 'instructions' | 'memory' | 'search' | 'vault' | 'about';
@@ -21,22 +22,10 @@ interface UiState {
   vaultDialog: VaultDialog;
 }
 
-// Only this preference is kept between launches. It says nothing about the vault's contents, which
-// must never reach browser storage.
-const SIDEBAR_KEY = 'locret.sidebarCollapsed';
-
-function readSidebarCollapsed(): boolean {
-  try {
-    return localStorage.getItem(SIDEBAR_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
-
 export const ui = createStore<UiState>({
   route: { name: 'chat', chatId: null },
   lastChat: null,
-  sidebarCollapsed: readSidebarCollapsed(),
+  sidebarCollapsed: false,
   showingArchived: false,
   paletteOpen: false,
   vaultDialog: null,
@@ -55,14 +44,16 @@ export const leaveScreen = () => openChat(ui.get().lastChat);
 
 export const openChat = (chatId: Id | null) => navigate({ name: 'chat', chatId });
 
+export const restoreSidebar = (sidebarCollapsed: boolean) => ui.set((state) => ({ ...state, sidebarCollapsed }));
+
+/**
+ * Kept in main's settings, since a lock discards this page and all its storage. A main that does not
+ * know the setting yet refuses it; the sidebar then keeps its state until the next lock, quietly.
+ */
 export function toggleSidebar() {
-  const collapsed = !ui.get().sidebarCollapsed;
-  ui.set((state) => ({ ...state, sidebarCollapsed: collapsed }));
-  try {
-    localStorage.setItem(SIDEBAR_KEY, collapsed ? '1' : '0');
-  } catch {
-    // Storage can be unavailable; the sidebar then just forgets its state on the next launch.
-  }
+  const sidebarCollapsed = !ui.get().sidebarCollapsed;
+  restoreSidebar(sidebarCollapsed);
+  call('settings:update', { sidebarCollapsed }).catch(() => {});
 }
 
 export const setPaletteOpen = (paletteOpen: boolean) => ui.set((state) => ({ ...state, paletteOpen }));

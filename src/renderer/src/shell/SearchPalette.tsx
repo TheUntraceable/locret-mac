@@ -10,7 +10,7 @@ import { latestOnly } from '../lib/latest';
 import { useStore } from '../lib/store';
 import { chats } from '../state/chats';
 import { focusMessage } from '../state/conversations';
-import { models } from '../state/models';
+import { loadSearchStatus, models } from '../state/models';
 import { navigate, openChat, setPaletteOpen, ui } from '../state/ui';
 import { ACTIONS } from './commands';
 
@@ -76,7 +76,13 @@ function Palette() {
   }, [trimmed]);
 
   const results = search.status === 'done' ? search.results : search.status === 'searching' ? search.previous : null;
-  const meaningMissing = index.status === 'ready' && index.value.embeddingModel !== 'ready';
+  // Only a model that is not there needs the person to act; one starting or downloading will be ready on its own.
+  const meaningMissing = index.status === 'ready' && index.value.embeddingModel === 'missing';
+
+  // The search model starts on first use, so its state may have moved on since the session loaded.
+  useEffect(() => {
+    void loadSearchStatus();
+  }, []);
 
   const items = useMemo(() => {
     const out: Item[] = [];
@@ -97,8 +103,7 @@ function Palette() {
     });
 
     if (!trimmed) {
-      // A starred chat can be in both lists.
-      const recent = [...new Set([...lists.starred.ids, ...lists.recents.ids])]
+      const recent = [...lists.starred.ids, ...lists.recents.ids]
         .map((id) => byId[id])
         .filter((chat): chat is ChatSummary => chat !== undefined)
         .sort((a, b) => b.updatedAt - a.updatedAt)
@@ -208,7 +213,7 @@ function Palette() {
           </div>
         )}
         {search.status === 'error' && (
-          <p className="px-2.5 py-2 text-danger-fg text-sm">Message search isn’t available. {search.error}</p>
+          <p className="px-2.5 py-2 text-danger-fg text-sm">Couldn’t search inside messages. {search.error}</p>
         )}
         {nothing && search.status !== 'error' && (
           <p className="px-2.5 pt-3 pb-2 text-muted text-sm">No chats or messages match “{trimmed}”.</p>

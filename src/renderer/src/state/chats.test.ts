@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import type { ChatSummary } from '../../../shared/types';
-import { type ChatList, placeChat } from './chats';
+import { type ChatList, chats, placeChat, rememberChat } from './chats';
 
 const list = (ids: string[], status: ChatList['status'] = 'ready'): ChatList => ({
   ids,
@@ -24,10 +24,17 @@ const chat = (flags: Partial<ChatSummary> = {}): ChatSummary => ({
 describe('placeChat', () => {
   const lists = { recents: list(['a', 'c']), starred: list([]), archived: list(['z']) };
 
-  test('starring adds the chat to Starred and keeps it in Recents', () => {
+  test('starring moves the chat from Recents to Starred, as main lists it', () => {
     const next = placeChat(lists, chat({ starred: true }), 'c');
     expect(next.starred.ids).toEqual(['c']);
-    expect(next.recents.ids).toContain('c');
+    expect(next.recents.ids).toEqual(['a']);
+  });
+
+  test('unstarring moves it back to Recents', () => {
+    const starred = placeChat(lists, chat({ starred: true }), 'c');
+    const next = placeChat(starred, chat({ starred: false }), 'c');
+    expect(next.starred.ids).toEqual([]);
+    expect(next.recents.ids).toEqual(['c', 'a']);
   });
 
   test('archiving takes it out of Recents and Starred and into Archived', () => {
@@ -52,5 +59,16 @@ describe('placeChat', () => {
     const next = placeChat(lists, chat(), 'c');
     expect(next.recents).toBe(lists.recents);
     expect(next.archived).toBe(lists.archived);
+  });
+});
+
+describe('rememberChat', () => {
+  test('a chat nothing was sent in yet is known but stays out of the lists until main announces it', () => {
+    chats.set({ byId: {}, lists: { recents: list([]), starred: list([]), archived: list([]) } });
+    rememberChat({ ...chat({ id: 'fresh' }), settings: {} as never, activeLeafId: null });
+    expect(chats.get().byId.fresh?.title).toBe('A chat');
+    expect(chats.get().lists.recents.ids).toEqual([]);
+    rememberChat(chat({ id: 'fresh', title: 'First message' }));
+    expect(chats.get().lists.recents.ids).toEqual(['fresh']);
   });
 });

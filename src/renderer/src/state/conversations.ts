@@ -145,7 +145,10 @@ export async function createChat(settings: Partial<ChatSettings>): Promise<Chat 
 }
 
 function started(chatId: Id, result: StartedGeneration, replaces: Id | null) {
-  patch(chatId, (current) => ({ messages: applyStarted(current.messages, result, replaces) }));
+  patch(chatId, (current) => ({
+    messages: applyStarted(current.messages, result, replaces),
+    chat: current.chat && { ...current.chat, activeLeafId: result.assistantMessage.id },
+  }));
   trackStarted(result);
 }
 
@@ -172,6 +175,12 @@ export async function editMessage(chatId: Id, messageId: Id, content: string, at
 export async function retryMessage(chatId: Id, messageId: Id, modelId?: Id) {
   try {
     started(chatId, await call('messages:retry', { messageId, modelId }), messageId);
+    // Main makes the model chosen for a retry the chat's model from then on.
+    if (modelId) {
+      patch(chatId, (current) => ({
+        chat: current.chat && { ...current.chat, settings: { ...current.chat.settings, modelId } },
+      }));
+    }
   } catch (error) {
     toast('Couldn’t retry.', { description: errorMessage(error), tone: 'danger' });
   }

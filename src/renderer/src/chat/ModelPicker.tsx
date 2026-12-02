@@ -13,10 +13,13 @@ import { navigate } from '../state/ui';
 export function ModelPicker({
   installed,
   chosen,
+  contextLength,
   onChoose,
 }: {
   installed: InstalledModel[];
   chosen: InstalledModel | null;
+  /** The chat's own context length, so loading ahead of the first message is the load it will use. */
+  contextLength: number | null;
   onChoose: (model: InstalledModel) => void;
 }) {
   const runtime = useStore(models, (state) => state.runtime);
@@ -42,7 +45,9 @@ export function ModelPicker({
               key={model.id}
               onClick={() => {
                 onChoose(model);
-                if (!loaded || status === 'unloaded' || status === 'error') void loadModel(model.id);
+                if (!loaded || status === 'unloaded' || status === 'error') {
+                  void loadModel(model.id, contextLength ?? undefined);
+                }
               }}
               className="h-auto py-1.5"
             >

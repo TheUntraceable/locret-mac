@@ -6,9 +6,7 @@ import { PopoverContent, PopoverRoot, PopoverTitle, PopoverTrigger } from '../co
 import { Tip } from '../components/ui/tooltip';
 import { formatCount } from '../lib/format';
 import { useStore } from '../lib/store';
-import { useChatModels } from '../state/models';
-import { settings as appSettings } from '../state/settings';
-import { changeChatSettings, chosenModel, effectiveSettings, newChatSettings } from './chat-settings';
+import { changeChatSettings, effectiveSettings, newChatSettings, useChosenModel } from './chat-settings';
 
 export function ChatSettingsPopover({
   chat,
@@ -34,9 +32,7 @@ export function ChatSettingsPopover({
 function ChatSettingsForm({ chat }: { chat: Chat | null }) {
   const pending = useStore(newChatSettings, (state) => state);
   const current = effectiveSettings(chat, pending);
-  const installed = useChatModels();
-  const app = useStore(appSettings, (state) => state);
-  const model = chosenModel(current, app.status === 'ready' ? app.value.defaultModelId : null, installed);
+  const { model } = useChosenModel(current);
   const set = (patch: Partial<ChatSettings>) => changeChatSettings(chat, patch);
 
   return (
@@ -69,7 +65,7 @@ function ChatSettingsForm({ chat }: { chat: Chat | null }) {
           <NumberField
             label="Temperature"
             value={current.temperature}
-            placeholder="0.7"
+            placeholder="Default"
             min={0}
             max={2}
             step={0.1}
@@ -93,6 +89,7 @@ function ChatSettingsForm({ chat }: { chat: Chat | null }) {
           max={model?.maxContextLength ?? undefined}
           step={1}
           integer
+          hint="A change reloads the model on your next message."
           onChange={(contextLength) => set({ contextLength })}
         />
         <div className="flex items-center justify-between gap-4">
@@ -155,6 +152,7 @@ function NumberField({
   max,
   step,
   integer = false,
+  hint,
   onChange,
 }: {
   label: string;
@@ -164,6 +162,7 @@ function NumberField({
   max?: number;
   step: number;
   integer?: boolean;
+  hint?: string;
   onChange: (value: number | null) => void;
 }) {
   const [invalid, setInvalid] = useState(false);
@@ -209,11 +208,13 @@ function NumberField({
               if (event.key === 'Enter') commit(event.currentTarget.value);
             }}
           />
-          {invalid && (
+          {invalid ? (
             <p className="mt-1 text-danger-fg text-xs">
               {integer ? 'Use a whole number' : 'Use a number'} from {min}
               {max !== undefined ? ` to ${formatCount(max)}` : ' up'}.
             </p>
+          ) : (
+            hint && <p className="mt-1 text-faint text-xs">{hint}</p>
           )}
         </>
       )}

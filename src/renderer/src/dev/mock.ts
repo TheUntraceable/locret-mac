@@ -84,6 +84,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
   });
   const latency = Number(params.get('latency') ?? 60);
   const streamMode = params.get('stream') ?? 'normal';
+  const loadMs = Number(params.get('load') ?? 1_200);
   const failParam = new Set((params.get('fail') ?? '').split(',').filter(Boolean));
   const failOnce = new Map<RequestChannel, { code: IpcErrorCode; message: string }>();
 
@@ -191,11 +192,31 @@ export async function installMock(params: URLSearchParams): Promise<void> {
   let recallTurn = 0;
   const untilResumed = () => (paused ? new Promise<void>((resolve) => waiting.push(resolve)) : Promise.resolve());
 
+  // As main chooses: the retry's model, the chat's, the default, then whichever is loaded.
   function modelFor(chat: Chat, override?: Id): InstalledModel {
-    const id = override ?? chat.settings.modelId ?? settings.defaultModelId;
-    const model = installed.find((m) => m.id === id && m.kind === 'chat') ?? installed.find((m) => m.kind === 'chat');
-    if (!model) throw new MockError('unavailable', 'No chat model is installed. Install one in Models first.');
-    return model;
+    for (const id of [override, chat.settings.modelId, settings.defaultModelId, runtime.modelId]) {
+      const model = installed.find((m) => m.id === id && m.kind === 'chat');
+      if (model) return model;
+    }
+    throw new MockError(
+      'unavailable',
+      'No model to reply with. Download a chat model, or choose one for this chat or as the default in Settings.',
+    );
+  }
+
+  // Main loads (or switches) the model as part of the reply, before the first token.
+  async function ensureLoaded(model: InstalledModel, contextLength: number | null) {
+    if (runtime.modelId === model.id && runtime.status === 'loaded' && contextLength === null) return;
+    if (runtime.modelId === model.id && runtime.status === 'loaded' && runtime.contextLength === contextLength) return;
+    const loading: ModelRuntimeState = {
+      status: 'loading',
+      modelId: model.id,
+      contextLength: contextLength ?? 16_384,
+      error: null,
+    };
+    setRuntime(loading);
+    await sleep(loadMs);
+    setRuntime({ ...loading, status: 'loaded' });
   }
 
   function pieces(text: string): string[] {
@@ -215,8 +236,15 @@ export async function installMock(params: URLSearchParams): Promise<void> {
     const lower = userText.toLowerCase();
     const fails = lower.includes('error');
     const content = lower.includes('long') ? LONG_REPLY : (REPLIES[userText.length % REPLIES.length] ?? '');
-    const reasoning = model.reasoning ? (REASONING_PLANS[userText.length % REASONING_PLANS.length] ?? '') : '';
+    const thinks = model.reasoning && chat.settings.thinking !== false;
+    const reasoning = thinks ? (REASONING_PLANS[userText.length % REASONING_PLANS.length] ?? '') : '';
     const pace = streamMode === 'slow' ? 4 : 1;
+    // Roughly a token per 3.6 characters; a chat's max tokens cuts the reply, thinking included.
+    const budget = chat.settings.maxTokens === null ? Number.POSITIVE_INFINITY : chat.settings.maxTokens * 3.6;
+    let spent = 0;
+    let reasoningMs: number | null = null;
+
+    await ensureLoaded(model, chat.settings.contextLength);
     const started = performance.now();
 
     if (chat.settings.recallEnabled && settings.recallEnabled && recallTurn++ % 2 === 0) {
@@ -242,16 +270,19 @@ export async function installMock(params: URLSearchParams): Promise<void> {
 
     const reasoningPieces = pieces(reasoning);
     for (const [i, piece] of reasoningPieces.entries()) {
-      if (run.stop) break;
+      if (run.stop || spent >= budget) break;
       if (streamMode === 'hold-reasoning' && i === Math.floor(reasoningPieces.length / 2)) paused = true;
       await untilResumed();
       await sleep((60 + Math.random() * 60) * pace);
       emitDelta('', piece);
+      spent += piece.length;
     }
+    if (reasoning) reasoningMs = Math.round(performance.now() - started);
     const contentPieces = pieces(content);
     const stopAt = fails ? Math.floor(contentPieces.length * 0.3) : contentPieces.length;
     for (const [i, piece] of contentPieces.entries()) {
-      if (run.stop || i >= stopAt) break;
+      if (run.stop || i >= stopAt || spent >= budget) break;
+      spent += piece.length;
       if (streamMode === 'hold' && i === Math.floor(contentPieces.length * 0.45)) paused = true;
       await untilResumed();
       await sleep((25 + Math.random() * 35) * pace);
@@ -279,7 +310,9 @@ export async function installMock(params: URLSearchParams): Promise<void> {
     message.stats = stats(model, completionTokens, {
       reasoningTokens: reasoning ? Math.round(reasoning.length / 3.6) : null,
       durationMs: Math.round(performance.now() - started),
-      stopReason: run.stop ? 'stopped' : fails ? 'error' : 'end',
+      reasoningMs,
+      stopReason: run.stop ? 'stopped' : fails ? 'error' : spent >= budget ? 'max-tokens' : 'end',
+      omittedMessages: 0,
     });
     running.delete(run.generationId);
     emit('generation:finished', { generationId: run.generationId, chatId: run.chatId, message: withSiblings(message) });
@@ -496,6 +529,9 @@ export async function installMock(params: URLSearchParams): Promise<void> {
     return made;
   }
 
+  const refusedImage = (name: string, format: string) =>
+    `“${name}” is a ${format} image, which Locret cannot read yet. Convert it to JPEG or PNG first (in Preview: File › Export).`;
+
   // Search.
   const SYNONYMS: Record<string, string[]> = {
     run: ['10k', 'training', 'run'],
@@ -606,7 +642,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
         projectorPath: request.projectorPath,
         status: 'downloading',
         receivedBytes: 0,
-        totalBytes: (file?.sizeBytes ?? MODELS.nomic.sizeBytes) + (projector?.sizeBytes ?? 0),
+        totalBytes: (file?.sizeBytes ?? MODELS.embedding.sizeBytes) + (projector?.sizeBytes ?? 0),
         bytesPerSecond: null,
         error: null,
         startedAt: Date.now(),
@@ -650,7 +686,9 @@ export async function installMock(params: URLSearchParams): Promise<void> {
         starred: (c) => !c.archived && c.starred,
         archived: (c) => c.archived,
       };
-      const all = [...chats.values()].filter(matches[filter]).sort((a, b) => b.updatedAt - a.updatedAt);
+      const all = [...chats.values()]
+        .filter((chat) => chat.activeLeafId !== null && matches[filter](chat))
+        .sort((a, b) => b.updatedAt - a.updatedAt);
       const offset = Number(cursor ?? 0);
       const items = all.slice(offset, offset + limit).map(summary);
       return { items, nextCursor: offset + limit < all.length ? String(offset + limit) : null };
@@ -677,8 +715,8 @@ export async function installMock(params: URLSearchParams): Promise<void> {
         },
         activeLeafId: null,
       };
+      // Announced with its first message; a chat nothing is sent in is never listed.
       chats.set(chat.id, chat);
-      emit('chats:changed', { chatId: chat.id, change: 'created', chat: summary(chat) });
       return chat;
     },
     'chats:update': ({ chatId, patch }) => {
@@ -691,7 +729,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
         settings: { ...chat.settings, ...patch.settings },
       };
       chats.set(chatId, next);
-      emit('chats:changed', { chatId, change: 'updated', chat: summary(next) });
+      if (chat.activeLeafId !== null) emit('chats:changed', { chatId, change: 'updated', chat: summary(next) });
       return next;
     },
     'chats:delete': ({ chatId }) => {
@@ -709,19 +747,18 @@ export async function installMock(params: URLSearchParams): Promise<void> {
       return page(chatId, undefined, limit);
     },
     'messages:send': ({ chatId, content, attachmentIds }) => {
-      let chat = requireChat(chatId);
-      const user = addUserMessage(chat, chat.activeLeafId, content, attachmentIds);
-      if (!chat.titleIsCustom && chat.title === 'New chat') {
-        chat = touch(chat, {
-          title: content
-            .split(/\s+/)
-            .slice(0, 6)
-            .join(' ')
-            .replace(/[?.!,]$/, ''),
-        });
+      if (running.size > 0) {
+        throw new MockError('busy', 'A reply is still being written. Stop it or wait for it to finish.');
       }
-      const { run, assistant } = startReply(chat, user.id, content);
-      touch(requireChat(chatId));
+      const chat = requireChat(chatId);
+      const first = chat.activeLeafId === null;
+      modelFor(chat);
+      const user = addUserMessage(chat, chat.activeLeafId, content, attachmentIds);
+      const titled = !chat.titleIsCustom && first ? { title: content.replace(/\s+/g, ' ').trim().slice(0, 60) } : {};
+      const { run, assistant } = startReply({ ...chat, ...titled }, user.id, content);
+      const next = { ...requireChat(chatId), ...titled, updatedAt: Date.now() };
+      chats.set(chatId, next);
+      emit('chats:changed', { chatId, change: first ? 'created' : 'updated', chat: summary(next) });
       return {
         generationId: run.generationId,
         chatId,
@@ -768,6 +805,8 @@ export async function installMock(params: URLSearchParams): Promise<void> {
     'attachments:pick': async ({ chatId }) => {
       requireChat(chatId);
       await sleep(300);
+      if (params.get('pick') === 'refused')
+        throw new MockError('invalid-request', refusedImage('IMG_2041.HEIC', 'HEIC'));
       const picked = [
         attachmentMeta(newId('att'), 'image', 'receipt.png', 248_000, { createdAt: Date.now() }),
         attachmentMeta(newId('att'), 'pdf', 'Boiler manual.pdf', 1_820_000, { createdAt: Date.now(), pageCount: 24 }),
@@ -777,6 +816,8 @@ export async function installMock(params: URLSearchParams): Promise<void> {
     },
     'attachments:add': ({ chatId, name, mimeType, bytes }) => {
       requireChat(chatId);
+      const refused = /\.(heic|heif|avif|tiff?)$/i.exec(name)?.[1];
+      if (refused) throw new MockError('invalid-request', refusedImage(name, refused.toUpperCase()));
       const kind: AttachmentMeta['kind'] = mimeType.startsWith('image/')
         ? 'image'
         : mimeType === 'application/pdf'

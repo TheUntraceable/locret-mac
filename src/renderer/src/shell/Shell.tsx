@@ -8,6 +8,7 @@ import { SettingsScreen } from '../settings/SettingsScreen';
 import { stopGeneration } from '../state/conversations';
 import { generationFor } from '../state/live';
 import { loadSession, subscribeToMain } from '../state/session';
+import { settings } from '../state/settings';
 import { leaveScreen, ui } from '../state/ui';
 import { ACTIONS, APP_COMMANDS } from './commands';
 import { SearchPalette } from './SearchPalette';
@@ -36,6 +37,8 @@ function onKeyDown(event: KeyboardEvent) {
 export default function Shell() {
   const route = useStore(ui, (state) => state.route);
   const collapsed = useStore(ui, (state) => state.sidebarCollapsed);
+  // The sidebar's state is a setting, so the layout waits for settings rather than jump once they come.
+  const laidOut = useStore(settings, (state) => state.status !== 'loading');
 
   useEffect(() => {
     const unsubscribe = subscribeToMain();
@@ -52,6 +55,7 @@ export default function Shell() {
     };
   }, []);
 
+  if (!laidOut) return null;
   return (
     <div className="flex h-full">
       {!collapsed && <Sidebar />}

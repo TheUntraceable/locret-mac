@@ -79,6 +79,18 @@ export function upsertDownload(download: Download) {
   });
 }
 
+/** A download's outcome is told once, wherever the person is; the Models screen only shows what is in progress. */
+export function applyDownloadChanged(download: Download) {
+  const state = models.get().downloads;
+  const before = state.status === 'ready' ? state.value.find((item) => item.id === download.id) : undefined;
+  upsertDownload(download);
+  if (!before || before.status === download.status) return;
+  const name = download.filePath.split('/').at(-1) ?? download.filePath;
+  if (download.status === 'completed') toast('Download finished.', { description: `${name} is ready to use.` });
+  if (download.status === 'failed')
+    toast(`Couldn’t download ${name}.`, { description: download.error ?? undefined, tone: 'danger' });
+}
+
 export function applyDownloadProgress(progress: DownloadProgress) {
   models.set((state) => {
     if (state.downloads.status !== 'ready') return state;

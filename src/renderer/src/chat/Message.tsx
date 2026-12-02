@@ -1,5 +1,6 @@
 import {
   BookmarkCheck,
+  BrainOff,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -20,13 +21,17 @@ import { toast } from '../components/ui/toast';
 import { call, errorMessage } from '../ipc';
 import { copyText } from '../lib/clipboard';
 import { formatCount, formatSeconds } from '../lib/format';
-import { focusMessage, retryMessage, switchVersion } from '../state/conversations';
+import { useStore } from '../lib/store';
+import { updateChat } from '../state/chats';
+import { conversations, focusMessage, retryMessage, switchVersion } from '../state/conversations';
 import { thinkingTimes, useLiveReply } from '../state/live';
-import { useChatModels } from '../state/models';
+import { models, useChatModels } from '../state/models';
 import { openChat } from '../state/ui';
 import { Markdown } from '../typeset/markdown';
 import { MessageAttachments } from './attachments';
+import { DEFAULT_CHAT_SETTINGS, useChosenModel } from './chat-settings';
 import { EditMessage } from './EditMessage';
+import { type ReplyNote, replyNotes, thoughtMs } from './outcome';
 
 interface MessageProps {
   message: Message;
@@ -67,11 +72,15 @@ function UserMessage({ message }: { message: Message }) {
 
 function AssistantMessage({ message, latest }: MessageProps) {
   const reply = useLiveReply(message.id);
+  const chat = useStore(conversations, (state) => state[message.chatId]?.chat ?? null);
+  const settings = chat?.settings ?? DEFAULT_CHAT_SETTINGS;
+  const { model: nextModel } = useChosenModel(settings);
   const streaming = message.status === 'streaming';
   const content = streaming && reply ? reply.content : message.content;
   const reasoning = streaming && reply ? reply.reasoning : (message.reasoning ?? '');
   const answering = content.length > 0;
   const [showStats, setShowStats] = useState(false);
+  const notes = replyNotes(message, settings, nextModel?.reasoning ?? false);
 
   return (
     <article className="group" aria-busy={streaming}>
@@ -80,7 +89,7 @@ function AssistantMessage({ message, latest }: MessageProps) {
         <Reasoning
           text={reasoning}
           live={streaming && !answering}
-          seconds={streaming ? null : (thinkingTimes.get(message.id) ?? null)}
+          ms={streaming ? null : thoughtMs(message, thinkingTimes.get(message.id))}
         />
       )}
       {answering && (
@@ -88,31 +97,22 @@ function AssistantMessage({ message, latest }: MessageProps) {
           <Markdown markdown={content} />
         </div>
       )}
-      {message.status === 'stopped' && (
-        <Outcome tone="muted" text={answering ? 'Stopped.' : 'Stopped before it began.'} message={message} />
-      )}
-      {message.status === 'error' && (
-        <Outcome
-          tone="danger"
-          text={`This reply failed. ${message.error ?? 'The model stopped unexpectedly.'}`}
-          message={message}
-        />
-      )}
+      {notes.map((note) => (
+        <Outcome key={note.text} note={note} message={message} />
+      ))}
       {message.savedMemories.map((memory) => (
         <SavedMemory key={memory.id} memory={memory} />
       ))}
       {streaming ? (
-        <div className="flex h-8 items-center">
-          <span className="live-mark" role="img" aria-label="Writing" />
-        </div>
+        <Pending started={answering || reasoning !== ''} />
       ) : (
         <>
           <div
             className={`-ml-1.5 mt-1 flex items-center gap-0.5 transition-opacity duration-(--duration-fast) ${latest ? '' : 'opacity-0 focus-within:opacity-100 group-hover:opacity-100'}`}
           >
             {answering && <CopyButton text={content} />}
-            {/* A stopped or failed reply already offers Retry beside what went wrong. */}
-            {message.status === 'complete' && <RetryButton message={message} />}
+            {/* A note about how the reply ended already offers Retry beside it. */}
+            {!notes.some((note) => note.retry) && <RetryButton message={message} />}
             <VersionSwitch message={message} />
             {message.stats && (
               <IconButton
@@ -133,11 +133,29 @@ function AssistantMessage({ message, latest }: MessageProps) {
   );
 }
 
-function Reasoning({ text, live, seconds }: { text: string; live: boolean; seconds: number | null }) {
+/**
+ * Before the first token, a reply may be waiting for its model to load, which takes seconds (minutes
+ * for a large model the first time); main says so through the runtime state.
+ */
+function Pending({ started }: { started: boolean }) {
+  const loading = useStore(models, (state) =>
+    !started && state.runtime?.status === 'loading' ? state.runtime.modelId : null,
+  );
+  const installed = useChatModels();
+  const name = installed.find((model) => model.id === loading)?.displayName;
+  return (
+    <div className="flex h-8 items-center gap-2.5">
+      <span className="live-mark" role="img" aria-label="Writing" />
+      {loading && <span className="text-muted text-sm">Loading {name ?? 'the model'}…</span>}
+    </div>
+  );
+}
+
+function Reasoning({ text, live, ms }: { text: string; live: boolean; ms: number | null }) {
   // Open while the model thinks; once the answer starts it folds away unless the person chose.
   const [chosen, setChosen] = useState<boolean | null>(null);
   const open = chosen ?? live;
-  const label = live ? 'Thinking' : seconds ? `Thought for ${formatSeconds(seconds)}` : 'Thought process';
+  const label = live ? 'Thinking' : ms ? `Thought for ${formatSeconds(ms)}` : 'Thought process';
   return (
     <div className="mb-3">
       <button
@@ -161,14 +179,26 @@ function Reasoning({ text, live, seconds }: { text: string; live: boolean; secon
   );
 }
 
-function Outcome({ tone, text, message }: { tone: 'muted' | 'danger'; text: string; message: Message }) {
+function Outcome({ note, message }: { note: ReplyNote; message: Message }) {
   return (
-    <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-      <span className={tone === 'danger' ? 'text-danger-fg' : 'text-muted'}>{text}</span>
-      <Button variant="secondary" size="xs" onClick={() => void retryMessage(message.chatId, message.id)}>
-        <RotateCcw {...ICON_SM} />
-        Retry
-      </Button>
+    <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm">
+      <span className={note.tone === 'danger' ? 'text-danger-fg' : 'text-muted'}>{note.text}</span>
+      {note.retry && (
+        <Button variant="secondary" size="xs" onClick={() => void retryMessage(message.chatId, message.id)}>
+          <RotateCcw {...ICON_SM} />
+          Retry
+        </Button>
+      )}
+      {note.thinkingOff && (
+        <Button
+          variant="ghost"
+          size="xs"
+          onClick={() => void updateChat(message.chatId, { settings: { thinking: false } })}
+        >
+          <BrainOff {...ICON_SM} />
+          Turn off thinking
+        </Button>
+      )}
     </div>
   );
 }

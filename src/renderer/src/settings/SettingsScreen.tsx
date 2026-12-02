@@ -422,6 +422,10 @@ function MemoryRow({
 function SearchAndRecall() {
   const state = useStore(settings, (s) => s);
   const search = useStore(models, (s) => s.search);
+  // The search model starts on first use, so its state may have moved on since the session loaded.
+  useEffect(() => {
+    void loadSearchStatus();
+  }, []);
   if (state.status === 'error') return <SettingsError error={state.error} />;
   const value = state.status === 'ready' ? state.value : null;
   const index = search.status === 'ready' ? search.value : null;

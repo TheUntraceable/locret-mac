@@ -119,23 +119,21 @@ function NavRow({
   );
 }
 
-function useSortedChats(filter: ChatListFilter, exclude?: (chat: ChatSummary) => boolean) {
+function useSortedChats(filter: ChatListFilter) {
   const { byId, lists } = useStore(chats, (state) => state);
   return useMemo(
     () =>
       lists[filter].ids
         .map((id) => byId[id])
-        .filter((chat): chat is ChatSummary => chat !== undefined && !exclude?.(chat))
+        .filter((chat): chat is ChatSummary => chat !== undefined)
         .sort((a, b) => b.updatedAt - a.updatedAt),
-    [byId, lists, filter, exclude],
+    [byId, lists, filter],
   );
 }
 
-const isStarred = (chat: ChatSummary) => chat.starred;
-
 function ChatSections() {
   const starred = useSortedChats('starred');
-  const recents = useSortedChats('recents', isStarred);
+  const recents = useSortedChats('recents');
   const recentList = useStore(chats, (state) => state.lists.recents);
   const starredList = useStore(chats, (state) => state.lists.starred);
   const failed = recentList.status === 'error' ? recentList : starredList.status === 'error' ? starredList : null;

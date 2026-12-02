@@ -31,7 +31,14 @@ export function errorCode(error: unknown): IpcErrorCode {
   return error instanceof IpcCallError ? error.code : 'internal';
 }
 
-/** Main writes its error messages for people, so they are shown as they are. */
+/**
+ * Main writes its error messages for people, so they are shown as they are; the one exception is a
+ * channel main has no handler for yet, which it names in a message meant for developers.
+ */
 export function errorMessage(error: unknown): string {
-  return error instanceof IpcCallError ? error.message : 'Something went wrong.';
+  if (!(error instanceof IpcCallError)) return 'Something went wrong.';
+  if (error.code === 'internal' && / is not implemented$/.test(error.message)) {
+    return 'This isn’t available in this version of Locret yet.';
+  }
+  return error.message;
 }

@@ -1,8 +1,15 @@
 import { Radio } from '@base-ui/react/radio';
 import { RadioGroup } from '@base-ui/react/radio-group';
 import { Brain, Check, Ellipsis, Eye, Pause, Play, RotateCcw, Trash2, X } from 'lucide-react';
-import { type FormEvent, type ReactNode, useState } from 'react';
-import type { Download, HfGgufFile, HfRepoListing, InstalledModel, ModelFit } from '../../../shared/types';
+import { type FormEvent, type ReactNode, useEffect, useState } from 'react';
+import {
+  DEFAULT_EMBEDDING_MODEL,
+  type Download,
+  type HfGgufFile,
+  type HfRepoListing,
+  type InstalledModel,
+  type ModelFit,
+} from '../../../shared/types';
 import { Button, IconButton } from '../components/ui/button';
 import { Input, Progress, Switch } from '../components/ui/controls';
 import { ConfirmDialog } from '../components/ui/dialog';
@@ -20,18 +27,11 @@ import {
   loadDownloads,
   loadInstalled,
   loadModel,
+  loadSearchStatus,
   models,
   unloadModel,
   upsertDownload,
 } from '../state/models';
-
-/** The model search and recall run on; main has no channel naming it, so the UI does. */
-const EMBEDDING_MODEL = {
-  repoId: 'nomic-ai/nomic-embed-text-v1.5-GGUF',
-  revision: 'main',
-  filePath: 'nomic-embed-text-v1.5.Q8_0.gguf',
-  sizeBytes: 146_000_000,
-} as const;
 
 export function ModelsScreen() {
   const system = useStore(models, (state) => state.system);
@@ -280,40 +280,39 @@ function downloadStatus(download: Download): string {
   }
 }
 
-function DownloadRow({ download }: { download: Download }) {
+function DownloadControls({ download }: { download: Download }) {
+  return (
+    <div className="flex items-center gap-1">
+      {download.status === 'downloading' && (
+        <IconButton label="Pause" size="sm" onClick={() => void downloadAction('pause', download.id)}>
+          <Pause {...ICON_SM} />
+        </IconButton>
+      )}
+      {download.status === 'paused' && (
+        <IconButton label="Resume" size="sm" onClick={() => void downloadAction('resume', download.id)}>
+          <Play {...ICON_SM} />
+        </IconButton>
+      )}
+      {download.status === 'failed' && (
+        <Button variant="secondary" size="xs" onClick={() => void downloadAction('resume', download.id)}>
+          <RotateCcw {...ICON_SM} />
+          Retry
+        </Button>
+      )}
+      {download.status !== 'verifying' && (
+        <IconButton label="Cancel download" size="sm" onClick={() => void downloadAction('cancel', download.id)}>
+          <X {...ICON_SM} />
+        </IconButton>
+      )}
+    </div>
+  );
+}
+
+function DownloadProgress({ download }: { download: Download }) {
   const fraction = download.totalBytes > 0 ? (download.receivedBytes / download.totalBytes) * 100 : null;
   const failed = download.status === 'failed';
   return (
-    <div className="px-4 py-3.5">
-      <div className="flex items-center gap-3">
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-fg text-sm">{fileName(download.filePath)}</p>
-          <p className="mt-0.5 truncate text-faint text-xs">{download.repoId}</p>
-        </div>
-        <div className="flex items-center gap-1">
-          {download.status === 'downloading' && (
-            <IconButton label="Pause" size="sm" onClick={() => void downloadAction('pause', download.id)}>
-              <Pause {...ICON_SM} />
-            </IconButton>
-          )}
-          {download.status === 'paused' && (
-            <IconButton label="Resume" size="sm" onClick={() => void downloadAction('resume', download.id)}>
-              <Play {...ICON_SM} />
-            </IconButton>
-          )}
-          {failed && (
-            <Button variant="secondary" size="xs" onClick={() => void downloadAction('resume', download.id)}>
-              <RotateCcw {...ICON_SM} />
-              Retry
-            </Button>
-          )}
-          {download.status !== 'verifying' && (
-            <IconButton label="Cancel download" size="sm" onClick={() => void downloadAction('cancel', download.id)}>
-              <X {...ICON_SM} />
-            </IconButton>
-          )}
-        </div>
-      </div>
+    <>
       <Progress
         value={download.status === 'verifying' || download.status === 'queued' ? null : fraction}
         label={`Downloading ${fileName(download.filePath)}`}
@@ -324,6 +323,21 @@ function DownloadRow({ download }: { download: Download }) {
           ? `Failed at ${formatBytes(download.receivedBytes)}. ${download.error ?? ''}`
           : downloadStatus(download)}
       </p>
+    </>
+  );
+}
+
+function DownloadRow({ download }: { download: Download }) {
+  return (
+    <div className="px-4 py-3.5">
+      <div className="flex items-center gap-3">
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-fg text-sm">{fileName(download.filePath)}</p>
+          <p className="mt-0.5 truncate text-faint text-xs">{download.repoId}</p>
+        </div>
+        <DownloadControls download={download} />
+      </div>
+      <DownloadProgress download={download} />
     </div>
   );
 }
@@ -432,18 +446,31 @@ function InstalledRow({ model }: { model: InstalledModel }) {
 
 function SearchModel() {
   const search = useStore(models, (state) => state.search);
+  const installed = useStore(models, (state) => state.installed);
   const downloads = useStore(models, (state) => state.downloads);
   const [starting, setStarting] = useState(false);
+  useEffect(() => {
+    void loadSearchStatus();
+  }, []);
+  const present =
+    installed.status === 'ready' &&
+    installed.value.some(
+      (model) => model.kind === 'embedding' && model.fileName === fileName(DEFAULT_EMBEDDING_MODEL.filePath),
+    );
   const download =
     downloads.status === 'ready'
       ? downloads.value.find((d) => d.kind === 'embedding' && d.status !== 'cancelled' && d.status !== 'completed')
       : undefined;
-  const state = search.status === 'ready' ? search.value.embeddingModel : null;
+  // Whether it is installed comes from the model list; whether it runs, from search, which may not answer.
+  const running = search.status === 'ready' ? search.value.embeddingModel : null;
 
   const start = async () => {
     setStarting(true);
     try {
-      upsertDownload(await call('downloads:start', { kind: 'embedding', ...EMBEDDING_MODEL, projectorPath: null }));
+      const { repoId, revision, filePath } = DEFAULT_EMBEDDING_MODEL;
+      upsertDownload(
+        await call('downloads:start', { kind: 'embedding', repoId, revision, filePath, projectorPath: null }),
+      );
     } catch (error) {
       toast('Couldn’t start the download.', { description: errorMessage(error), tone: 'danger' });
     } finally {
@@ -459,46 +486,36 @@ function SearchModel() {
             <p className="text-fg text-sm">Search model</p>
             <p className="mt-0.5 text-muted text-sm">
               Finds past messages by what they mean, not only their words, and lets replies recall earlier chats.{' '}
-              {formatBytes(EMBEDDING_MODEL.sizeBytes)}.
+              {formatBytes(DEFAULT_EMBEDDING_MODEL.sizeBytes)}.
             </p>
           </div>
-          {state === 'ready' ? (
-            <span className="flex items-center gap-1.5 text-sm text-success-fg">
-              <Check {...ICON_SM} /> Ready
-            </span>
-          ) : download || state === 'downloading' ? (
-            <span className="text-muted text-sm">Downloading…</span>
-          ) : state === 'loading' ? (
-            <span className="text-muted text-sm">Starting…</span>
+          {present ? (
+            running === 'loading' ? (
+              <span className="text-muted text-sm">Starting…</span>
+            ) : (
+              <span className="flex items-center gap-1.5 text-sm text-success-fg">
+                <Check {...ICON_SM} /> {running === 'ready' ? 'Ready' : 'Installed'}
+              </span>
+            )
+          ) : download ? (
+            <DownloadControls download={download} />
           ) : (
             <Button
               variant="secondary"
               size="sm"
-              disabled={starting || search.status !== 'ready'}
+              disabled={starting || installed.status !== 'ready'}
               onClick={() => void start()}
             >
               Download
             </Button>
           )}
         </div>
-        {download && (
-          <>
-            <Progress
-              value={download.totalBytes ? (download.receivedBytes / download.totalBytes) * 100 : null}
-              label="Downloading the search model"
-              className="mt-3"
-            />
-            <p
-              className={`mt-2 text-xs tabular-nums ${download.status === 'failed' ? 'text-danger-fg' : 'text-muted'}`}
-            >
-              {download.status === 'failed' ? `Failed. ${download.error ?? ''}` : downloadStatus(download)}
-            </p>
-          </>
+        {!present && download && <DownloadProgress download={download} />}
+        {present && running === 'error' && (
+          <p className="mt-2 text-danger-fg text-xs">
+            The search model failed to start. Exact-word search still works.
+          </p>
         )}
-        {search.status === 'error' && (
-          <p className="mt-2 text-danger-fg text-xs">Couldn’t read its state. {search.error}</p>
-        )}
-        {state === 'error' && <p className="mt-2 text-danger-fg text-xs">The search model failed to start.</p>}
       </div>
     </Section>
   );

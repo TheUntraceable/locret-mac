@@ -3,6 +3,7 @@ import { applyChatChanged, chats, loadChatList } from './chats';
 import { activeGenerations, conversations } from './conversations';
 import { applyMemorySaved, applyRecall, finishReply, live, pushDelta, resumeReply } from './live';
 import {
+  applyDownloadChanged,
   applyDownloadProgress,
   loadDownloads,
   loadInstalled,
@@ -12,7 +13,6 @@ import {
   setInstalled,
   setRuntime,
   setSearchStatus,
-  upsertDownload,
 } from './models';
 import { loadSettings, setSettings } from './settings';
 import { openChat, ui } from './ui';
@@ -23,7 +23,7 @@ export function subscribeToMain(): () => void {
     on('models:changed', setInstalled),
     on('models:runtime', setRuntime),
     on('downloads:progress', applyDownloadProgress),
-    on('downloads:changed', upsertDownload),
+    on('downloads:changed', applyDownloadChanged),
     on('chats:changed', applyChatChanged),
     on('generation:delta', pushDelta),
     on('generation:recall', applyRecall),
@@ -81,7 +81,7 @@ function landInContext() {
     return;
   }
   const { byId, lists } = chats.get();
-  const latest = [...new Set([...lists.starred.ids, ...lists.recents.ids])]
+  const latest = [...lists.starred.ids, ...lists.recents.ids]
     .map((id) => byId[id])
     .filter((chat) => chat !== undefined)
     .sort((a, b) => b.updatedAt - a.updatedAt)[0];

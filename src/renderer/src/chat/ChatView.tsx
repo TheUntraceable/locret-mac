@@ -10,8 +10,9 @@ import { HeaderBar } from '../shell/HeaderBar';
 import { RenameField } from '../shell/Sidebar';
 import { archiveChat, chats, deleteChat, updateChat } from '../state/chats';
 import { conversations, loadConversation } from '../state/conversations';
+import { attachFiles } from './attach';
 import { ChatSettingsPopover } from './ChatSettingsPopover';
-import { attachFiles, Composer } from './Composer';
+import { Composer } from './Composer';
 import { MessageList } from './MessageList';
 
 export function ChatView({ chatId }: { chatId: Id | null }) {

@@ -1,8 +1,10 @@
 import type { Chat, ChatSettings, Id, InstalledModel } from '../../../shared/types';
 import { drafts, NEW_CHAT_DRAFT } from '../lib/drafts';
-import { createStore } from '../lib/store';
+import { createStore, useStore } from '../lib/store';
 import { updateChat } from '../state/chats';
 import { createChat } from '../state/conversations';
+import { models, useChatModels } from '../state/models';
+import { settings as appSettings } from '../state/settings';
 import { openChat } from '../state/ui';
 
 export const DEFAULT_CHAT_SETTINGS: ChatSettings = {
@@ -26,27 +28,48 @@ export function changeChatSettings(chat: Chat | null, patch: Partial<ChatSetting
   else newChatSettings.set((pending) => ({ ...pending, ...patch }));
 }
 
-/** The chat's own model, else the default, else the first one installed. */
+export interface ModelChoice {
+  model: InstalledModel | null;
+  /**
+   * Main found no model of its own to use (none chosen for the chat, no default, none loaded), so the
+   * one shown is only a guess here and must be made the chat's before sending.
+   */
+  implicit: boolean;
+}
+
+/** The model main will reply with: the chat's own, else the default, else the one loaded; else the first installed. */
 export function chosenModel(
   settings: ChatSettings,
   defaultModelId: Id | null,
+  loadedModelId: Id | null,
   installed: InstalledModel[],
-): InstalledModel | null {
-  return (
-    installed.find((model) => model.id === settings.modelId) ??
-    installed.find((model) => model.id === defaultModelId) ??
-    installed[0] ??
-    null
-  );
+): ModelChoice {
+  for (const id of [settings.modelId, defaultModelId, loadedModelId]) {
+    const model = installed.find((candidate) => candidate.id === id);
+    if (model) return { model, implicit: false };
+  }
+  return { model: installed[0] ?? null, implicit: installed.length > 0 };
 }
+
+export function useChosenModel(settings: ChatSettings): ModelChoice {
+  const installed = useChatModels();
+  const defaultModelId = useStore(appSettings, (state) =>
+    state.status === 'ready' ? state.value.defaultModelId : null,
+  );
+  const loadedModelId = useStore(models, (state) => state.runtime?.modelId ?? null);
+  return chosenModel(settings, defaultModelId, loadedModelId, installed);
+}
+
+/** Whether the chosen model thinks before answering in this chat. */
+export const thinkingOn = (settings: ChatSettings) => settings.thinking !== false;
 
 /**
  * A new chat exists only once something needs it to: a message sent or a file attached. Its draft
  * and chosen settings move to it, and the view switches to it.
  */
-export async function ensureChat(chatId: Id | null): Promise<Id | null> {
+export async function ensureChat(chatId: Id | null, extra: Partial<ChatSettings> = {}): Promise<Id | null> {
   if (chatId) return chatId;
-  const chat = await createChat(newChatSettings.get());
+  const chat = await createChat({ ...newChatSettings.get(), ...extra });
   if (!chat) return null;
   newChatSettings.set({});
   drafts.move(NEW_CHAT_DRAFT, chat.id);

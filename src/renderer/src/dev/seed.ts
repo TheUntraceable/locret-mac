@@ -1,13 +1,14 @@
-import type {
-  AttachmentMeta,
-  Chat,
-  Download,
-  Id,
-  InstalledModel,
-  MemoryItem,
-  Message,
-  MessageStats,
-  RecallSource,
+import {
+  type AttachmentMeta,
+  type Chat,
+  DEFAULT_EMBEDDING_MODEL,
+  type Download,
+  type Id,
+  type InstalledModel,
+  type MemoryItem,
+  type Message,
+  type MessageStats,
+  type RecallSource,
 } from '../../../shared/types';
 
 const now = Date.now();
@@ -70,17 +71,17 @@ export const MODELS = {
     maxContextLength: 131_072,
     installedAt: ago(12),
   },
-  nomic: {
-    id: 'model-nomic-embed',
+  embedding: {
+    id: 'model-embeddinggemma',
     kind: 'embedding',
-    repoId: 'nomic-ai/nomic-embed-text-v1.5-GGUF',
-    fileName: 'nomic-embed-text-v1.5.Q8_0.gguf',
-    displayName: 'nomic-embed-text v1.5',
-    sizeBytes: 146_000_000,
+    repoId: DEFAULT_EMBEDDING_MODEL.repoId,
+    fileName: DEFAULT_EMBEDDING_MODEL.filePath,
+    displayName: 'embeddinggemma-2',
+    sizeBytes: DEFAULT_EMBEDDING_MODEL.sizeBytes,
     quantization: 'Q8_0',
     vision: false,
     reasoning: false,
-    maxContextLength: 8_192,
+    maxContextLength: 2_048,
     installedAt: ago(60),
   },
 } satisfies Record<string, InstalledModel>;
@@ -156,7 +157,11 @@ function thread(chatId: Id, endsAt: number, turns: Turn[], prefix = chatId): See
       error: null,
       createdAt: at,
       attachments: [],
-      stats: stats(model, Math.round(turn.assistant.length / 3.6), turn.reasoning ? { reasoningTokens: 64 } : {}),
+      stats: stats(
+        model,
+        Math.round(turn.assistant.length / 3.6),
+        turn.reasoning ? { reasoningTokens: 64, reasoningMs: 4_200 } : {},
+      ),
       recall: [],
       savedMemories: [],
     };
@@ -167,6 +172,15 @@ function thread(chatId: Id, endsAt: number, turns: Turn[], prefix = chatId): See
   return messages;
 }
 
+const DEFAULT_SETTINGS: Chat['settings'] = {
+  modelId: null,
+  systemPrompt: null,
+  temperature: null,
+  maxTokens: null,
+  contextLength: null,
+  recallEnabled: true,
+};
+
 function chat(id: Id, title: string, updatedAt: number, flags: Partial<Chat> = {}): Chat {
   return {
     id,
@@ -176,14 +190,7 @@ function chat(id: Id, title: string, updatedAt: number, flags: Partial<Chat> = {
     archived: false,
     createdAt: updatedAt - 2 * DAY,
     updatedAt,
-    settings: {
-      modelId: null,
-      systemPrompt: null,
-      temperature: null,
-      maxTokens: null,
-      contextLength: null,
-      recallEnabled: true,
-    },
+    settings: DEFAULT_SETTINGS,
     activeLeafId: null,
     ...flags,
   };
@@ -323,7 +330,11 @@ function longThread(): SeedMessage[] {
           : `Step ${i + 1}: ${topic.replace('?', '').toLowerCase()} — keep it simple. Measure twice, mark the outline with string, and do the hard landscaping before any planting.\n\nNext, check drainage after a wet day; standing water tells you where not to dig.`,
     };
   });
-  return thread('chat-long', ago(0, 50), turns);
+  const messages = thread('chat-long', ago(0, 50), turns);
+  const last = messages.at(-1);
+  // The start of a chat this long no longer fits a 16K context.
+  if (last?.stats) last.stats = { ...last.stats, omittedMessages: 46 };
+  return messages;
 }
 
 function branchThread(): SeedMessage[] {
@@ -608,7 +619,7 @@ export function createSeed({
   embedding: 'ready' | 'missing' | 'downloading';
 }): Seed {
   const models: InstalledModel[] = withModels ? [MODELS.qwen, MODELS.gemma, MODELS.llama, MODELS.mistral] : [];
-  if (embedding === 'ready') models.push(MODELS.nomic);
+  if (embedding === 'ready') models.push(MODELS.embedding);
   const downloads: Download[] = [
     {
       id: 'dl-qwen14',
@@ -652,14 +663,14 @@ export function createSeed({
   ];
   if (embedding === 'downloading') {
     downloads.unshift({
-      id: 'dl-nomic',
+      id: 'dl-embedding',
       kind: 'embedding',
-      repoId: MODELS.nomic.repoId,
-      filePath: MODELS.nomic.fileName,
+      repoId: MODELS.embedding.repoId,
+      filePath: MODELS.embedding.fileName,
       projectorPath: null,
       status: 'downloading',
       receivedBytes: 61_000_000,
-      totalBytes: MODELS.nomic.sizeBytes,
+      totalBytes: MODELS.embedding.sizeBytes,
       bytesPerSecond: 12_000_000,
       error: null,
       startedAt: ago(0, 1),
@@ -814,6 +825,25 @@ export function createSeed({
     errorLast.stats = null;
   }
   add(chat('chat-error', 'Translate the lease into plain English', ago(1, 60)), errored);
+
+  const limited = thread('chat-token-limit', ago(1, 120), [
+    {
+      user: 'Prove that there are infinitely many primes, step by step.',
+      reasoning:
+        'Classic proof by contradiction. Suppose finitely many primes p1…pn. Consider N = p1·p2·…·pn + 1. Then N leaves remainder 1 when divided by each pi, so either N is prime or it has a prime factor not in the list. Let me double-check the remainder argument and how to phrase it simply…',
+      assistant: '',
+    },
+  ]);
+  const limitedLast = limited.at(-1);
+  if (limitedLast?.stats) {
+    limitedLast.stats = { ...limitedLast.stats, completionTokens: 512, reasoningTokens: 512, stopReason: 'max-tokens' };
+  }
+  add(
+    chat('chat-token-limit', 'Prove there are infinitely many primes', ago(1, 120), {
+      settings: { ...DEFAULT_SETTINGS, maxTokens: 512 },
+    }),
+    limited,
+  );
 
   add(
     chat('chat-attachments', 'What’s wrong with this chart?', ago(1, 200)),
