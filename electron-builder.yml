@@ -10,6 +10,8 @@ files:
   # Only the darwin-arm64 prebuild is loaded; the SQLite sources and other platforms' binaries are dead weight.
   - "!**/node_modules/better-sqlite3-multiple-ciphers/{deps,src,binding.gyp}/**"
   - "!**/node_modules/better-sqlite3-multiple-ciphers/prebuilds/!(darwin-arm64.node)"
+  # pdf.js is used for text only; its optional native canvas is for rendering pages and stays out of the app.
+  - "!**/node_modules/@napi-rs/**"
 asar: true
 # Native addons cannot be loaded from inside an asar archive.
 asarUnpack:

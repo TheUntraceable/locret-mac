@@ -18,6 +18,9 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
   registry (`models.json`), GGUF header reader; `model-handlers.ts` registers their IPC
 - `src/main/runtime` — `ModelRuntime` (`types.ts`) and its llama-server implementation: one chat server, one embedding
   server started on first use. Generation code programs against `ModelRuntime`, never against llama-server directly
+- `src/main/chat` — chat storage (`store.ts`), the reply loop (`generation.ts`, one reply at a time), prompt assembly
+  and context fitting (`prompt.ts`, the one place that decides what the model sees), attachment sniffing and limits
+  (`attachments.ts`), PDF text (`pdf.ts`); `chat-handlers.ts` registers their IPC
 - `src/preload` — exposes `window.locret` (`invoke`, `on`) with a channel allowlist; nothing else
 - `src/renderer` — React UI; talks to main only through `call()` in `src/ipc.ts`
 - `src/shared` — `contract.ts` is the single source of truth for every IPC channel and event; `types.ts` its payloads
@@ -63,5 +66,13 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
 - Lock hook: `ModelRuntime.wipeConversationState` (registered with `vault.onLock`) aborts requests, kills the embedding
   server and kills any chat server that has seen conversation text, then reloads the model. Slot erase is not enough:
   llama-server keeps the last prompt and reply for debugging after an erase. Shutdown runs before the lock on quit.
+- Replies: `Generations.onLock` is registered before the runtime's hook; it stores the partial reply from memory and
+  closes the generation. After a lock (vault session changed) a generation writes nothing and emits nothing.
+- Attachments: kind is decided by sniffing the bytes, never the name or declared type. They live only in the
+  `attachments` table; no temp files, so no shelling out to converters. Images go to the model only in formats
+  sniffed and tested to decode (PNG, JPEG, GIF, WebP, BMP); llama-server drops large HEIC/AVIF without an error.
+  PDF text comes from pdf.js in main, given bytes only: no URLs, no WebAssembly, no rendering, no scripting.
+- llama-server's PATH stays `/usr/bin:/bin`: it runs `ffmpeg`/`ffprobe` from PATH for media it cannot decode itself.
+  Vision models load with `--image-max-tokens` so the runtime's per-image token estimate is an upper bound.
 - Renderer stays `contextIsolation`, `sandbox`, no `nodeIntegration`, strict CSP in `src/renderer/index.html`,
   navigation and `window.open` denied.

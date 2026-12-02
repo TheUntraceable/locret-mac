@@ -1,0 +1,626 @@
+import { randomUUID } from 'node:crypto';
+import type {
+  AttachmentData,
+  AttachmentKind,
+  AttachmentMeta,
+  Chat,
+  ChatListFilter,
+  ChatSettings,
+  ChatSummary,
+  Id,
+  Message,
+  MessagePathPage,
+  MessageRole,
+  MessageStats,
+  MessageStatus,
+  Page,
+} from '../../shared/types';
+import { AppError } from '../errors';
+import type { VaultDatabase } from '../vault/database';
+
+export const NEW_CHAT_TITLE = 'New chat';
+const TITLE_LENGTH = 60;
+const INSTRUCTIONS_KEY = 'instructions';
+
+/** The first user message on one line, cut to 60 characters with an ellipsis. */
+export function titleFrom(content: string): string {
+  const line = content.replace(/\s+/g, ' ').trim();
+  const chars = Array.from(line);
+  if (chars.length <= TITLE_LENGTH) return line;
+  return `${chars
+    .slice(0, TITLE_LENGTH - 1)
+    .join('')
+    .trimEnd()}…`;
+}
+
+interface ChatRow {
+  id: string;
+  title: string;
+  title_is_custom: number;
+  starred: number;
+  archived: number;
+  model_id: string | null;
+  system_prompt: string | null;
+  temperature: number | null;
+  max_tokens: number | null;
+  context_length: number | null;
+  recall_enabled: number;
+  active_leaf_id: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+interface MessageRow {
+  id: string;
+  chat_id: string;
+  parent_id: string | null;
+  role: MessageRole;
+  content: string;
+  reasoning: string | null;
+  status: MessageStatus;
+  error: string | null;
+  stats: string | null;
+  created_at: number;
+}
+
+interface AttachmentRow {
+  id: string;
+  chat_id: string;
+  message_id: string | null;
+  kind: AttachmentKind;
+  name: string;
+  mime_type: string;
+  size_bytes: number;
+  extracted_chars: number | null;
+  page_count: number | null;
+  created_at: number;
+}
+
+const ATTACHMENT_META_COLUMNS =
+  'id, chat_id, message_id, kind, name, mime_type, size_bytes, extracted_chars, page_count, created_at';
+
+export interface NewAttachment {
+  kind: AttachmentKind;
+  name: string;
+  mimeType: string;
+  text: string | null;
+  pageCount: number | null;
+  bytes: Uint8Array;
+}
+
+/** What the prompt needs of a stored attachment: the text, or the bytes of an image. */
+export interface AttachmentContent {
+  kind: AttachmentKind;
+  name: string;
+  mimeType: string;
+  text: string | null;
+  pageCount: number | null;
+  bytes: Uint8Array | null;
+}
+
+export interface PathTurn {
+  id: Id;
+  role: MessageRole;
+  content: string;
+  attachments: AttachmentContent[];
+}
+
+export interface MessageOutcome {
+  content: string;
+  reasoning: string | null;
+  status: MessageStatus;
+  error: string | null;
+  stats: MessageStats | null;
+}
+
+/**
+ * All chat storage. Reads the database through `db()` on every call, so nothing outlives a lock.
+ * Writes that belong together run in one transaction.
+ */
+export class ChatStore {
+  #lastStamp = 0;
+
+  constructor(private readonly db: () => VaultDatabase) {}
+
+  /** Milliseconds, strictly increasing within a run, so ordering by time never ties. */
+  stamp(): number {
+    this.#lastStamp = Math.max(Date.now(), this.#lastStamp + 1);
+    return this.#lastStamp;
+  }
+
+  transaction<T>(work: () => T): T {
+    return this.db().transaction(work)();
+  }
+
+  // Chats
+
+  listChats(filter: ChatListFilter, cursor: string | null, limit: number): Page<ChatSummary> {
+    const where = {
+      starred: 'archived = 0 AND starred = 1',
+      recents: 'archived = 0 AND starred = 0',
+      archived: 'archived = 1',
+    }[filter];
+    const after = cursor === null ? null : decodeCursor(cursor);
+    const rows = this.db()
+      .prepare(
+        `SELECT * FROM chats WHERE ${where} AND active_leaf_id IS NOT NULL
+         ${after ? 'AND (updated_at < ? OR (updated_at = ? AND id < ?))' : ''}
+         ORDER BY updated_at DESC, id DESC LIMIT ?`,
+      )
+      .all(...(after ? [after.updatedAt, after.updatedAt, after.id] : []), limit + 1) as ChatRow[];
+    const items = rows.slice(0, limit).map(toSummary);
+    const last = items.at(-1);
+    return { items, nextCursor: rows.length > limit && last ? encodeCursor(last) : null };
+  }
+
+  findChat(chatId: Id): Chat | null {
+    const row = this.db().prepare('SELECT * FROM chats WHERE id = ?').get(chatId) as ChatRow | undefined;
+    return row ? toChat(row) : null;
+  }
+
+  getChat(chatId: Id): Chat {
+    const chat = this.findChat(chatId);
+    if (!chat) throw new AppError('not-found', 'That chat no longer exists');
+    return chat;
+  }
+
+  createChat(settings: ChatSettings): Chat {
+    const id = randomUUID();
+    const now = this.stamp();
+    this.db()
+      .prepare(
+        `INSERT INTO chats (id, title, model_id, system_prompt, temperature, max_tokens, context_length,
+           recall_enabled, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        NEW_CHAT_TITLE,
+        settings.modelId,
+        settings.systemPrompt,
+        settings.temperature,
+        settings.maxTokens,
+        settings.contextLength,
+        settings.recallEnabled ? 1 : 0,
+        now,
+        now,
+      );
+    return this.getChat(id);
+  }
+
+  /** `title` null hands the title back to the first message. */
+  updateChat(
+    chatId: Id,
+    patch: { title?: string | null; starred?: boolean; archived?: boolean; settings?: Partial<ChatSettings> },
+  ): Chat {
+    return this.transaction(() => {
+      const chat = this.getChat(chatId);
+      const settings = { ...chat.settings, ...patch.settings };
+      const db = this.db();
+      db.prepare(
+        `UPDATE chats SET starred = ?, archived = ?, model_id = ?, system_prompt = ?, temperature = ?,
+           max_tokens = ?, context_length = ?, recall_enabled = ? WHERE id = ?`,
+      ).run(
+        (patch.starred ?? chat.starred) ? 1 : 0,
+        (patch.archived ?? chat.archived) ? 1 : 0,
+        settings.modelId,
+        settings.systemPrompt,
+        settings.temperature,
+        settings.maxTokens,
+        settings.contextLength,
+        settings.recallEnabled ? 1 : 0,
+        chatId,
+      );
+      if (typeof patch.title === 'string') {
+        db.prepare('UPDATE chats SET title = ?, title_is_custom = 1 WHERE id = ?').run(patch.title, chatId);
+      } else if (patch.title === null) {
+        db.prepare('UPDATE chats SET title_is_custom = 0 WHERE id = ?').run(chatId);
+        this.refreshTitle(chatId);
+      }
+      return this.getChat(chatId);
+    });
+  }
+
+  deleteChat(chatId: Id): void {
+    const result = this.db().prepare('DELETE FROM chats WHERE id = ?').run(chatId);
+    if (result.changes === 0) throw new AppError('not-found', 'That chat no longer exists');
+  }
+
+  setChatModel(chatId: Id, modelId: Id): void {
+    this.db().prepare('UPDATE chats SET model_id = ? WHERE id = ?').run(modelId, chatId);
+  }
+
+  touch(chatId: Id): void {
+    this.db().prepare('UPDATE chats SET updated_at = ? WHERE id = ?').run(this.stamp(), chatId);
+  }
+
+  summary(chatId: Id): ChatSummary {
+    const row = this.db().prepare('SELECT * FROM chats WHERE id = ?').get(chatId) as ChatRow | undefined;
+    if (!row) throw new AppError('not-found', 'That chat no longer exists');
+    return toSummary(row);
+  }
+
+  /**
+   * Keeps an automatic title equal to the first user message of the path shown, so editing that message
+   * or switching to another version of it retitles the chat. Returns whether the title changed.
+   */
+  refreshTitle(chatId: Id): boolean {
+    const chat = this.getChat(chatId);
+    if (chat.titleIsCustom) return false;
+    const root = chat.activeLeafId ? this.#ancestors(chat.activeLeafId, Number.MAX_SAFE_INTEGER).at(-1) : undefined;
+    let title = root ? titleFrom(root.content) : '';
+    if (!title && root) {
+      const first = this.db()
+        .prepare('SELECT name FROM attachments WHERE message_id = ? ORDER BY position LIMIT 1')
+        .get(root.id) as { name: string } | undefined;
+      title = first ? titleFrom(first.name) : '';
+    }
+    title ||= NEW_CHAT_TITLE;
+    if (title === chat.title) return false;
+    this.db().prepare('UPDATE chats SET title = ? WHERE id = ?').run(title, chatId);
+    return true;
+  }
+
+  // Messages
+
+  findMessage(messageId: Id): Message | null {
+    const row = this.db().prepare('SELECT * FROM messages WHERE id = ?').get(messageId) as MessageRow | undefined;
+    return row ? this.#toMessage(row) : null;
+  }
+
+  getMessage(messageId: Id): Message {
+    const message = this.findMessage(messageId);
+    if (!message) throw new AppError('not-found', 'That message no longer exists');
+    return message;
+  }
+
+  /** `before` pages towards the root: the page holds its ancestors only. */
+  path(chatId: Id, before: Id | null, limit: number): MessagePathPage {
+    const chat = this.getChat(chatId);
+    let start = chat.activeLeafId;
+    if (before !== null) {
+      const anchor = this.findMessage(before);
+      if (!anchor || anchor.chatId !== chatId) throw new AppError('not-found', 'That message no longer exists');
+      start = anchor.parentId;
+    }
+    if (start === null) return { chatId, activeLeafId: chat.activeLeafId, messages: [], olderCursor: null };
+    const rows = this.#ancestors(start, limit + 1);
+    const page = rows.slice(0, limit).reverse();
+    return {
+      chatId,
+      activeLeafId: chat.activeLeafId,
+      messages: page.map((row) => this.#toMessage(row)),
+      olderCursor: rows.length > limit ? (page[0]?.id ?? null) : null,
+    };
+  }
+
+  /** Root to `leafId`, oldest first, with what the prompt needs of each attachment. */
+  turns(leafId: Id): PathTurn[] {
+    const attachments = this.db().prepare(
+      `SELECT kind, name, mime_type, text, page_count, CASE WHEN kind = 'image' THEN bytes END AS bytes
+       FROM attachments WHERE message_id = ? ORDER BY position`,
+    );
+    return this.#ancestors(leafId, Number.MAX_SAFE_INTEGER)
+      .reverse()
+      .map((row) => ({
+        id: row.id,
+        role: row.role,
+        content: row.content,
+        attachments: (
+          attachments.all(row.id) as {
+            kind: AttachmentKind;
+            name: string;
+            mime_type: string;
+            text: string | null;
+            page_count: number | null;
+            bytes: Buffer | null;
+          }[]
+        ).map((attachment) => ({
+          kind: attachment.kind,
+          name: attachment.name,
+          mimeType: attachment.mime_type,
+          text: attachment.text,
+          pageCount: attachment.page_count,
+          bytes: attachment.bytes ? new Uint8Array(attachment.bytes) : null,
+        })),
+      }));
+  }
+
+  /** Names of images on the path from the root to `leafId`. */
+  imagesOnPath(leafId: Id | null): string[] {
+    if (leafId === null) return [];
+    const ids = this.#ancestors(leafId, Number.MAX_SAFE_INTEGER).map((row) => row.id);
+    if (ids.length === 0) return [];
+    const rows = this.db()
+      .prepare(
+        `SELECT name FROM attachments WHERE kind = 'image'
+         AND message_id IN (SELECT value FROM json_each(?))`,
+      )
+      .all(JSON.stringify(ids)) as { name: string }[];
+    return rows.map((row) => row.name);
+  }
+
+  /** The leaf a switch to `messageId` lands on: the one most recently shown below it. */
+  branchLeaf(chatId: Id, messageId: Id): Id {
+    const row = this.db()
+      .prepare(
+        `WITH RECURSIVE down(id) AS (
+           SELECT id FROM messages WHERE id = ? AND chat_id = ?
+           UNION ALL
+           SELECT m.id FROM messages m JOIN down ON m.parent_id = down.id
+         )
+         SELECT m.id FROM down JOIN messages m ON m.id = down.id
+         ORDER BY m.activated_at IS NULL, m.activated_at DESC, m.seq DESC LIMIT 1`,
+      )
+      .get(messageId, chatId) as { id: string } | undefined;
+    if (!row) throw new AppError('not-found', 'That message no longer exists');
+    return row.id;
+  }
+
+  setActiveLeaf(chatId: Id, leafId: Id): void {
+    const db = this.db();
+    db.prepare('UPDATE messages SET activated_at = ? WHERE id = ?').run(this.stamp(), leafId);
+    db.prepare('UPDATE chats SET active_leaf_id = ? WHERE id = ?').run(leafId, chatId);
+  }
+
+  insertMessage(message: {
+    chatId: Id;
+    parentId: Id | null;
+    role: MessageRole;
+    content: string;
+    status: MessageStatus;
+  }): Id {
+    const id = randomUUID();
+    this.db()
+      .prepare(
+        `INSERT INTO messages (id, chat_id, parent_id, role, content, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(id, message.chatId, message.parentId, message.role, message.content, message.status, this.stamp());
+    return id;
+  }
+
+  savePartial(messageId: Id, content: string, reasoning: string): void {
+    this.db()
+      .prepare("UPDATE messages SET content = ?, reasoning = ? WHERE id = ? AND status = 'streaming'")
+      .run(content, reasoning || null, messageId);
+  }
+
+  finishMessage(messageId: Id, outcome: MessageOutcome): void {
+    this.db()
+      .prepare(
+        "UPDATE messages SET content = ?, reasoning = ?, status = ?, error = ?, stats = ? WHERE id = ? AND status = 'streaming'",
+      )
+      .run(
+        outcome.content,
+        outcome.reasoning || null,
+        outcome.status,
+        outcome.error,
+        outcome.stats ? JSON.stringify(outcome.stats) : null,
+        messageId,
+      );
+  }
+
+  /** On unlock: a reply that was being written when the app died ends as stopped, with what had been saved. */
+  recoverInterrupted(): number {
+    return this.db().prepare("UPDATE messages SET status = 'stopped' WHERE status = 'streaming'").run().changes;
+  }
+
+  /**
+   * On unlock: drafts do not survive a lock (the renderer is reset), so chats nothing was ever sent in and
+   * attachments never sent with a message are removed rather than left to accumulate.
+   */
+  pruneDrafts(): { chats: number; attachments: number } {
+    return this.transaction(() => {
+      const db = this.db();
+      const attachments = db.prepare('DELETE FROM attachments WHERE message_id IS NULL').run().changes;
+      const chats = db
+        .prepare('DELETE FROM chats WHERE NOT EXISTS (SELECT 1 FROM messages WHERE messages.chat_id = chats.id)')
+        .run().changes;
+      return { chats, attachments };
+    });
+  }
+
+  // Attachments
+
+  addAttachment(chatId: Id, attachment: NewAttachment): AttachmentMeta {
+    const id = randomUUID();
+    this.db()
+      .prepare(
+        `INSERT INTO attachments (id, chat_id, kind, name, mime_type, size_bytes, extracted_chars, page_count,
+           created_at, text, bytes)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        chatId,
+        attachment.kind,
+        attachment.name,
+        attachment.mimeType,
+        attachment.bytes.byteLength,
+        attachment.text === null ? null : attachment.text.length,
+        attachment.pageCount,
+        this.stamp(),
+        attachment.text,
+        Buffer.from(attachment.bytes.buffer, attachment.bytes.byteOffset, attachment.bytes.byteLength),
+      );
+    return this.attachmentMeta(id);
+  }
+
+  #attachmentRow(attachmentId: Id): AttachmentRow {
+    const row = this.db()
+      .prepare(`SELECT ${ATTACHMENT_META_COLUMNS} FROM attachments WHERE id = ?`)
+      .get(attachmentId) as AttachmentRow | undefined;
+    if (!row) throw new AppError('not-found', 'That attachment no longer exists');
+    return row;
+  }
+
+  attachmentMeta(attachmentId: Id): AttachmentMeta {
+    return toAttachmentMeta(this.#attachmentRow(attachmentId));
+  }
+
+  attachmentData(attachmentId: Id): AttachmentData {
+    const meta = this.attachmentMeta(attachmentId);
+    const { bytes } = this.db().prepare('SELECT bytes FROM attachments WHERE id = ?').get(attachmentId) as {
+      bytes: Buffer;
+    };
+    return { meta, bytes: new Uint8Array(bytes) };
+  }
+
+  removeUnsentAttachment(attachmentId: Id): void {
+    const row = this.#attachmentRow(attachmentId);
+    if (row.message_id !== null) {
+      throw new AppError('invalid-request', 'Attachments already sent with a message cannot be removed');
+    }
+    this.db().prepare('DELETE FROM attachments WHERE id = ?').run(attachmentId);
+  }
+
+  /** Kinds and names of attachments a new message would carry, checked before anything is written. */
+  attachmentsFor(chatId: Id, attachmentIds: Id[], reusableFrom: Id | null): { kind: AttachmentKind; name: string }[] {
+    return attachmentIds.map((attachmentId) => {
+      const row = this.#attachmentRow(attachmentId);
+      const usable = row.message_id === null || (reusableFrom !== null && row.message_id === reusableFrom);
+      if (row.chat_id !== chatId || !usable) {
+        throw new AppError('invalid-request', 'That attachment belongs to another message or chat');
+      }
+      return { kind: row.kind, name: row.name };
+    });
+  }
+
+  /**
+   * Unsent attachments move onto the message; ones already on `reusableFrom` (an edit keeping the original's
+   * files) are copied, so each version owns its files and deleting one leaves the other intact.
+   */
+  attach(messageId: Id, attachmentIds: Id[]): void {
+    const db = this.db();
+    const move = db.prepare('UPDATE attachments SET message_id = ?, position = ? WHERE id = ? AND message_id IS NULL');
+    const copy = db.prepare(
+      `INSERT INTO attachments (id, chat_id, message_id, position, kind, name, mime_type, size_bytes, extracted_chars,
+         page_count, created_at, text, bytes)
+       SELECT ?, chat_id, ?, ?, kind, name, mime_type, size_bytes, extracted_chars, page_count, created_at, text, bytes
+       FROM attachments WHERE id = ?`,
+    );
+    attachmentIds.forEach((attachmentId, position) => {
+      if (move.run(messageId, position, attachmentId).changes === 0) {
+        copy.run(randomUUID(), messageId, position, attachmentId);
+      }
+    });
+  }
+
+  // Instructions
+
+  instructions(): string {
+    const row = this.db().prepare('SELECT value FROM meta WHERE key = ?').get(INSTRUCTIONS_KEY) as
+      | { value: string }
+      | undefined;
+    return row?.value ?? '';
+  }
+
+  setInstructions(text: string): string {
+    this.db()
+      .prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value')
+      .run(INSTRUCTIONS_KEY, text);
+    return text;
+  }
+
+  /** Nearest first: `startId`, its parent, and so on, at most `limit` rows. */
+  #ancestors(startId: Id, limit: number): MessageRow[] {
+    return this.db()
+      .prepare(
+        `WITH RECURSIVE up(id, depth) AS (
+           SELECT id, 0 FROM messages WHERE id = ?
+           UNION ALL
+           SELECT m.parent_id, up.depth + 1 FROM up JOIN messages m ON m.id = up.id
+           WHERE m.parent_id IS NOT NULL
+           LIMIT ?
+         )
+         SELECT m.id, m.chat_id, m.parent_id, m.role, m.content, m.reasoning, m.status, m.error, m.stats, m.created_at
+         FROM up JOIN messages m ON m.id = up.id ORDER BY up.depth`,
+      )
+      .all(startId, limit) as MessageRow[];
+  }
+
+  #toMessage(row: MessageRow): Message {
+    const db = this.db();
+    const ids = (
+      db
+        .prepare('SELECT id FROM messages WHERE chat_id = ? AND parent_id IS ? ORDER BY seq')
+        .all(row.chat_id, row.parent_id) as { id: string }[]
+    ).map((sibling) => sibling.id);
+    const attachments = db
+      .prepare(`SELECT ${ATTACHMENT_META_COLUMNS} FROM attachments WHERE message_id = ? ORDER BY position`)
+      .all(row.id) as AttachmentRow[];
+    return {
+      id: row.id,
+      chatId: row.chat_id,
+      parentId: row.parent_id,
+      role: row.role,
+      content: row.content,
+      reasoning: row.reasoning,
+      status: row.status,
+      error: row.error,
+      createdAt: row.created_at,
+      siblings: { ids, index: ids.indexOf(row.id) },
+      attachments: attachments.map(toAttachmentMeta),
+      stats: row.stats ? (JSON.parse(row.stats) as MessageStats) : null,
+      recall: [],
+      savedMemories: [],
+    };
+  }
+}
+
+function toSummary(row: ChatRow): ChatSummary {
+  return {
+    id: row.id,
+    title: row.title,
+    titleIsCustom: row.title_is_custom === 1,
+    starred: row.starred === 1,
+    archived: row.archived === 1,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function toChat(row: ChatRow): Chat {
+  return {
+    ...toSummary(row),
+    settings: {
+      modelId: row.model_id,
+      systemPrompt: row.system_prompt,
+      temperature: row.temperature,
+      maxTokens: row.max_tokens,
+      contextLength: row.context_length,
+      recallEnabled: row.recall_enabled === 1,
+    },
+    activeLeafId: row.active_leaf_id,
+  };
+}
+
+function toAttachmentMeta(row: AttachmentRow): AttachmentMeta {
+  return {
+    id: row.id,
+    kind: row.kind,
+    name: row.name,
+    mimeType: row.mime_type,
+    sizeBytes: row.size_bytes,
+    extractedChars: row.extracted_chars,
+    pageCount: row.page_count,
+    createdAt: row.created_at,
+  };
+}
+
+// Keyset cursors: a page starts strictly after the last row of the one before, so rows that move
+// between requests are neither repeated nor skipped among the rows that did not.
+function encodeCursor(chat: ChatSummary): string {
+  return Buffer.from(JSON.stringify([chat.updatedAt, chat.id])).toString('base64url');
+}
+
+function decodeCursor(cursor: string): { updatedAt: number; id: string } {
+  try {
+    const [updatedAt, id] = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as unknown[];
+    if (typeof updatedAt === 'number' && typeof id === 'string') return { updatedAt, id };
+  } catch {
+    // Falls through to the error below.
+  }
+  throw new AppError('invalid-request', 'Invalid cursor');
+}

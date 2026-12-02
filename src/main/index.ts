@@ -1,5 +1,8 @@
 import { join } from 'node:path';
-import { app, type BrowserWindow, ipcMain, nativeTheme, powerMonitor } from 'electron';
+import { app, type BrowserWindow, dialog, ipcMain, nativeTheme, type OpenDialogOptions, powerMonitor } from 'electron';
+import { Generations } from './chat/generation';
+import { ChatStore } from './chat/store';
+import { registerChatHandlers } from './chat-handlers';
 import { registerCoreHandlers } from './core-handlers';
 import { IpcRouter } from './ipc';
 import { installMenu } from './menu';
@@ -68,12 +71,6 @@ async function start(): Promise<void> {
   registerModelHandlers(router, { registry, downloads, runtime, policy: HUGGING_FACE_ONLY, dataDir });
   registry.onChange((models) => router.emit('models:changed', models));
   runtime.onState((state) => router.emit('models:runtime', state));
-  vault.onLock(() => runtime.wipeConversationState());
-  // Children outlive their parent on macOS; whatever way the main process ends, the servers end with it.
-  process.once('exit', () => runtime.shutdown());
-
-  router.attach(ipcMain);
-  settings.onChange((next) => router.emit('settings:changed', next));
 
   const autoLock = new AutoLock({
     minutes: () => settings.get().autoLockMinutes,
@@ -81,10 +78,44 @@ async function start(): Promise<void> {
     isUnlocked: () => vault.state === 'unlocked',
     lock: () => vault.lock(),
   });
+
+  const chats = new ChatStore(() => vault.database);
+  const generations = new Generations({
+    store: chats,
+    runtime,
+    models: registry,
+    settings,
+    autoLock,
+    session: () => vault.session,
+    emit: (event, payload) => router.emit(event, payload),
+  });
+  registerChatHandlers(router, {
+    store: chats,
+    generations,
+    settings,
+    registry,
+    chooseFiles: async () => {
+      const options: OpenDialogOptions = { properties: ['openFile', 'multiSelections'] };
+      const result = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options);
+      return result.canceled ? [] : result.filePaths;
+    },
+  });
+  // Lock hooks run in order: the reply in progress is stored before the runtime kills the server under it.
+  vault.onLock(() => generations.onLock());
+  vault.onLock(() => runtime.wipeConversationState());
+  // Children outlive their parent on macOS; whatever way the main process ends, the servers end with it.
+  process.once('exit', () => runtime.shutdown());
+
+  router.attach(ipcMain);
+  settings.onChange((next) => router.emit('settings:changed', next));
   autoLock.start();
 
   vault.onStateChange((state) => {
-    if (state === 'unlocked') autoLock.restart();
+    if (state === 'unlocked') {
+      autoLock.restart();
+      chats.recoverInterrupted();
+      chats.pruneDrafts();
+    }
     if (state === 'locked' && window && !quitting) resetRenderer(window);
   });
 

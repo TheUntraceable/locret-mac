@@ -41,6 +41,8 @@ export interface Settings {
   autoLockMinutes: AutoLockMinutes;
   defaultModelId: Id | null;
   recallEnabled: boolean;
+  /** A window preference, kept here because the renderer's own storage is wiped on every lock. */
+  sidebarCollapsed?: boolean;
 }
 
 // Models and downloads (installed list and files are unencrypted by design)
@@ -154,6 +156,8 @@ export interface ChatSettings {
   maxTokens: number | null;
   contextLength: number | null;
   recallEnabled: boolean;
+  /** Whether a model that can reason does so for this chat; null or absent means it does. */
+  thinking?: boolean | null;
 }
 
 export interface Chat extends ChatSummary {
@@ -184,7 +188,14 @@ export interface MessageStats {
   tokensPerSecond: number;
   timeToFirstTokenMs: number;
   durationMs: number;
+  /** How long the model spent reasoning before its answer began; absent when it did not reason. */
+  reasoningMs?: number | null;
   stopReason: 'end' | 'max-tokens' | 'stopped' | 'error';
+  /**
+   * Messages at the start of the conversation left out of what the model saw, so the rest fitted its
+   * context. They are still in the chat. 0 or absent when the model saw everything.
+   */
+  omittedMessages?: number;
 }
 
 export interface MessageSiblings {

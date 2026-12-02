@@ -12,6 +12,70 @@ export const MIGRATIONS: readonly ((db: VaultDatabase) => void)[] = [
   (db) => {
     db.exec('CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT');
   },
+  // Chats, the message tree and attachments. `seq` is an integer key that VACUUM never renumbers, so
+  // later tables (an FTS index with content_rowid, embeddings) can point at messages by it.
+  (db) => {
+    db.exec(`
+      CREATE TABLE chats (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        title_is_custom INTEGER NOT NULL DEFAULT 0 CHECK (title_is_custom IN (0, 1)),
+        starred INTEGER NOT NULL DEFAULT 0 CHECK (starred IN (0, 1)),
+        archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
+        model_id TEXT,
+        system_prompt TEXT,
+        temperature REAL,
+        max_tokens INTEGER,
+        context_length INTEGER,
+        recall_enabled INTEGER NOT NULL DEFAULT 1 CHECK (recall_enabled IN (0, 1)),
+        active_leaf_id TEXT REFERENCES messages (id) ON DELETE SET NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+      CREATE INDEX chats_list ON chats (archived, starred, updated_at DESC, id DESC);
+      -- Deleting a message looks up chats pointing at it (ON DELETE SET NULL).
+      CREATE INDEX chats_active_leaf ON chats (active_leaf_id);
+
+      CREATE TABLE messages (
+        seq INTEGER PRIMARY KEY,
+        id TEXT NOT NULL UNIQUE,
+        chat_id TEXT NOT NULL REFERENCES chats (id) ON DELETE CASCADE,
+        parent_id TEXT REFERENCES messages (id) ON DELETE CASCADE,
+        role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+        content TEXT NOT NULL,
+        reasoning TEXT,
+        status TEXT NOT NULL CHECK (status IN ('complete', 'streaming', 'stopped', 'error')),
+        error TEXT,
+        stats TEXT CHECK (stats IS NULL OR json_valid(stats)),
+        created_at INTEGER NOT NULL,
+        -- When this message last became its chat's active leaf; picks the leaf a branch switch lands on.
+        activated_at INTEGER
+      ) STRICT;
+      CREATE INDEX messages_parent ON messages (parent_id);
+      CREATE INDEX messages_chat ON messages (chat_id, parent_id);
+      CREATE INDEX messages_streaming ON messages (status) WHERE status = 'streaming';
+
+      -- Unsent while message_id is null. The file's bytes come last so reading the other columns never
+      -- walks a large blob's overflow pages.
+      CREATE TABLE attachments (
+        id TEXT PRIMARY KEY,
+        chat_id TEXT NOT NULL REFERENCES chats (id) ON DELETE CASCADE,
+        message_id TEXT REFERENCES messages (id) ON DELETE CASCADE,
+        position INTEGER NOT NULL DEFAULT 0,
+        kind TEXT NOT NULL CHECK (kind IN ('image', 'text', 'pdf')),
+        name TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        extracted_chars INTEGER,
+        page_count INTEGER,
+        created_at INTEGER NOT NULL,
+        text TEXT,
+        bytes BLOB NOT NULL
+      ) STRICT;
+      CREATE INDEX attachments_message ON attachments (message_id, position);
+      CREATE INDEX attachments_chat ON attachments (chat_id);
+    `);
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

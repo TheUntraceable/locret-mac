@@ -28,7 +28,8 @@ const EMBEDDING_CONTEXT = 2048;
 const EMBEDDING_BATCH = 32;
 const EMBEDDING_IDLE_MS = 10 * 60_000;
 // Vision encoders turn one image into a few hundred to about a thousand tokens; this errs high so history
-// trimming leaves room rather than overflowing.
+// trimming leaves room rather than overflowing. Dynamic-resolution encoders (Qwen-VL) would give a
+// 12-megapixel photo about 4000 tokens, so the server is told to scale images down to this many.
 const IMAGE_TOKEN_ESTIMATE = 1024;
 
 /** Prompt formats an embedding model was trained with, by repo; models not listed get the text as is. */
@@ -111,7 +112,9 @@ export class LlamaRuntime implements ModelRuntime {
     const args = [
       '--model',
       registry.pathOf(record, record.files[0] ?? ''),
-      ...(record.projector ? ['--mmproj', registry.pathOf(record, record.projector)] : []),
+      ...(record.projector
+        ? ['--mmproj', registry.pathOf(record, record.projector), '--image-max-tokens', String(IMAGE_TOKEN_ESTIMATE)]
+        : []),
       '--ctx-size',
       String(context),
       '--gpu-layers',
