@@ -1,16 +1,20 @@
-import { createCipheriv, createDecipheriv, createECDH, hkdfSync, randomFillSync } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createECDH, createHash, hkdfSync, randomFillSync } from 'node:crypto';
+import { ml_kem1024 } from '@noble/post-quantum/ml-kem.js';
+import type { VaultKeyInfo } from '../../shared/types';
 import { AppError } from '../errors';
-import type { KeyAgreementProvider, KeyProviderKind } from './key-provider';
+import type { HybridKeyPair, KeyAgreementProvider, KeyPair, KeyProviderKind } from './key-provider';
 
 export const MASTER_KEY_BYTES = 32;
-const KEY_FILE_VERSION = 1;
 const NONCE_BYTES = 12;
 const TAG_BYTES = 16;
 const POINT_BYTES = 65;
+const SECRET_BYTES = 32;
+const KEM_PUBLIC_KEY_BYTES = 1568;
+const KEM_CIPHERTEXT_BYTES = 1568;
 
-/** What `vault.key` holds. Only the provider's private key can recover the master key from it. */
-export interface KeyFile {
-  version: typeof KEY_FILE_VERSION;
+/** What `vault.key` holds in version 1: only the provider's P-256 private key can recover the master key. */
+export interface KeyFileV1 {
+  version: 1;
   provider: KeyProviderKind;
   keyBlob: Buffer;
   providerPublicKey: Buffer;
@@ -20,57 +24,85 @@ export interface KeyFile {
   tag: Buffer;
 }
 
+/** Version 2 also needs the provider's ML-KEM-1024 private key: it holds if either P-256 or ML-KEM does. */
+export interface KeyFileV2 extends Omit<KeyFileV1, 'version'> {
+  version: 2;
+  kemKeyBlob: Buffer;
+  kemPublicKey: Buffer;
+  kemCiphertext: Buffer;
+}
+
+export type KeyFile = KeyFileV1 | KeyFileV2;
+
 /** Fresh key material in its own allocation, so zeroing it cannot be undone by a shared pool slab. */
 export function generateMasterKey(): Buffer {
   return randomFillSync(Buffer.alloc(MASTER_KEY_BYTES));
 }
 
-// The label names the version and the provider, and the salt binds both public keys, so a key file
-// whose fields were swapped, downgraded or relabelled derives a different key and fails to open.
-function deriveWrappingKey(
-  sharedSecret: Buffer,
-  provider: KeyProviderKind,
-  ephemeralPublicKey: Buffer,
-  providerPublicKey: Buffer,
-): { key: Buffer; label: Buffer } {
-  const label = Buffer.from(`locret/vault-key-wrap/v${KEY_FILE_VERSION}/${provider}`);
-  const salt = Buffer.concat([ephemeralPublicKey, providerPublicKey]);
-  const key = Buffer.from(hkdfSync('sha256', sharedSecret, salt, label, 32));
-  return { key, label };
+/** A key file without its sealed part: everything the wrapping key is derived from, bar the secrets. */
+type Exchange = Omit<KeyFileV1, 'nonce' | 'wrappedKey' | 'tag'> | Omit<KeyFileV2, 'nonce' | 'wrappedKey' | 'tag'>;
+
+/**
+ * The label names the version and the provider, and the salt binds every public value of the exchange, so
+ * a key file whose fields were swapped, downgraded or relabelled derives a different key and fails to open.
+ *   v1  ikm = ECDH secret                 salt = ephemeral point ‖ provider point
+ *   v2  ikm = ECDH secret ‖ ML-KEM secret  salt = ephemeral point ‖ provider point ‖ ML-KEM key ‖ ciphertext
+ * Every part has a fixed length, so the concatenations are unambiguous.
+ */
+function deriveWrappingKey(exchange: Exchange, secrets: Buffer[]): { key: Buffer; label: Buffer } {
+  const label = Buffer.from(`locret/vault-key-wrap/v${exchange.version}/${exchange.provider}`);
+  const transcript = [exchange.ephemeralPublicKey, exchange.providerPublicKey];
+  if (exchange.version === 2) transcript.push(exchange.kemPublicKey, exchange.kemCiphertext);
+  const ikm = Buffer.concat(secrets);
+  try {
+    return { key: Buffer.from(hkdfSync('sha256', ikm, Buffer.concat(transcript), label, 32)), label };
+  } finally {
+    ikm.fill(0);
+  }
 }
 
-export function wrapMasterKey(
-  masterKey: Buffer,
-  provider: KeyProviderKind,
-  keyBlob: Buffer,
-  providerPublicKey: Buffer,
-): KeyFile {
-  const ecdh = createECDH('prime256v1');
-  const ephemeralPublicKey = ecdh.generateKeys();
-  const sharedSecret = ecdh.computeSecret(providerPublicKey);
-  const { key, label } = deriveWrappingKey(sharedSecret, provider, ephemeralPublicKey, providerPublicKey);
-  sharedSecret.fill(0);
+function seal(masterKey: Buffer, key: Buffer, label: Buffer) {
   try {
     const nonce = randomFillSync(Buffer.alloc(NONCE_BYTES));
     const cipher = createCipheriv('aes-256-gcm', key, nonce, { authTagLength: TAG_BYTES });
     cipher.setAAD(label);
     const wrappedKey = Buffer.concat([cipher.update(masterKey), cipher.final()]);
-    return {
-      version: KEY_FILE_VERSION,
-      provider,
-      keyBlob,
-      providerPublicKey,
-      ephemeralPublicKey,
-      nonce,
-      wrappedKey,
-      tag: cipher.getAuthTag(),
-    };
+    return { nonce, wrappedKey, tag: cipher.getAuthTag() };
   } finally {
     key.fill(0);
   }
 }
 
-/** Fails closed: any change to the file, or the wrong private key, ends in an AppError and no key. */
+/** A version 2 file for a hybrid key pair, a version 1 file for a P-256-only one. */
+export function wrapMasterKey(masterKey: Buffer, provider: KeyProviderKind, keys: KeyPair | HybridKeyPair): KeyFile {
+  const ecdh = createECDH('prime256v1');
+  const ephemeralPublicKey = ecdh.generateKeys();
+  const sharedSecret = ecdh.computeSecret(keys.publicKey);
+  const common = { provider, keyBlob: keys.keyBlob, providerPublicKey: keys.publicKey, ephemeralPublicKey };
+  if (!('kemPublicKey' in keys)) {
+    const exchange = { ...common, version: 1 } as const;
+    const { key, label } = deriveWrappingKey(exchange, [sharedSecret]);
+    sharedSecret.fill(0);
+    return { ...exchange, ...seal(masterKey, key, label) };
+  }
+  const { cipherText, sharedSecret: kemSecret } = ml_kem1024.encapsulate(keys.kemPublicKey);
+  const exchange = {
+    ...common,
+    version: 2,
+    kemKeyBlob: keys.kemKeyBlob,
+    kemPublicKey: keys.kemPublicKey,
+    kemCiphertext: Buffer.from(cipherText),
+  } as const;
+  const { key, label } = deriveWrappingKey(exchange, [
+    sharedSecret,
+    Buffer.from(kemSecret.buffer, kemSecret.byteOffset, kemSecret.byteLength),
+  ]);
+  sharedSecret.fill(0);
+  kemSecret.fill(0);
+  return { ...exchange, ...seal(masterKey, key, label) };
+}
+
+/** Fails closed: any change to the file, or a wrong private key, ends in an AppError and no key. */
 export async function unwrapMasterKey(
   file: KeyFile,
   provider: KeyAgreementProvider,
@@ -79,14 +111,19 @@ export async function unwrapMasterKey(
   if (file.provider !== provider.kind) {
     throw new AppError('corrupt', `This vault was locked with a ${file.provider} key, not a ${provider.kind} key`);
   }
-  const sharedSecret = await provider.agree(file.keyBlob, file.ephemeralPublicKey, signal);
-  const { key, label } = deriveWrappingKey(
-    sharedSecret,
-    file.provider,
-    file.ephemeralPublicKey,
-    file.providerPublicKey,
-  );
-  sharedSecret.fill(0);
+  const secrets: Buffer[] = [];
+  if (file.version === 1) {
+    secrets.push(await provider.agree(file.keyBlob, file.ephemeralPublicKey, signal));
+  } else {
+    const hybrid = await provider.agreeHybrid(file, file.ephemeralPublicKey, file.kemCiphertext, signal);
+    secrets.push(hybrid.sharedSecret, hybrid.kemSharedSecret);
+  }
+  if (secrets.some((secret) => secret.length !== SECRET_BYTES)) {
+    for (const secret of secrets) secret.fill(0);
+    throw new AppError('corrupt', 'The vault key could not be opened with this Mac’s key');
+  }
+  const { key, label } = deriveWrappingKey(file, secrets);
+  for (const secret of secrets) secret.fill(0);
   const decipher = createDecipheriv('aes-256-gcm', key, file.nonce, { authTagLength: TAG_BYTES });
   decipher.setAAD(label);
   decipher.setAuthTag(file.tag);
@@ -106,14 +143,38 @@ export async function unwrapMasterKey(
   return masterKey;
 }
 
+/** What the Security page shows of a key file; nothing here is secret. */
+export function describeKeyFile(file: KeyFile): VaultKeyInfo {
+  const hash = createHash('sha256').update('locret/vault-key-fingerprint\n').update(file.providerPublicKey);
+  if (file.version === 2) hash.update(file.kemPublicKey);
+  const hex = hash.digest('hex').slice(0, 16).toUpperCase();
+  return {
+    version: file.version,
+    provider: file.provider,
+    agreement: file.version === 2 ? ['ECDH P-256', 'ML-KEM-1024'] : ['ECDH P-256'],
+    derivation: 'HKDF-SHA256',
+    wrap: 'AES-256-GCM',
+    fingerprint: hex.match(/.{4}/g)?.join(' ') ?? hex,
+  };
+}
+
 export function encodeKeyFile(file: KeyFile): string {
   const b64 = (buffer: Buffer) => buffer.toString('base64');
+  const kem =
+    file.version === 2
+      ? {
+          kemKeyBlob: b64(file.kemKeyBlob),
+          kemPublicKey: b64(file.kemPublicKey),
+          kemCiphertext: b64(file.kemCiphertext),
+        }
+      : {};
   return `${JSON.stringify(
     {
       version: file.version,
       provider: file.provider,
       keyBlob: b64(file.keyBlob),
       providerPublicKey: b64(file.providerPublicKey),
+      ...kem,
       ephemeralPublicKey: b64(file.ephemeralPublicKey),
       nonce: b64(file.nonce),
       wrappedKey: b64(file.wrappedKey),
@@ -134,8 +195,9 @@ export function decodeKeyFile(text: string): KeyFile {
   }
   if (typeof raw !== 'object' || raw === null) throw corrupt('not an object');
   const record = raw as Record<string, unknown>;
-  if (record.version !== KEY_FILE_VERSION) throw corrupt(`unsupported version ${String(record.version)}`);
+  if (record.version !== 1 && record.version !== 2) throw corrupt(`unsupported version ${String(record.version)}`);
   if (record.provider !== 'secure-enclave' && record.provider !== 'software') throw corrupt('unknown key provider');
+  const provider: KeyProviderKind = record.provider;
   const bytes = (field: string, length?: number): Buffer => {
     const value = record[field];
     if (typeof value !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(value)) throw corrupt(`${field} missing`);
@@ -143,14 +205,21 @@ export function decodeKeyFile(text: string): KeyFile {
     if (length !== undefined && buffer.length !== length) throw corrupt(`${field} has the wrong length`);
     return buffer;
   };
-  return {
-    version: KEY_FILE_VERSION,
-    provider: record.provider,
+  const common = {
+    provider,
     keyBlob: bytes('keyBlob'),
     providerPublicKey: bytes('providerPublicKey', POINT_BYTES),
     ephemeralPublicKey: bytes('ephemeralPublicKey', POINT_BYTES),
     nonce: bytes('nonce', NONCE_BYTES),
     wrappedKey: bytes('wrappedKey', MASTER_KEY_BYTES),
     tag: bytes('tag', TAG_BYTES),
+  };
+  if (record.version === 1) return { ...common, version: 1 };
+  return {
+    ...common,
+    version: 2,
+    kemKeyBlob: bytes('kemKeyBlob'),
+    kemPublicKey: bytes('kemPublicKey', KEM_PUBLIC_KEY_BYTES),
+    kemCiphertext: bytes('kemCiphertext', KEM_CIPHERTEXT_BYTES),
   };
 }

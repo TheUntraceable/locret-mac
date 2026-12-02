@@ -8,13 +8,16 @@ import {
   MEMORY_LIMITS,
   type MemoryItem,
   type VaultInfo,
+  type VaultVerifyResult,
 } from '../../../shared/types';
 import { Button, IconButton } from '../components/ui/button';
 import { Input, Select, Switch, Textarea } from '../components/ui/controls';
+import { Dialog, DialogActions } from '../components/ui/dialog';
 import { ICON_SM } from '../components/ui/icon';
 import { toast } from '../components/ui/toast';
 import { call, errorMessage } from '../ipc';
-import { formatCount, formatDate, formatDateTime } from '../lib/format';
+import { formatCount, formatDate, formatDateTime, formatSeconds } from '../lib/format';
+
 import { useStore } from '../lib/store';
 import { lock } from '../shell/commands';
 import { HeaderBar } from '../shell/HeaderBar';
@@ -31,6 +34,7 @@ const SECTIONS: { id: SettingsSection; label: string }[] = [
   { id: 'memory', label: 'Memory' },
   { id: 'search', label: 'Search and recall' },
   { id: 'vault', label: 'Vault' },
+  { id: 'security', label: 'Security' },
   { id: 'about', label: 'About' },
 ];
 
@@ -76,6 +80,9 @@ export function SettingsScreen({ section }: { section: SettingsSection }) {
             </Tabs.Panel>
             <Tabs.Panel value="vault">
               <Vault />
+            </Tabs.Panel>
+            <Tabs.Panel value="security">
+              <Security />
             </Tabs.Panel>
             <Tabs.Panel value="about">
               <About />
@@ -580,12 +587,270 @@ function Vault() {
   );
 }
 
-function Fact({ label, value }: { label: string; value: string }) {
+function Fact({ label, value, mono = false }: { label: string; value: string; mono?: boolean }) {
   return (
-    <div className="flex items-center justify-between gap-6 py-2.5 text-sm">
-      <span className="text-muted">{label}</span>
-      <span className="text-right text-fg">{value}</span>
+    <div className="flex items-baseline justify-between gap-6 py-2.5 text-sm">
+      <span className="shrink-0 text-muted">{label}</span>
+      <span className={`text-right text-fg ${mono ? 'font-mono text-xs tracking-wide' : ''}`}>{value}</span>
     </div>
+  );
+}
+
+function Security() {
+  const [info, setInfo] = useState<VaultInfo | { error: string } | null>(null);
+  const [rotating, setRotating] = useState(false);
+  const load = () => {
+    setInfo(null);
+    call('vault:info').then(setInfo, (error) => setInfo({ error: errorMessage(error) }));
+  };
+  useEffect(load, []);
+  return (
+    <>
+      <Heading title="Security" body="How this vault is protected, read from its key file and database just now." />
+      {info && 'error' in info ? (
+        <div className="flex items-center gap-3 rounded-card border border-border px-4 py-3">
+          <p className="flex-1 text-muted text-sm">Couldn’t read the vault. {info.error}</p>
+          <Button variant="secondary" size="xs" onClick={load}>
+            Try again
+          </Button>
+        </div>
+      ) : (
+        <>
+          <div className="rounded-card border border-border bg-surface px-5 py-5">
+            {info ? <KeyHierarchy info={info} /> : <div className="h-72" />}
+          </div>
+          {info?.key.version === 1 && (
+            <p className="mt-3 text-muted text-sm leading-5">
+              This vault’s key is protected by P-256 alone. Rotating it moves the vault to P-256 together with
+              ML-KEM-1024, which also holds against a future quantum computer.
+            </p>
+          )}
+          <div className="mt-6 rounded-card border border-border bg-surface px-4 py-1">
+            <Fact label="Key file" value={info ? `Version ${info.key.version}` : '…'} />
+            <Fact label="Key agreement" value={info ? info.key.agreement.join(' + ') : '…'} />
+            <Fact label="Wrapping" value={info ? `${info.key.derivation}, ${info.key.wrap}` : '…'} />
+            <Fact label="Key fingerprint" value={info?.key.fingerprint ?? '…'} mono />
+            <Fact
+              label="Database"
+              value={info ? `${info.database.format}: ${info.database.pageCipher}, ${info.database.pageMac}` : '…'}
+            />
+            <Fact label="Page key" value={info?.database.keyDerivation ?? '…'} />
+            <Fact label="Page MAC key" value={info?.database.macKeyDerivation ?? '…'} />
+            <Fact
+              label="Size"
+              value={
+                info ? `${formatCount(info.database.pageCount)} pages of ${info.database.pageSize / 1024} KB` : '…'
+              }
+            />
+            <Fact label="Vault created" value={info ? formatDateTime(info.createdAt) : '…'} />
+            <Fact
+              label="Key last rotated"
+              value={info ? (info.keyRotatedAt ? formatDateTime(info.keyRotatedAt) : 'Never') : '…'}
+            />
+            <Fact label="Library" value={info?.database.library ?? '…'} />
+          </div>
+          <div className="mt-6">
+            <Group>
+              <VerifyRow />
+              <Row
+                label="Rotate vault key"
+                description="Re-encrypt the vault under a new master key, with new keys on this Mac."
+              >
+                <Button variant="secondary" size="xs" disabled={!info} onClick={() => setRotating(true)}>
+                  Rotate…
+                </Button>
+              </Row>
+            </Group>
+          </div>
+          {info && <RotateDialog open={rotating} onOpenChange={setRotating} info={info} />}
+        </>
+      )}
+    </>
+  );
+}
+
+/** The chain from the person to the pages, as this vault's key file and database say it is. */
+function KeyHierarchy({ info }: { info: VaultInfo }) {
+  const enclave = info.key.provider === 'secure-enclave';
+  const hybrid = info.key.version === 2;
+  const algorithms = info.key.agreement.map((name) => name.replace(/^ECDH /, '')).join(' + ');
+  const steps: { title: string; detail: string; edge?: string; warn?: boolean }[] = [
+    enclave
+      ? {
+          title: 'Touch ID or your Mac password',
+          detail: 'asked by macOS each time the vault opens',
+          edge: 'lets this Mac use',
+        }
+      : {
+          title: 'No one is asked',
+          detail: 'development software key: its private keys sit in vault.key',
+          edge: 'which holds',
+          warn: true,
+        },
+    {
+      title: enclave ? 'Secure Enclave keys' : 'Software keys',
+      detail: `${algorithms} · ${info.key.fingerprint}`,
+      edge: hybrid ? 'ECDH and ML-KEM decapsulation, joined by HKDF-SHA256, make' : 'ECDH, through HKDF-SHA256, makes',
+    },
+    { title: 'Wrapping key', detail: `${info.key.wrap} around the master key, in vault.key`, edge: 'unwraps' },
+    {
+      title: 'Master key',
+      detail: '256 random bits, held in memory only while the vault is open',
+      edge: 'is the page key for',
+    },
+    {
+      title: 'Database',
+      detail: `${info.database.format} · ${info.database.pageCipher} + ${info.database.pageMac} on each of ${formatCount(info.database.pageCount)} pages`,
+    },
+  ];
+  return (
+    <ol aria-label="Key hierarchy" className="relative">
+      {steps.map((step, index) => (
+        <li key={step.title} className="relative grid grid-cols-[14px_1fr] gap-x-3">
+          <span
+            aria-hidden
+            className={`mt-[7px] size-[9px] justify-self-center rounded-full border ${step.warn ? 'border-warning' : 'border-fg-2'} ${index === steps.length - 1 ? 'bg-fg-2' : 'bg-surface'}`}
+          />
+          <div className="min-w-0">
+            <div className={`font-serif text-[15px] leading-6 ${step.warn ? 'text-warning' : 'text-fg'}`}>
+              {step.title}
+            </div>
+            <div className="text-faint text-xs leading-4">{step.detail}</div>
+          </div>
+          {step.edge && (
+            <>
+              <span aria-hidden className="mx-auto my-1 w-px bg-border-strong" />
+              <div className="py-2.5 font-serif text-muted text-sm italic leading-5">{step.edge}</div>
+            </>
+          )}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+// A verify is usually well under a second, which formatSeconds would round up to one.
+const elapsed = (ms: number) => (ms < 1_000 ? `${(Math.max(ms, 10) / 1_000).toFixed(2)} s` : formatSeconds(ms));
+
+function VerifyRow() {
+  const [state, setState] = useState<'idle' | 'busy' | VaultVerifyResult | { error: string }>('idle');
+  const verify = async () => {
+    setState('busy');
+    try {
+      setState(await call('vault:verify'));
+    } catch (error) {
+      setState({ error: errorMessage(error) });
+    }
+  };
+  const result = typeof state === 'object' ? state : null;
+  return (
+    <div className="px-4 py-3.5">
+      <div className="flex items-center justify-between gap-6">
+        <div className="min-w-0">
+          <div className="text-fg text-sm">Verify vault</div>
+          <div className="mt-0.5 text-muted text-sm">
+            Read every page, check its authentication code, then check the database’s structure.
+          </div>
+        </div>
+        <Button variant="secondary" size="xs" disabled={state === 'busy'} onClick={() => void verify()}>
+          {state === 'busy' ? 'Verifying…' : 'Verify'}
+        </Button>
+      </div>
+      {result && (
+        <div aria-live="polite" className="mt-3 border-border border-t pt-3 text-sm leading-5">
+          {'error' in result ? (
+            <p className="text-danger-fg">Couldn’t verify the vault. {result.error}</p>
+          ) : result.ok ? (
+            <p className="text-success-fg">
+              All {formatCount(result.pages)} pages verified in {elapsed(result.elapsedMs)}: each is authentic under
+              this vault’s key, and the database’s structure is sound.
+            </p>
+          ) : (
+            <>
+              <p className="text-danger-fg">
+                {formatCount(result.pages)} pages read in {elapsed(result.elapsedMs)}, and something is wrong:
+              </p>
+              <ul className="mt-1.5 list-disc pl-5 text-fg-2">
+                {result.problems.slice(0, 8).map((problem) => (
+                  <li key={problem}>{problem}</li>
+                ))}
+              </ul>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function RotateDialog({
+  open,
+  onOpenChange,
+  info,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  info: VaultInfo;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const enclave = info.key.provider === 'secure-enclave';
+  const rotate = async () => {
+    setBusy(true);
+    setFailure(null);
+    try {
+      // Main locks on the way, which reloads this page; the reloaded page says it worked.
+      await call('vault:rotate');
+    } catch (error) {
+      setFailure(errorMessage(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!busy) onOpenChange(next);
+        if (!next) setFailure(null);
+      }}
+      title="Rotate vault key?"
+      description={`Locret makes a new master key and re-encrypts the whole database under it, then makes new ${enclave ? 'keys in this Mac’s Secure Enclave' : 'development software keys'} to protect it.`}
+    >
+      <ul className="mt-3 list-disc space-y-1.5 pl-5 text-fg-2 text-sm leading-5">
+        <li>
+          {enclave
+            ? 'Touch ID asks once or twice while the new keys are made and checked.'
+            : 'The development software key asks for nothing.'}
+        </li>
+        <li>Locret locks and reopens on its own, so a reply being written stops where it is.</li>
+        <li>Copies of the old key file, in a backup for instance, won’t open this vault again.</li>
+        <li>Exports you made before still open with their passphrase.</li>
+      </ul>
+      <p className="mt-4 rounded-control border border-border-2 px-3 py-2.5 text-muted text-sm leading-5">
+        It’s worth{' '}
+        <button
+          type="button"
+          onClick={() => {
+            onOpenChange(false);
+            setVaultDialog('export');
+          }}
+          className="text-fg underline decoration-border-strong underline-offset-2 hover:decoration-fg"
+        >
+          exporting the vault
+        </button>{' '}
+        first.
+      </p>
+      {failure && <p className="mt-3 text-danger-fg text-sm">Couldn’t rotate the key. {failure}</p>}
+      <DialogActions>
+        <Button variant="secondary" size="sm" disabled={busy} onClick={() => onOpenChange(false)}>
+          Cancel
+        </Button>
+        <Button size="sm" disabled={busy} onClick={() => void rotate()}>
+          {busy ? 'Rotating…' : 'Rotate key'}
+        </Button>
+      </DialogActions>
+    </Dialog>
   );
 }
 

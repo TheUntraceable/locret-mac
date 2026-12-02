@@ -5,10 +5,10 @@ import { join } from 'node:path';
 import Database from 'better-sqlite3-multiple-ciphers';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { tempDirs } from '../test/helpers';
-import { openVaultDatabase, SCHEMA_VERSION, type VaultDatabase } from './database';
+import { openVaultDatabase, SCHEMA_VERSION, snapshotDatabase, type VaultDatabase } from './database';
 import type { KeyAgreementProvider } from './key-provider';
 import { softwareKeyProvider } from './software-key';
-import { exportVault, readVaultExport, snapshotDatabase } from './transfer';
+import { exportVault, readVaultExport } from './transfer';
 import { replacementSteps, Vault, vaultFiles } from './vault';
 import { encodeKeyFile, generateMasterKey, wrapMasterKey } from './wrap';
 
@@ -412,12 +412,12 @@ describe('vault import', { timeout: 30_000 }, () => {
     let release!: () => void;
     const gated: KeyAgreementProvider = {
       ...softwareKeyProvider,
-      createKey: async () => {
+      createHybridKey: async () => {
         if (gate) {
           reached();
           await gate;
         }
-        return softwareKeyProvider.createKey();
+        return softwareKeyProvider.createHybridKey();
       },
     };
     const vault = new Vault(vaultFiles(tempDir()), gated);
@@ -466,8 +466,8 @@ describe('crash during the swap', { timeout: 30_000 }, () => {
       const files = vault.files;
       vault.lock();
       const masterKey = await readVaultExport(file, PASSPHRASE, files.importScratch, new AbortController().signal);
-      const { keyBlob, publicKey } = await softwareKeyProvider.createKey();
-      const steps = replacementSteps(files, encodeKeyFile(wrapMasterKey(masterKey, 'software', keyBlob, publicKey)));
+      const keys = await softwareKeyProvider.createHybridKey();
+      const steps = replacementSteps(files, encodeKeyFile(wrapMasterKey(masterKey, 'software', keys)));
       expect(steps).toHaveLength(7);
 
       for (const step of steps.slice(0, done)) step();
@@ -486,8 +486,8 @@ describe('crash during the swap', { timeout: 30_000 }, () => {
     const file = await sharedExport();
     const files = vaultFiles(tempDir());
     const masterKey = await readVaultExport(file, PASSPHRASE, files.importScratch, new AbortController().signal);
-    const { keyBlob, publicKey } = await softwareKeyProvider.createKey();
-    const steps = replacementSteps(files, encodeKeyFile(wrapMasterKey(masterKey, 'software', keyBlob, publicKey)));
+    const keys = await softwareKeyProvider.createHybridKey();
+    const steps = replacementSteps(files, encodeKeyFile(wrapMasterKey(masterKey, 'software', keys)));
     for (const step of steps.slice(0, 4)) step();
     expect(new Vault(files, softwareKeyProvider).state).toBe('no-vault');
     expect(listing(files.dir)).toEqual([]);

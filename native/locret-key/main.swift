@@ -1,5 +1,5 @@
-// Holds no state: the main process keeps the opaque key blob and sends it back on every use.
-// Protocol: one command in argv[1], one JSON object on stdin (agree only), one JSON object on stdout.
+// Holds no state: the main process keeps the opaque key blobs and sends them back on every use.
+// Protocol: one command in argv[1], one JSON object on stdin (agree commands only), one JSON object on stdout.
 
 import CryptoKit
 import CryptoTokenKit
@@ -83,25 +83,89 @@ func create() -> Never {
     }
 }
 
-func agree() -> Never {
-    guard SecureEnclave.isAvailable else { fail(.unavailable, "Secure Enclave is not available") }
+func readRequest() -> [String: Any] {
     let input = FileHandle.standardInput.readDataToEndOfFile()
-    guard
-        let object = try? JSONSerialization.jsonObject(with: input) as? [String: Any],
-        let blobText = object["keyBlob"] as? String, let blob = Data(base64Encoded: blobText),
-        let peerText = object["peerPublicKey"] as? String, let peerData = Data(base64Encoded: peerText),
-        let peer = try? P256.KeyAgreement.PublicKey(x963Representation: peerData)
-    else {
-        fail(.badInput, "Expected {keyBlob, peerPublicKey} as base64 on stdin")
+    guard let object = try? JSONSerialization.jsonObject(with: input) as? [String: Any] else {
+        fail(.badInput, "Expected a JSON object on stdin")
     }
+    return object
+}
+
+func bytes(_ request: [String: Any], _ field: String) -> Data {
+    guard let text = request[field] as? String, let data = Data(base64Encoded: text) else {
+        fail(.badInput, "Expected \(field) as base64 on stdin")
+    }
+    return data
+}
+
+func peerKey(_ request: [String: Any]) -> P256.KeyAgreement.PublicKey {
+    guard let peer = try? P256.KeyAgreement.PublicKey(x963Representation: bytes(request, "peerPublicKey")) else {
+        fail(.badInput, "peerPublicKey is not a P-256 point")
+    }
+    return peer
+}
+
+func authenticationContext() -> LAContext {
     let context = LAContext()
     // The system sheet reads "<process name> is trying to <reason>.", hence the binary is named Locret.
     context.localizedReason = "unlock your chats"
+    return context
+}
+
+func encoded(_ secret: some ContiguousBytes) -> String {
+    secret.withUnsafeBytes { Data($0).base64EncodedString() }
+}
+
+func agree() -> Never {
+    guard SecureEnclave.isAvailable else { fail(.unavailable, "Secure Enclave is not available") }
+    let request = readRequest()
+    let blob = bytes(request, "keyBlob")
+    let peer = peerKey(request)
+    do {
+        let key = try SecureEnclave.P256.KeyAgreement.PrivateKey(
+            dataRepresentation: blob, authenticationContext: authenticationContext()
+        )
+        respond(["ok": true, "sharedSecret": encoded(try key.sharedSecretFromKeyAgreement(with: peer))], exitCode: 0)
+    } catch {
+        fail(classify(error), describe(error))
+    }
+}
+
+func createHybrid() -> Never {
+    guard SecureEnclave.isAvailable else { fail(.unavailable, "Secure Enclave is not available") }
+    guard #available(macOS 26, *) else { fail(.unavailable, "ML-KEM in the Secure Enclave needs macOS 26") }
+    do {
+        let control = accessControl()
+        let key = try SecureEnclave.P256.KeyAgreement.PrivateKey(accessControl: control)
+        let kem = try SecureEnclave.MLKEM1024.PrivateKey(accessControl: control)
+        respond([
+            "ok": true,
+            "keyBlob": key.dataRepresentation.base64EncodedString(),
+            "publicKey": key.publicKey.x963Representation.base64EncodedString(),
+            "kemKeyBlob": kem.dataRepresentation.base64EncodedString(),
+            "kemPublicKey": kem.publicKey.rawRepresentation.base64EncodedString(),
+        ], exitCode: 0)
+    } catch {
+        fail(classify(error), describe(error))
+    }
+}
+
+// One context for both keys, so one Touch ID check can cover the pair.
+func agreeHybrid() -> Never {
+    guard SecureEnclave.isAvailable else { fail(.unavailable, "Secure Enclave is not available") }
+    guard #available(macOS 26, *) else { fail(.unavailable, "ML-KEM in the Secure Enclave needs macOS 26") }
+    let request = readRequest()
+    let blob = bytes(request, "keyBlob")
+    let peer = peerKey(request)
+    let kemBlob = bytes(request, "kemKeyBlob")
+    let ciphertext = bytes(request, "kemCiphertext")
+    let context = authenticationContext()
     do {
         let key = try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: blob, authenticationContext: context)
+        let kem = try SecureEnclave.MLKEM1024.PrivateKey(dataRepresentation: kemBlob, authenticationContext: context)
         let secret = try key.sharedSecretFromKeyAgreement(with: peer)
-        let encoded = secret.withUnsafeBytes { Data($0).base64EncodedString() }
-        respond(["ok": true, "sharedSecret": encoded], exitCode: 0)
+        let kemSecret = try kem.decapsulate(ciphertext)
+        respond(["ok": true, "sharedSecret": encoded(secret), "kemSharedSecret": encoded(kemSecret)], exitCode: 0)
     } catch {
         fail(classify(error), describe(error))
     }
@@ -110,5 +174,7 @@ func agree() -> Never {
 switch CommandLine.arguments.dropFirst().first {
 case "create": create()
 case "agree": agree()
-default: fail(.badInput, "Usage: Locret create | Locret agree < request.json")
+case "create-hybrid": createHybrid()
+case "agree-hybrid": agreeHybrid()
+default: fail(.badInput, "Usage: Locret create | agree | create-hybrid | agree-hybrid, with a request on stdin to agree")
 }

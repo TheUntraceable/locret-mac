@@ -12,8 +12,8 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
 
 ## Layout
 
-- `src/main` — main process. `vault/` (key wrap, encrypted DB, lock, auto-lock, export/import in `transfer.ts`),
-  `ipc.ts` (router + locked guard), `core-handlers.ts` (vault and settings handlers), `window.ts` (window, `app://`
+- `src/main` — main process. `vault/` (key wrap, encrypted DB, lock, auto-lock, key rotation in `vault.ts`,
+  export/import in `transfer.ts`, Verify and the cipher facts the Security page shows in `verify.ts`), `ipc.ts` (router + locked guard), `core-handlers.ts` (vault and settings handlers), `window.ts` (window, `app://`
   protocol, renderer session), `paths.ts`
 - `src/main/models` — Hugging Face resolution (`hf.ts`), network allowlist (`net.ts`), downloads, installed-model
   registry (`models.json`), GGUF header reader; `model-handlers.ts` registers their IPC
@@ -29,7 +29,8 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
 - `src/renderer` — React UI; talks to main only through `call()` in `src/ipc.ts`. `projects/` holds the project page,
   its delete dialog and the chat menus' Move to project; the sidebar's Projects section is in `shell/Sidebar.tsx`
 - `src/shared` — `contract.ts` is the single source of truth for every IPC channel and event; `types.ts` its payloads
-- `native/locret-key` — Swift Secure Enclave helper, built to `resources/bin/locret-key/Locret`
+- `native/locret-key` — Swift Secure Enclave helper, built to `resources/bin/locret-key/Locret`: `create`/`agree`
+  (P-256), `create-hybrid`/`agree-hybrid` (P-256 + ML-KEM-1024, macOS 26+, one `LAContext` for both keys)
 - `native/locret-image` — Swift ImageIO helper that turns HEIC, AVIF, TIFF and camera JPEGs into a plain JPEG/PNG,
   built to `resources/bin/locret-image/locret-image`; spawned by `src/main/chat/image-helper.ts`. Kept apart from
   the key helper so that one stays minimal
@@ -68,6 +69,17 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   are never logged or kept. Import checks the whole file and re-wraps to this Mac before touching the vault, replaces
   it only through the lock path and `replacementSteps` (renaming `vault.key.new` is the commit; startup's
   `finishInterruptedImport` settles a crash), and keeps no copy of the old vault.
+- Key file (`vault/wrap.ts`): version 2 needs both enclave keys, P-256 (ECDH with an ephemeral key) and ML-KEM-1024
+  (encapsulated in main with `@noble/post-quantum`, main only: Vitest's Node has no ML-KEM); the wrapping key is
+  HKDF-SHA256 over both secrets, salted with every public value, labelled with version and provider, which is also the
+  GCM associated data. New vaults, imports and rotations write version 2, falling back to version 1 only when the
+  helper reports ML-KEM unavailable. Version 1 files keep opening; never change how either version derives.
+- Rotation (`Vault.rotate`): new master key and enclave keys first (the Touch ID round trip), then with no await
+  until the swap: lock hooks, `VACUUM INTO` `importScratch`, `rekeyDatabase` (journal in memory, every page rewritten,
+  checked not to open with the old key), close, `replacementSteps`. Writes made before the hooks run are in the copy.
+- Verify (`vault/verify.ts`) checkpoints the WAL, checks every page's HMAC itself (this build has no `sqlite_dbpage`
+  or `cipher_integrity_check`, and `integrity_check` never reads free pages), then `integrity_check` and
+  `foreign_key_check`. The page layout it assumes is SQLCipher 4's; tests fail if the library's changes.
 - Network: only huggingface.co, only from main, only for downloads the user asked for. No telemetry, update checks,
   remote fonts or assets. The renderer session cancels every request that is not `app://locret` (or Vite in dev); keep it
   that way. Every request and every redirect hop goes through `openUrl` with `HUGGING_FACE_ONLY` (HTTPS, default port,

@@ -3,7 +3,7 @@ import { call } from '../ipc';
 import { createStore } from '../lib/store';
 import { holdNavigation } from './incognito';
 
-export type SettingsSection = 'general' | 'instructions' | 'memory' | 'search' | 'vault' | 'about';
+export type SettingsSection = 'general' | 'instructions' | 'memory' | 'search' | 'vault' | 'security' | 'about';
 
 export type Route =
   /** `projectId` puts a new chat (chatId null) in that project. */

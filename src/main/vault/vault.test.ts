@@ -1,12 +1,15 @@
 import { copyFileSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { AppError } from '../errors';
-import { cancellingEnclave, tempDirs } from '../test/helpers';
+import { cancellingEnclave, noKemProvider, tempDirs } from '../test/helpers';
 import { softwareKeyProvider } from './software-key';
 import { Vault, vaultFiles } from './vault';
+import { decodeKeyFile } from './wrap';
 
 const MARKER = 'LOCRET-VAULT-MARKER-51d0e2';
 const tempDir = tempDirs();
+
+const keyVersion = (vault: Vault) => decodeKeyFile(readFileSync(vault.files.keyFile, 'utf8')).version;
 
 async function createdVault() {
   const vault = new Vault(vaultFiles(tempDir()), softwareKeyProvider);
@@ -27,6 +30,39 @@ describe('vault lifecycle', () => {
     expect(statSync(`${files.database}-wal`).mode & 0o777).toBe(0o600);
     const createdAt = vault.database.prepare("SELECT value FROM meta WHERE key = 'created_at'").get();
     expect(createdAt).toEqual({ value: expect.stringMatching(/^\d+$/) });
+  });
+
+  it('writes a version 2 (P-256 + ML-KEM-1024) key file', async () => {
+    const vault = await createdVault();
+    expect(keyVersion(vault)).toBe(2);
+    vault.lock();
+    await vault.unlock();
+    expect(vault.state).toBe('unlocked');
+  });
+
+  it('falls back to a version 1 key file where the enclave has no ML-KEM, and that vault unlocks', async () => {
+    const vault = new Vault(vaultFiles(tempDir()), noKemProvider);
+    await vault.create();
+    expect(keyVersion(vault)).toBe(1);
+    vault.database.prepare('INSERT INTO meta (key, value) VALUES (?, ?)').run('note', MARKER);
+    vault.lock();
+    const reopened = new Vault(vault.files, softwareKeyProvider);
+    await reopened.unlock();
+    expect(reopened.database.prepare("SELECT value FROM meta WHERE key = 'note'").get()).toEqual({ value: MARKER });
+    reopened.lock();
+  });
+
+  it('does not fall back to version 1 when making the key fails any other way', async () => {
+    const files = vaultFiles(tempDir());
+    const createKey = vi.fn(softwareKeyProvider.createKey);
+    const vault = new Vault(files, {
+      ...softwareKeyProvider,
+      createKey,
+      createHybridKey: () => Promise.reject(new AppError('auth-failed', 'refused')),
+    });
+    await expect(vault.create()).rejects.toMatchObject({ code: 'auth-failed' });
+    expect(createKey).not.toHaveBeenCalled();
+    expect(existsSync(files.keyFile)).toBe(false);
   });
 
   it('opens as locked when a key file exists', async () => {
@@ -130,9 +166,9 @@ describe('vault lifecycle', () => {
     let agreements = 0;
     const counting = new Vault(vault.files, {
       ...softwareKeyProvider,
-      agree: (...args) => {
+      agreeHybrid: (...args) => {
         agreements++;
-        return softwareKeyProvider.agree(...args);
+        return softwareKeyProvider.agreeHybrid(...args);
       },
     });
     await Promise.all([counting.unlock(), counting.unlock()]);

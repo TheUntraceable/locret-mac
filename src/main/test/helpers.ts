@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach } from 'vitest';
 import { AppError } from '../errors';
 import type { KeyAgreementProvider } from '../vault/key-provider';
+import { softwareKeyProvider } from '../vault/software-key';
 
 /** A fresh private directory per test, removed afterwards; never the real or dev data directory. */
 export function tempDirs(): () => string {
@@ -23,4 +24,12 @@ export const cancellingEnclave: KeyAgreementProvider = {
   kind: 'secure-enclave',
   createKey: () => Promise.reject(new AppError('cancelled', 'cancelled')),
   agree: () => Promise.reject(new AppError('cancelled', 'cancelled')),
+  createHybridKey: () => Promise.reject(new AppError('cancelled', 'cancelled')),
+  agreeHybrid: () => Promise.reject(new AppError('cancelled', 'cancelled')),
+};
+
+/** The software key on a Mac before macOS 26, whose enclave has no ML-KEM: only version 1 key files. */
+export const noKemProvider: KeyAgreementProvider = {
+  ...softwareKeyProvider,
+  createHybridKey: () => Promise.reject(new AppError('unavailable', 'ML-KEM in the Secure Enclave needs macOS 26')),
 };

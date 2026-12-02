@@ -584,13 +584,58 @@ export const scenarios = [
       await page.wait(900);
     },
   },
-  ...['General', 'Instructions', 'Memory', 'Search and recall', 'Vault', 'About'].map((section) => ({
+  ...['General', 'Instructions', 'Memory', 'Search and recall', 'Vault', 'Security', 'About'].map((section) => ({
     name: `settings-${section.toLowerCase().replaceAll(' ', '-')}`,
     steps: async (page) => {
       await page.key(',', ['meta']);
       await page.click({ text: section, selector: '[role=tab]' });
     },
   })),
+  ...[
+    ['settings-security-v1', 'key=v1'],
+    ['settings-security-dev-key', 'key=software'],
+  ].map(([name, query]) => ({
+    name,
+    query,
+    steps: async (page) => {
+      await page.key(',', ['meta']);
+      await page.click({ text: 'Security', selector: '[role=tab]' });
+    },
+  })),
+  ...[
+    ['security-verified', ''],
+    ['security-verify-failed', 'verify=fail'],
+  ].map(([name, query]) => ({
+    name,
+    query,
+    steps: async (page) => {
+      await page.key(',', ['meta']);
+      await page.click({ text: 'Security', selector: '[role=tab]' });
+      await page.click({ text: 'Verify', selector: 'button' });
+      await page.wait(1300);
+      await page.js(`document.querySelector('[aria-live]').scrollIntoView({ block: 'end' })`);
+    },
+  })),
+  {
+    name: 'security-rotate-confirm',
+    steps: async (page) => {
+      await page.key(',', ['meta']);
+      await page.click({ text: 'Security', selector: '[role=tab]' });
+      await page.click({ text: 'Rotate…', selector: 'button' });
+    },
+  },
+  {
+    // The rotation reloads the page, as the lock in main does; the reloaded page says it worked.
+    name: 'security-rotated',
+    query: 'key=v1',
+    steps: async (page) => {
+      await page.key(',', ['meta']);
+      await page.click({ text: 'Security', selector: '[role=tab]' });
+      await page.click({ text: 'Rotate…', selector: 'button' });
+      await page.click({ text: 'Rotate key', selector: '[role=dialog] button' });
+      await page.wait(3000);
+    },
+  },
   {
     name: 'settings-auto-lock-select',
     steps: async (page) => {

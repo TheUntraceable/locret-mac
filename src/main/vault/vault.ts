@@ -4,8 +4,8 @@ import { join } from 'node:path';
 import type { VaultState } from '../../shared/types';
 import { AppError } from '../errors';
 import { ensurePrivateDir, writePrivateFile } from '../private-files';
-import { openVaultDatabase, type VaultDatabase } from './database';
-import type { KeyAgreementProvider } from './key-provider';
+import { openVaultDatabase, rekeyDatabase, snapshotDatabase, type VaultDatabase } from './database';
+import type { HybridKeyPair, KeyAgreementProvider, KeyPair } from './key-provider';
 import { decodeKeyFile, encodeKeyFile, generateMasterKey, type KeyFile, unwrapMasterKey, wrapMasterKey } from './wrap';
 
 export interface VaultFiles {
@@ -14,7 +14,7 @@ export interface VaultFiles {
   database: string;
   /** Encrypted snapshot an export copies from; exists only while an export runs. */
   exportScratch: string;
-  /** An imported database while it is checked, before it is staged as `newDatabase`. */
+  /** An imported or re-keyed database while it is checked, before it is staged as `newDatabase`. */
   importScratch: string;
   newDatabase: string;
   newKeyFile: string;
@@ -105,6 +105,15 @@ export class Vault {
     return this.#exclusive(['no-vault', 'unlocked'], (signal) => this.#import(stage, signal));
   }
 
+  /**
+   * Replaces the master key: the database is copied and re-encrypted under a new one, wrapped by new keys
+   * on this Mac, and swapped in as an import is. Key files from before stop opening the database.
+   */
+  rotate(): Promise<void> {
+    if (this.#pending) return Promise.reject(new AppError('busy', 'The vault is busy'));
+    return this.#exclusive(['unlocked'], (signal) => this.#rotate(signal));
+  }
+
   lock(): void {
     this.#abort?.abort();
     this.#close();
@@ -112,6 +121,11 @@ export class Vault {
 
   #close(): void {
     if (this.#state !== 'unlocked') return;
+    this.#runLockHooks();
+    this.#closeDatabase();
+  }
+
+  #runLockHooks(): void {
     for (const hook of this.#lockHooks) {
       try {
         hook();
@@ -119,6 +133,9 @@ export class Vault {
         console.error('Lock hook failed', error);
       }
     }
+  }
+
+  #closeDatabase(): void {
     try {
       this.#db?.close();
     } finally {
@@ -144,14 +161,23 @@ export class Vault {
 
   // A new key on this Mac, proven to unwrap (the one Touch ID prompt) before anything is written.
   async #keyFileFor(masterKey: Buffer, signal: AbortSignal): Promise<KeyFile> {
-    const { keyBlob, publicKey } = await this.provider.createKey();
-    const keyFile = wrapMasterKey(masterKey, this.provider.kind, keyBlob, publicKey);
+    const keyFile = wrapMasterKey(masterKey, this.provider.kind, await this.#newKeys());
     const check = await unwrapMasterKey(keyFile, this.provider, signal);
     const matches = timingSafeEqual(check, masterKey);
     check.fill(0);
     if (!matches) throw new AppError('internal', 'The new vault key did not round-trip');
     if (signal.aborted) throw new AppError('cancelled', 'The vault was locked before the new key was saved');
     return keyFile;
+  }
+
+  async #newKeys(): Promise<KeyPair | HybridKeyPair> {
+    try {
+      return await this.provider.createHybridKey();
+    } catch (error) {
+      // Before macOS 26 the enclave has no ML-KEM; such a Mac keeps a P-256-only (version 1) key file.
+      if (error instanceof AppError && error.code === 'unavailable') return this.provider.createKey();
+      throw error;
+    }
   }
 
   async #create(signal: AbortSignal): Promise<void> {
@@ -222,6 +248,46 @@ export class Vault {
     this.#opened(db, masterKey);
   }
 
+  async #rotate(signal: AbortSignal): Promise<void> {
+    const masterKey = generateMasterKey();
+    let db: VaultDatabase;
+    try {
+      const keyText = encodeKeyFile(await this.#keyFileFor(masterKey, signal));
+      // Nothing awaits from here to the swap, so nothing reaches the old vault after the copy is taken,
+      // and what the lock hooks store (a reply being written) is in it.
+      this.#runLockHooks();
+      try {
+        this.#rekeyedCopy(masterKey);
+      } finally {
+        this.#closeDatabase();
+      }
+      for (const step of replacementSteps(this.files, keyText)) step();
+      db = openVaultDatabase(this.files.database, masterKey, { create: false });
+    } catch (error) {
+      masterKey.fill(0);
+      try {
+        finishInterruptedImport(this.files);
+      } finally {
+        this.#settleFromDisk();
+      }
+      throw error;
+    }
+    this.#opened(db, masterKey);
+  }
+
+  // Leaves at importScratch a copy that opens with the new key and not the old.
+  #rekeyedCopy(masterKey: Buffer): void {
+    const staged = this.files.importScratch;
+    snapshotDatabase(this.database, staged);
+    this.withMasterKey((oldKey) => rekeyDatabase(staged, oldKey, masterKey));
+    const db = openVaultDatabase(staged, masterKey, { create: false });
+    try {
+      db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('key_rotated_at', ?)").run(String(Date.now()));
+    } finally {
+      db.close();
+    }
+  }
+
   #settleFromDisk(): void {
     if (this.#state === 'unlocked') return;
     const state = existsSync(this.files.keyFile) ? 'locked' : 'no-vault';
@@ -242,8 +308,8 @@ export class Vault {
 }
 
 /**
- * Moves an imported vault in, once its database is checked and closed at `importScratch` and its key is
- * wrapped to this Mac. vault.key and vault.db cannot be renamed together, so renaming vault.key.new is
+ * Moves an imported or re-keyed vault in, once its database is checked and closed at `importScratch` and
+ * its key is wrapped to this Mac. vault.key and vault.db cannot be renamed together, so renaming vault.key.new is
  * the commit point and finishInterruptedImport (at startup, and after a failure) settles a crash:
  *
  *   after step                          on disk                          after a crash, startup

@@ -1,9 +1,9 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, scrypt } from 'node:crypto';
-import { createReadStream, writeFileSync } from 'node:fs';
+import { createReadStream } from 'node:fs';
 import { type FileHandle, open, rename, rm } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { AppError } from '../errors';
-import { openVaultDatabase, type VaultDatabase } from './database';
+import { openVaultDatabase, snapshotDatabase } from './database';
 import { removeDatabaseFiles, type Vault } from './vault';
 import { MASTER_KEY_BYTES } from './wrap';
 
@@ -82,18 +82,6 @@ export function exportFileName(now: Date): string {
   const pad = (n: number) => String(n).padStart(2, '0');
   const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
   return `Locret vault ${date}.${EXPORT_EXTENSION}`;
-}
-
-/**
- * A consistent copy of the encrypted database: VACUUM INTO reads one snapshot, WAL included, in a single
- * read transaction, and SQLite3 Multiple Ciphers writes it with the source's cipher and key (tested).
- * The connection is synchronous, so no write on it can land mid-copy; another connection's uncommitted
- * transaction is simply not in the snapshot.
- */
-export function snapshotDatabase(db: VaultDatabase, path: string): void {
-  // VACUUM INTO accepts an empty file; creating it first keeps it owner-only.
-  writeFileSync(path, '', { mode: 0o600, flag: 'wx' });
-  db.prepare('VACUUM INTO ?').run(path);
 }
 
 /** Writes the whole vault to `destination` atomically: a failure leaves neither it nor a temp file. */

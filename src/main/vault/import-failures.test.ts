@@ -1,4 +1,4 @@
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { tempDirs } from '../test/helpers';
@@ -27,15 +27,20 @@ vi.mock('node:fs', async (importOriginal) => {
 });
 vi.mock('./database', async (importOriginal) => {
   const database = await importOriginal<typeof import('./database')>();
+  const wrap =
+    <A extends unknown[], R>(operation: string, real: (...args: A) => R) =>
+    (...args: A): R => {
+      if (injected.fail?.(operation, args)) {
+        injected.fail = null;
+        throw new Error(`injected ${operation} failure`);
+      }
+      return real(...args);
+    };
   return {
     ...database,
-    openVaultDatabase: (...args: Parameters<typeof database.openVaultDatabase>) => {
-      if (injected.fail?.('openVaultDatabase', args)) {
-        injected.fail = null;
-        throw new Error('injected open failure');
-      }
-      return database.openVaultDatabase(...args);
-    },
+    openVaultDatabase: wrap('openVaultDatabase', database.openVaultDatabase),
+    snapshotDatabase: wrap('snapshotDatabase', database.snapshotDatabase),
+    rekeyDatabase: wrap('rekeyDatabase', database.rekeyDatabase),
   };
 });
 
@@ -115,4 +120,37 @@ describe('an import that fails after the vault was closed', { timeout: 30_000 },
       vault.lock();
     },
   );
+});
+
+// A rotation runs the lock hooks and closes the vault before the copy is taken, so every failure here
+// ends locked, on the old key before the commit and the new one after it, with every row either way.
+type Arm = (files: VaultFiles) => (operation: string, args: unknown[]) => boolean;
+const rotationFailures: [string, Arm, boolean][] = [
+  ['the snapshot', () => (op) => op === 'snapshotDatabase', false],
+  ['the rekey', () => (op) => op === 'rekeyDatabase', false],
+  ...Object.entries(failures).map(([name, arm]): [string, Arm, boolean] => [
+    name,
+    arm,
+    name !== 'step 5, the commit rename',
+  ]),
+];
+
+describe('a rotation that fails after the lock hooks ran', { timeout: 30_000 }, () => {
+  it.each(rotationFailures)('at %s, ends locked on a vault that opens', async (_failure, arm, committed) => {
+    const files = vaultFiles(tempDir());
+    const vault = new Vault(files, softwareKeyProvider);
+    await vault.create();
+    note(vault.database, OLD);
+    const oldKeyText = readFileSync(files.keyFile, 'utf8');
+    injected.fail = arm(files);
+
+    await expect(vault.rotate()).rejects.toThrow(/injected/);
+    expect(injected.fail).toBeNull();
+    expect(vault.state).toBe('locked');
+    expect(readdirSync(files.dir).sort()).toEqual(['vault.db', 'vault.key']);
+    expect(readFileSync(files.keyFile, 'utf8') === oldKeyText).toBe(!committed);
+    await vault.unlock();
+    expect(noteOf(vault)).toEqual({ value: OLD });
+    vault.lock();
+  });
 });

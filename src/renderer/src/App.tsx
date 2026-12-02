@@ -31,6 +31,8 @@ export function App() {
   // After the toast provider below has mounted, or the toast would go nowhere.
   useEffect(() => {
     if (status?.imported) toast('Vault imported.');
+    if (status?.rotated)
+      toast('Vault key rotated.', { description: 'The database is now encrypted under a new master key.' });
   }, [status]);
 
   if (!status) return null;

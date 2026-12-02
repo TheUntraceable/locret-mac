@@ -1,10 +1,11 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import Database from 'better-sqlite3-multiple-ciphers';
 import { describe, expect, it } from 'vitest';
 import { AppError } from '../errors';
 import { tempDirs } from '../test/helpers';
-import { openMemoryDatabase, openVaultDatabase, SCHEMA_VERSION } from './database';
+import { openMemoryDatabase, openVaultDatabase, rekeyDatabase, SCHEMA_VERSION, snapshotDatabase } from './database';
+import { verifyDatabase } from './verify';
 import { generateMasterKey } from './wrap';
 
 const MARKER = 'LOCRET-PLAINTEXT-MARKER-7f3a9c';
@@ -113,6 +114,55 @@ describe('encrypted vault database', () => {
     const db = new Database(join(tempDir(), 'raw.db'));
     db.pragma("cipher = 'sqlcipher'");
     expect(() => db.key(Buffer.from('raw:bin:too-short'))).toThrow();
+    db.close();
+  });
+});
+
+describe('rekeying a copy of the vault database', () => {
+  // As rotation does: a VACUUM INTO snapshot of the open vault, re-encrypted in place under a new key.
+  function rekeyedCopy() {
+    const { path, key, db } = freshDatabase();
+    const insert = db.prepare('INSERT INTO meta (key, value) VALUES (?, ?)');
+    for (let i = 0; i < 400; i++) insert.run(`row ${i}`, MARKER.repeat(10));
+    const copy = join(tempDir(), 'vault.db.import');
+    snapshotDatabase(db, copy);
+    db.close();
+    // VACUUM INTO compacts, so the free pages a rekey must re-encrypt too are made in the copy.
+    const staged = openVaultDatabase(copy, key, { create: false });
+    staged.prepare("DELETE FROM meta WHERE key LIKE 'row 1%'").run();
+    staged.close();
+    const newKey = generateMasterKey();
+    rekeyDatabase(copy, key, newKey);
+    return { path, copy, oldKey: key, newKey };
+  }
+
+  it('opens only with the new key, with every row intact and nothing beside it on disk', () => {
+    const { copy, oldKey, newKey } = rekeyedCopy();
+    expect(readdirSync(join(copy, '..'))).toEqual(['vault.db.import']);
+    expect(() => openVaultDatabase(copy, oldKey, { create: false })).toThrow(/could not be decrypted/);
+    const db = openVaultDatabase(copy, newKey, { create: false });
+    expect(db.prepare("SELECT count(*) AS n FROM meta WHERE key LIKE 'row %'").get()).toEqual({ n: 289 });
+    expect(rawBytes(copy).includes(MARKER)).toBe(false);
+    db.close();
+  });
+
+  it('rewrites every page, free ones included, under the new key', () => {
+    const { copy, oldKey, newKey } = rekeyedCopy();
+    const db = openVaultDatabase(copy, newKey, { create: false });
+    expect(db.pragma('freelist_count', { simple: true })).toBeGreaterThan(0);
+    const pages = db.pragma('page_count', { simple: true });
+    expect(verifyDatabase(db, copy, newKey)).toMatchObject({ ok: true, pages, problems: [] });
+    const underOld = verifyDatabase(db, copy, oldKey);
+    expect(underOld.ok).toBe(false);
+    expect(underOld.problems.at(-1)).toBe(`${Number(pages) - 5} more pages failed it too.`);
+    db.close();
+  });
+
+  it('leaves the original untouched', () => {
+    const { path, oldKey, newKey } = rekeyedCopy();
+    expect(() => openVaultDatabase(path, newKey, { create: false })).toThrow(/could not be decrypted/);
+    const db = openVaultDatabase(path, oldKey, { create: false });
+    expect(verifyDatabase(db, path, oldKey).ok).toBe(true);
     db.close();
   });
 });

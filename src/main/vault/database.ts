@@ -1,3 +1,4 @@
+import { writeFileSync } from 'node:fs';
 import Database from 'better-sqlite3-multiple-ciphers';
 import { AppError } from '../errors';
 import { MASTER_KEY_BYTES } from './wrap';
@@ -164,26 +165,40 @@ export const SCHEMA_VERSION = MIGRATIONS.length;
 // length; SQLCipher's x'..' form silently falls back to a passphrase when malformed.
 const RAW_KEY_PREFIX = Buffer.from('raw:bin:');
 
-export function openVaultDatabase(path: string, masterKey: Buffer, options: { create: boolean }): VaultDatabase {
+function withRawKey<T>(masterKey: Buffer, use: (keyArgument: Buffer) => T): T {
+  const keyArgument = Buffer.alloc(RAW_KEY_PREFIX.length + MASTER_KEY_BYTES);
+  RAW_KEY_PREFIX.copy(keyArgument);
+  masterKey.copy(keyArgument, RAW_KEY_PREFIX.length);
+  try {
+    return use(keyArgument);
+  } finally {
+    keyArgument.fill(0);
+  }
+}
+
+function openKeyed(path: string, masterKey: Buffer, options: { create: boolean }): VaultDatabase {
   if (masterKey.length !== MASTER_KEY_BYTES) throw new AppError('internal', 'Master key has the wrong length');
   const db = new Database(path, { fileMustExist: !options.create });
   try {
     db.pragma("cipher = 'sqlcipher'");
     db.pragma('legacy = 4');
-    const keyArgument = Buffer.alloc(RAW_KEY_PREFIX.length + MASTER_KEY_BYTES);
-    RAW_KEY_PREFIX.copy(keyArgument);
-    masterKey.copy(keyArgument, RAW_KEY_PREFIX.length);
-    try {
-      db.key(keyArgument);
-    } finally {
-      keyArgument.fill(0);
-    }
+    withRawKey(masterKey, (keyArgument) => db.key(keyArgument));
     try {
       // The first statement that reads a page is where a wrong key or a damaged file shows up.
       db.prepare('SELECT count(*) FROM sqlite_master').get();
     } catch {
       throw new AppError('corrupt', 'The vault database could not be decrypted');
     }
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+export function openVaultDatabase(path: string, masterKey: Buffer, options: { create: boolean }): VaultDatabase {
+  const db = openKeyed(path, masterKey, options);
+  try {
     // WAL pages are encrypted by the same codec (covered by tests); temp tables and sorts stay in
     // memory; deleted rows are overwritten rather than left in free pages.
     db.pragma('journal_mode = WAL');
@@ -197,6 +212,43 @@ export function openVaultDatabase(path: string, masterKey: Buffer, options: { cr
     db.close();
     throw error;
   }
+}
+
+/**
+ * A consistent copy of the encrypted database: VACUUM INTO reads one snapshot, WAL included, in a single
+ * read transaction, and SQLite3 Multiple Ciphers writes it with the source's cipher and key (tested).
+ * The connection is synchronous, so no write on it can land mid-copy; another connection's uncommitted
+ * transaction is simply not in the snapshot.
+ */
+export function snapshotDatabase(db: VaultDatabase, path: string): void {
+  // VACUUM INTO accepts an empty file; creating it first keeps it owner-only.
+  writeFileSync(path, '', { mode: 0o600, flag: 'wx' });
+  db.prepare('VACUUM INTO ?').run(path);
+}
+
+/**
+ * Re-encrypts the database at `path` from `oldKey` to `newKey`: sqlite3_rekey rewrites every page, free
+ * ones included, under the new key in one transaction (tested). Pages are only ever written encrypted.
+ */
+export function rekeyDatabase(path: string, oldKey: Buffer, newKey: Buffer): void {
+  const db = openKeyed(path, oldKey, { create: false });
+  try {
+    // The rollback journal would hold every page as it was; in memory it never reaches the disk, and a
+    // crash mid-rekey only loses this copy, which is a disposable snapshot.
+    db.pragma('journal_mode = MEMORY');
+    withRawKey(newKey, (keyArgument) => db.rekey(keyArgument));
+  } finally {
+    db.close();
+  }
+  const opensWithOldKey = (() => {
+    try {
+      openKeyed(path, oldKey, { create: false }).close();
+      return true;
+    } catch {
+      return false;
+    }
+  })();
+  if (opensWithOldKey) throw new AppError('internal', 'The re-encrypted database still opens with the old key');
 }
 
 /**

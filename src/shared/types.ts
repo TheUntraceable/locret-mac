@@ -23,11 +23,51 @@ export interface VaultStatus {
   insecureDevKey: boolean;
   /** True only for the first status read after an import replaced an open vault, which reloads the page. */
   imported?: boolean;
+  /** The same, after a key rotation. */
+  rotated?: boolean;
+}
+
+/** Read from vault.key as it is on disk. */
+export interface VaultKeyInfo {
+  version: 1 | 2;
+  provider: 'secure-enclave' | 'software';
+  /** What the wrapping key is derived from: one exchange in version 1, two in version 2. */
+  agreement: string[];
+  derivation: string;
+  wrap: string;
+  /** Start of a SHA-256 over the key file's public keys, to recognise the key by. */
+  fingerprint: string;
+}
+
+/** Read from the open database's cipher settings. */
+export interface VaultDatabaseInfo {
+  /** SQLite3 Multiple Ciphers' scheme and its version, e.g. SQLCipher 4. */
+  format: string;
+  pageCipher: string;
+  pageMac: string;
+  /** How the page key comes from the master key. */
+  keyDerivation: string;
+  macKeyDerivation: string;
+  pageSize: number;
+  pageCount: number;
+  library: string;
 }
 
 export interface VaultInfo {
   createdAt: Timestamp;
   schemaVersion: number;
+  /** When the master key was last replaced; null if it is the one the vault was created with. */
+  keyRotatedAt: Timestamp | null;
+  key: VaultKeyInfo;
+  database: VaultDatabaseInfo;
+}
+
+export interface VaultVerifyResult {
+  ok: boolean;
+  pages: number;
+  elapsedMs: number;
+  /** Plain descriptions of what failed; empty when ok. */
+  problems: string[];
 }
 
 export type ExportResult = { status: 'saved'; fileName: string } | { status: 'cancelled' };

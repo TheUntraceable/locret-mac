@@ -1,4 +1,4 @@
-import { readdirSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { WebFrameMain } from 'electron';
 import { describe, expect, it, vi } from 'vitest';
@@ -141,5 +141,56 @@ describe('vault export and import handlers', { timeout: 30_000 }, () => {
     });
     answer(null);
     expect(await first).toEqual({ ok: true, value: { status: 'cancelled' } });
+  });
+});
+
+describe('vault security handlers', { timeout: 30_000 }, () => {
+  it('describe the vault from its key file and cipher settings', async () => {
+    const { vault, call } = setup();
+    await vault.create();
+    const info = await call('vault:info');
+    expect(info).toEqual({
+      ok: true,
+      value: {
+        createdAt: expect.any(Number),
+        schemaVersion: expect.any(Number),
+        keyRotatedAt: null,
+        key: expect.objectContaining({ version: 2, provider: 'software', agreement: ['ECDH P-256', 'ML-KEM-1024'] }),
+        database: expect.objectContaining({ format: 'SQLCipher 4', pageMac: 'HMAC-SHA-512' }),
+      },
+    });
+  });
+
+  it('verify the open vault', async () => {
+    const { vault, call } = setup();
+    await vault.create();
+    expect(await call('vault:verify')).toEqual({
+      ok: true,
+      value: { ok: true, pages: expect.any(Number), elapsedMs: expect.any(Number), problems: [] },
+    });
+  });
+
+  it('rotate the key, and the reloaded page hears of it once', async () => {
+    const { vault, call } = setup();
+    await vault.create();
+    const keyText = () => readFileSync(vault.files.keyFile, 'utf8');
+    const before = keyText();
+    // The vault is locked on the way, so this reply is withheld from the page it would have gone to.
+    expect(await call('vault:rotate')).toMatchObject({ ok: false, error: { code: 'locked' } });
+    expect(vault.state).toBe('unlocked');
+    expect(await call('vault:status')).toMatchObject({ ok: true, value: { rotated: true, imported: false } });
+    expect(await call('vault:status')).toMatchObject({ ok: true, value: { rotated: false } });
+    expect(await call('vault:info')).toMatchObject({ ok: true, value: { keyRotatedAt: expect.any(Number) } });
+    expect(keyText()).not.toBe(before);
+  });
+
+  it('refuse rotate and verify while locked', async () => {
+    const { vault, call } = setup();
+    await vault.create();
+    vault.lock();
+    for (const channel of ['vault:rotate', 'vault:verify', 'vault:info'] as const) {
+      expect(await call(channel)).toMatchObject({ ok: false, error: { code: 'locked' } });
+    }
+    expect(vault.state).toBe('locked');
   });
 });

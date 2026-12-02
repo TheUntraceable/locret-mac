@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import type { VaultStatus } from '../shared/types';
 import { AppError } from './errors';
@@ -5,6 +6,8 @@ import type { IpcRouter } from './ipc';
 import type { SettingsStore } from './settings';
 import { exportFileName, exportVault, MIN_PASSPHRASE_CHARS, passphraseOf, readVaultExport } from './vault/transfer';
 import type { Vault } from './vault/vault';
+import { databaseInfo, verifyDatabase } from './vault/verify';
+import { decodeKeyFile, describeKeyFile } from './vault/wrap';
 
 /** Main picks the files; the renderer never sees or supplies a path. Null means the user cancelled. */
 export interface TransferDialogs {
@@ -19,9 +22,9 @@ export function registerCoreHandlers(
   dialogs: TransferDialogs,
 ): void {
   let launched = true;
-  // Importing over an open vault locks it first, which reloads the page; the reloaded page learns from
-  // its first status read that the import worked.
-  let importedOverOpen = false;
+  // Importing over an open vault, or rotating its key, locks it first, which reloads the page; the
+  // reloaded page learns from its first status read that it worked.
+  let replaced: 'imported' | 'rotated' | null = null;
   const status = (): VaultStatus => ({
     state: vault.state,
     autoPrompt: false,
@@ -29,9 +32,14 @@ export function registerCoreHandlers(
   });
 
   router.handle('vault:status', () => {
-    const current = { ...status(), autoPrompt: launched && vault.state === 'locked', imported: importedOverOpen };
+    const current = {
+      ...status(),
+      autoPrompt: launched && vault.state === 'locked',
+      imported: replaced === 'imported',
+      rotated: replaced === 'rotated',
+    };
     launched = false;
-    importedOverOpen = false;
+    replaced = null;
     return current;
   });
   router.handle('vault:create', async () => {
@@ -48,11 +56,23 @@ export function registerCoreHandlers(
   });
   router.handle('vault:info', () => {
     const db = vault.database;
-    const row = db.prepare("SELECT value FROM meta WHERE key = 'created_at'").get() as { value: string };
-    return { createdAt: Number(row.value), schemaVersion: db.pragma('user_version', { simple: true }) as number };
+    const meta = (key: string) =>
+      (db.prepare('SELECT value FROM meta WHERE key = ?').get(key) as { value: string } | undefined)?.value;
+    const rotatedAt = meta('key_rotated_at');
+    return {
+      createdAt: Number(meta('created_at')),
+      schemaVersion: db.pragma('user_version', { simple: true }) as number,
+      keyRotatedAt: rotatedAt === undefined ? null : Number(rotatedAt),
+      key: describeKeyFile(decodeKeyFile(readFileSync(vault.files.keyFile, 'utf8'))),
+      database: databaseInfo(db),
+    };
   });
+  router.handle('vault:verify', () =>
+    vault.withMasterKey((masterKey) => verifyDatabase(vault.database, vault.files.database, masterKey)),
+  );
 
-  // One at a time: two exports would share the scratch snapshot, and an import locks under an export.
+  // One at a time: two exports would share the scratch snapshot, and an import or a rotation locks under
+  // an export.
   let transferring = false;
   async function transfer<T>(work: () => Promise<T>): Promise<T> {
     if (transferring) throw new AppError('busy', 'An export or import is already running');
@@ -80,8 +100,15 @@ export function registerCoreHandlers(
       if (!path) return { status: 'cancelled' };
       const wasOpen = vault.state === 'unlocked';
       await vault.import((staged, signal) => readVaultExport(path, passphrase, staged, signal));
-      importedOverOpen = wasOpen;
+      if (wasOpen) replaced = 'imported';
       return { status: 'imported' };
+    }),
+  );
+  router.handle('vault:rotate', () =>
+    transfer(async () => {
+      await vault.rotate();
+      replaced = 'rotated';
+      return undefined;
     }),
   );
 

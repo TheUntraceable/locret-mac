@@ -36,6 +36,7 @@ import type {
   VaultInfo,
   VaultState,
   VaultStatus,
+  VaultVerifyResult,
 } from './types';
 
 type Request<Req, Res> = { req: Req; res: Res };
@@ -51,6 +52,13 @@ export interface RequestMap {
   'vault:export': Request<{ passphrase: string }, ExportResult>;
   /** Main shows the open dialog. Replaces the current vault, so the UI confirms first; ends locked or unlocked per result. */
   'vault:import': Request<{ passphrase: string }, ImportResult>;
+  /**
+   * New master key, database re-encrypted under it, new keys on this Mac. Locks on the way, which reloads
+   * the page; the reloaded page learns the outcome from `vault:status`.
+   */
+  'vault:rotate': Request<undefined, undefined>;
+  /** Checks every page's authentication code and the database's structure. */
+  'vault:verify': Request<undefined, VaultVerifyResult>;
 
   'settings:get': Request<undefined, Settings>;
   'settings:update': Request<Partial<Settings>, Settings>;
@@ -160,6 +168,8 @@ export const REQUEST_CHANNELS = Object.keys({
   'vault:info': 1,
   'vault:export': 1,
   'vault:import': 1,
+  'vault:rotate': 1,
+  'vault:verify': 1,
   'settings:get': 1,
   'settings:update': 1,
   'system:info': 1,

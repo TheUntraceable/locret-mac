@@ -92,6 +92,10 @@ export async function installMock(params: URLSearchParams): Promise<void> {
   const unlockParam = params.get('unlock');
   // As main grants it: only the first status read after launch may prompt by itself.
   let autoPrompt = params.has('autoprompt');
+  // Set by the mock rotation on its way through the reload, as main reports it: once.
+  let rotated = params.has('rotated');
+  // `key=v1` is a vault from before the post-quantum key; `key=software` the dev software key.
+  const keyParam = params.get('key');
   const failOnce = new Map<RequestChannel, { code: IpcErrorCode; message: string }>();
 
   const chats = new Map(seed.chats.map((chat) => [chat.id, chat]));
@@ -621,7 +625,9 @@ export async function installMock(params: URLSearchParams): Promise<void> {
     'vault:status': () => {
       const prompt = autoPrompt;
       autoPrompt = false;
-      return { state: vaultState, autoPrompt: prompt, insecureDevKey: false };
+      const reloaded = rotated;
+      rotated = false;
+      return { state: vaultState, autoPrompt: prompt, insecureDevKey: keyParam === 'software', rotated: reloaded };
     },
     'vault:create': async () => {
       await sleep(400);
@@ -641,7 +647,49 @@ export async function installMock(params: URLSearchParams): Promise<void> {
       setTimeout(() => location.reload(), 50);
       return undefined;
     },
-    'vault:info': () => ({ createdAt: ago(122), schemaVersion: 1 }),
+    'vault:info': () => ({
+      createdAt: ago(122),
+      schemaVersion: 4,
+      keyRotatedAt: params.has('rotated') ? Date.now() : null,
+      key: {
+        version: keyParam === 'v1' ? 1 : 2,
+        provider: keyParam === 'software' ? 'software' : 'secure-enclave',
+        agreement: keyParam === 'v1' ? ['ECDH P-256'] : ['ECDH P-256', 'ML-KEM-1024'],
+        derivation: 'HKDF-SHA256',
+        wrap: 'AES-256-GCM',
+        fingerprint: keyParam === 'v1' ? '9C41 07BE 2F3A 44D0' : '3F2A 9C11 E6D8 5B07',
+      },
+      database: {
+        format: 'SQLCipher 4',
+        pageCipher: 'AES-256-CBC',
+        pageMac: 'HMAC-SHA-512',
+        keyDerivation: 'None: the 256-bit master key is the page key',
+        macKeyDerivation: 'PBKDF2-HMAC-SHA-512, 2 iterations',
+        pageSize: 4096,
+        pageCount: 1843,
+        library: 'SQLite3 Multiple Ciphers 2.7.1',
+      },
+    }),
+    'vault:verify': async () => {
+      await sleep(900);
+      return params.get('verify') === 'fail'
+        ? {
+            ok: false,
+            pages: 1843,
+            elapsedMs: 214,
+            problems: ['Page 1207 failed its authentication check.', 'Page 1208 failed its authentication check.'],
+          }
+        : { ok: true, pages: 1843, elapsedMs: 214, problems: [] };
+    },
+    'vault:rotate': async () => {
+      await sleep(900);
+      // As main does: the vault locks on the way, which reloads this page, and the call never returns.
+      const url = new URL(location.href);
+      url.searchParams.set('rotated', '1');
+      history.replaceState(null, '', url);
+      location.reload();
+      return new Promise<never>(() => {});
+    },
     'vault:export': async ({ passphrase }) => {
       if (passphrase.length < 8)
         throw new MockError('invalid-request', 'The passphrase must be at least 8 characters.');

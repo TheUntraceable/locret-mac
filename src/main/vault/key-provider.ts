@@ -10,11 +10,32 @@ export interface KeyPair {
   publicKey: Buffer;
 }
 
+/** A P-256 key and an ML-KEM-1024 key, made together with the same access control. */
+export interface HybridKeyPair extends KeyPair {
+  kemKeyBlob: Buffer;
+  /** FIPS 203 encapsulation key (1568 bytes). */
+  kemPublicKey: Buffer;
+}
+
+export interface HybridSecrets {
+  sharedSecret: Buffer;
+  kemSharedSecret: Buffer;
+}
+
 export interface KeyAgreementProvider {
   readonly kind: KeyProviderKind;
   createKey(): Promise<KeyPair>;
   /** ECDH between the private key in `keyBlob` and `peerPublicKey`; returns the 32-byte shared secret. */
   agree(keyBlob: Buffer, peerPublicKey: Buffer, signal?: AbortSignal): Promise<Buffer>;
+  /** Rejects with 'unavailable' where the enclave has no ML-KEM (before macOS 26). */
+  createHybridKey(): Promise<HybridKeyPair>;
+  /** `agree`, plus ML-KEM decapsulation of `kemCiphertext`, behind one authentication where the system allows. */
+  agreeHybrid(
+    keys: Pick<HybridKeyPair, 'keyBlob' | 'kemKeyBlob'>,
+    peerPublicKey: Buffer,
+    kemCiphertext: Buffer,
+    signal?: AbortSignal,
+  ): Promise<HybridSecrets>;
 }
 
 const EXIT_CANCELLED = 2;
@@ -26,7 +47,10 @@ interface HelperReply {
   message?: string;
   keyBlob?: string;
   publicKey?: string;
+  kemKeyBlob?: string;
+  kemPublicKey?: string;
   sharedSecret?: string;
+  kemSharedSecret?: string;
 }
 
 export class SecureEnclaveKeyProvider implements KeyAgreementProvider {
@@ -49,7 +73,48 @@ export class SecureEnclaveKeyProvider implements KeyAgreementProvider {
     return Buffer.from(reply.sharedSecret, 'base64');
   }
 
-  private run(command: 'create' | 'agree', stdin: Buffer | null, signal?: AbortSignal): Promise<HelperReply> {
+  async createHybridKey(): Promise<HybridKeyPair> {
+    const reply = await this.run('create-hybrid', null);
+    if (!reply.keyBlob || !reply.publicKey || !reply.kemKeyBlob || !reply.kemPublicKey) {
+      throw new AppError('internal', 'Key helper returned no key');
+    }
+    return {
+      keyBlob: Buffer.from(reply.keyBlob, 'base64'),
+      publicKey: Buffer.from(reply.publicKey, 'base64'),
+      kemKeyBlob: Buffer.from(reply.kemKeyBlob, 'base64'),
+      kemPublicKey: Buffer.from(reply.kemPublicKey, 'base64'),
+    };
+  }
+
+  async agreeHybrid(
+    keys: Pick<HybridKeyPair, 'keyBlob' | 'kemKeyBlob'>,
+    peerPublicKey: Buffer,
+    kemCiphertext: Buffer,
+    signal?: AbortSignal,
+  ): Promise<HybridSecrets> {
+    const request = Buffer.from(
+      JSON.stringify({
+        keyBlob: keys.keyBlob.toString('base64'),
+        peerPublicKey: peerPublicKey.toString('base64'),
+        kemKeyBlob: keys.kemKeyBlob.toString('base64'),
+        kemCiphertext: kemCiphertext.toString('base64'),
+      }),
+    );
+    const reply = await this.run('agree-hybrid', request, signal);
+    if (!reply.sharedSecret || !reply.kemSharedSecret) {
+      throw new AppError('internal', 'Key helper returned no shared secret');
+    }
+    return {
+      sharedSecret: Buffer.from(reply.sharedSecret, 'base64'),
+      kemSharedSecret: Buffer.from(reply.kemSharedSecret, 'base64'),
+    };
+  }
+
+  private run(
+    command: 'create' | 'agree' | 'create-hybrid' | 'agree-hybrid',
+    stdin: Buffer | null,
+    signal?: AbortSignal,
+  ): Promise<HelperReply> {
     return new Promise((resolve, reject) => {
       // An empty environment: the helper needs nothing from ours, and secrets never travel this way.
       const child = spawn(this.helperPath, [command], { env: {}, stdio: ['pipe', 'pipe', 'ignore'], signal });
