@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { Download } from '../../shared/types';
 import { type FakeHf, type FakeRepo, ggufBytes, LOCAL_ONLY, startFakeHf } from '../test/fake-hf';
 import { tempDirs } from '../test/helpers';
-import { DownloadManager } from './downloads';
+import { DownloadManager, displayNameFor } from './downloads';
 import { ModelRegistry } from './registry';
 
 const tempDir = tempDirs();
@@ -74,6 +74,15 @@ function partials(dir: string): string[] {
   return existsSync(root) ? readdirSync(root, { recursive: true, encoding: 'utf8' }) : [];
 }
 
+describe('display names', () => {
+  it('come from the repository name, not the GGUF metadata', () => {
+    expect(displayNameFor('bartowski/SmolLM2-135M-Instruct-GGUF')).toBe('SmolLM2 135M Instruct');
+    expect(displayNameFor('ggml-org/Qwen3.5-0.8B-GGUF')).toBe('Qwen3.5 0.8B');
+    expect(displayNameFor('someone/my_model_gguf')).toBe('my model');
+    expect(displayNameFor('someone/GGUF')).toBe('GGUF');
+  });
+});
+
 describe('DownloadManager', () => {
   it('downloads a model with its projector, verifies both and installs them', async () => {
     const { dir, registry, manager, settled, events } = await setup();
@@ -89,7 +98,7 @@ describe('DownloadManager', () => {
     expect(events.map((event) => event.status)).toEqual(['queued', 'downloading', 'verifying', 'completed']);
 
     const [installed] = registry.list();
-    expect(installed).toMatchObject({ kind: 'chat', displayName: 'Tiny', vision: true, maxContextLength: 4096 });
+    expect(installed).toMatchObject({ kind: 'chat', displayName: 'r', vision: true, maxContextLength: 4096 });
     expect(readFileSync(join(dir, 'models', 'u__r', 'Tiny-Q4_0.gguf')).equals(MODEL)).toBe(true);
     expect(manager.list()).toEqual([]);
     expect(partials(dir)).toEqual([]);

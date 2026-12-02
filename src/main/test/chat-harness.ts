@@ -15,11 +15,16 @@ import type {
   ChatMessage,
   ChatRequest,
   ChatStats,
+  EmbeddingKind,
   EmbeddingStatus,
   ModelRuntime,
   StopReason,
   TokenCount,
 } from '../runtime/types';
+import { registerSearchHandlers } from '../search/handlers';
+import { MemoryStore } from '../search/memories';
+import { SearchIndex } from '../search/search-index';
+import { fold } from '../search/text';
 import { SettingsStore } from '../settings';
 import { softwareKeyProvider } from '../vault/software-key';
 import { Vault, vaultFiles } from '../vault/vault';
@@ -127,6 +132,51 @@ export function countTokens(messages: ChatMessage[]): number {
   return tokens;
 }
 
+// Words that mean the same thing to the fake embedder, so a paraphrase sharing no words still matches.
+const CONCEPTS: Record<string, string> = {
+  portugal: 'lisbon',
+  lisboa: 'lisbon',
+  holiday: 'trip',
+  vacation: 'trip',
+  travel: 'trip',
+  journey: 'trip',
+  bread: 'sourdough',
+  loaf: 'sourdough',
+  levain: 'sourdough',
+  starter: 'sourdough',
+  canine: 'dog',
+  puppy: 'dog',
+  pet: 'dog',
+  veggie: 'vegetarian',
+  meatless: 'vegetarian',
+};
+const STOPWORDS = new Set(
+  "a an and are as at be by can do for from has have how i i'm in is it its me my of on or our so that the this to we what when where which with you your".split(
+    ' ',
+  ),
+);
+
+/**
+ * A deterministic stand-in for EmbeddingGemma: a bag of concepts hashed into the first 256 of 768
+ * dimensions, so cosine similarity is the overlap of the two texts' content words.
+ */
+export function fakeEmbedding(text: string): Float32Array {
+  const vector = new Float32Array(768);
+  for (const word of fold(text).match(/[a-z0-9]+/g) ?? []) {
+    if (STOPWORDS.has(word)) continue;
+    const concept = CONCEPTS[word] ?? word.replace(/(ing|ed|s)$/, '');
+    let hash = 2166136261;
+    for (const char of concept) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619) >>> 0;
+    vector[hash % 256] = (vector[hash % 256] ?? 0) + 1;
+  }
+  let norm = 0;
+  for (const value of vector) norm += value * value;
+  // An empty text still gets a unit vector, on an axis no word uses.
+  if (norm === 0) vector[700] = 1;
+  else for (let index = 0; index < vector.length; index++) vector[index] = (vector[index] ?? 0) / Math.sqrt(norm);
+  return vector;
+}
+
 export class ScriptedRuntime implements ModelRuntime {
   #state: ModelRuntimeState = { status: 'unloaded', modelId: null, contextLength: null, error: null };
   readonly #listeners = new Set<(state: ModelRuntimeState) => void>();
@@ -137,6 +187,12 @@ export class ScriptedRuntime implements ModelRuntime {
   readonly replies: ScriptedReply[] = [];
   wipes = 0;
   failLoad: string | null = null;
+  tools = false;
+  embeddingState: EmbeddingStatus = 'stopped';
+  readonly embeds: { texts: string[]; kind: EmbeddingKind }[] = [];
+  embedding: (text: string, kind: EmbeddingKind) => Float32Array = fakeEmbedding;
+  failEmbed: Error | null = null;
+  #embedGate: Promise<void> | null = null;
 
   constructor(private readonly models: Record<string, ModelRecord>) {}
 
@@ -181,7 +237,7 @@ export class ScriptedRuntime implements ModelRuntime {
     return {
       vision: record.projector !== null,
       reasoning: true,
-      tools: false,
+      tools: this.tools,
       trainedContextLength: record.maxContextLength,
       contextLength: this.#state.contextLength,
     };
@@ -209,12 +265,29 @@ export class ScriptedRuntime implements ModelRuntime {
     return { tokens: countTokens(messages), exact: true };
   }
 
-  async embed(): Promise<Float32Array[]> {
-    return [];
+  /** Embedding requests wait until the returned function is called. */
+  holdEmbeds(): () => void {
+    let release = () => {};
+    this.#embedGate = new Promise((resolve) => {
+      release = () => {
+        this.#embedGate = null;
+        resolve();
+      };
+    });
+    return release;
+  }
+
+  async embed(texts: string[], kind: EmbeddingKind): Promise<Float32Array[]> {
+    if (this.embeddingState === 'missing') throw new AppError('unavailable', 'The embedding model is not installed');
+    this.embeds.push({ texts, kind });
+    if (this.#embedGate) await this.#embedGate;
+    else await new Promise((resolve) => setTimeout(resolve, 1));
+    if (this.failEmbed) throw this.failEmbed;
+    return texts.map((text) => this.embedding(text, kind));
   }
 
   embeddingStatus(): EmbeddingStatus {
-    return 'missing';
+    return this.embeddingState;
   }
 
   wipeConversationState(): void {
@@ -241,12 +314,20 @@ export type Event = [string, unknown];
  * The chat handlers wired as in index.ts, over a real encrypted vault in a temp directory, with the
  * scripted runtime in place of llama-server. Requests go through the IPC router, guard included.
  */
-export async function chatHarness(dir: string, options: { deltaIntervalMs?: number; saveIntervalMs?: number } = {}) {
+export async function chatHarness(
+  dir: string,
+  options: { deltaIntervalMs?: number; saveIntervalMs?: number; recallWaitMs?: number; retryMs?: number } = {},
+) {
   const vault = new Vault(vaultFiles(dir), softwareKeyProvider);
   await vault.create();
   const settings = new SettingsStore(join(dir, 'settings.json'));
   const runtime = new ScriptedRuntime(MODELS);
-  const registry = { get: (modelId: Id) => (MODELS as Record<string, ModelRecord>)[modelId] ?? null };
+  /** The installed models; tests remove some to see what is left. */
+  const installed: ModelRecord[] = Object.values(MODELS);
+  const registry = {
+    get: (modelId: Id) => installed.find((record) => record.id === modelId) ?? null,
+    records: () => [...installed],
+  };
   let holds = 0;
   const autoLock = {
     hold: () => {
@@ -272,6 +353,29 @@ export async function chatHarness(dir: string, options: { deltaIntervalMs?: numb
     () => [contents],
   );
   const store = new ChatStore(() => vault.database);
+  const embedder = { model: 'test/embedder@1' as string | null };
+  const search = new SearchIndex({
+    db: () => vault.database,
+    embed: (texts, kind) => runtime.embed(texts, kind),
+    session: () => vault.session,
+    unlocked: () => vault.state === 'unlocked',
+    embeddingModel: () => embedder.model,
+    modelState: () => {
+      const state = runtime.embeddingStatus();
+      return state === 'stopped' ? 'ready' : state;
+    },
+    emit: (status) => {
+      emitted.push(['search:status', status]);
+      router.emit('search:status', status);
+    },
+    statusIntervalMs: 20,
+    modelPollMs: 10,
+    retryMs: options.retryMs ?? 50,
+  });
+  const memories = new MemoryStore(
+    () => vault.database,
+    () => store.stamp(),
+  );
   const generations = new Generations({
     store,
     runtime,
@@ -283,19 +387,26 @@ export async function chatHarness(dir: string, options: { deltaIntervalMs?: numb
       emitted.push([event, payload]);
       router.emit(event, payload);
     },
+    search,
+    memories,
     deltaIntervalMs: options.deltaIntervalMs ?? 20,
     saveIntervalMs: options.saveIntervalMs ?? 100,
+    recallWaitMs: options.recallWaitMs ?? 500,
   });
   const picked: string[] = [];
-  registerChatHandlers(router, { store, generations, settings, registry, chooseFiles: async () => picked });
+  registerChatHandlers(router, { store, generations, settings, registry, search, chooseFiles: async () => picked });
+  registerSearchHandlers(router, { search, memories });
   vault.onLock(() => generations.onLock());
+  vault.onLock(() => search.onLock());
   vault.onLock(() => runtime.wipeConversationState());
   vault.onStateChange((state) => {
     if (state === 'unlocked') {
       store.recoverInterrupted();
       store.pruneDrafts();
+      search.start();
     }
   });
+  search.start();
 
   async function call<C extends RequestChannel>(channel: C, request?: RequestOf<C>): Promise<ResponseOf<C>> {
     const result = await router.dispatch(channel, trustedFrame, request);
@@ -340,6 +451,17 @@ export async function chatHarness(dir: string, options: { deltaIntervalMs?: numb
     return chat;
   }
 
+  /** A chat of [user message, reply] turns, each reply finished before the next message is sent. */
+  async function converse(turns: [string, string][], settings: Record<string, unknown> = {}) {
+    const chat = await call('chats:create', { settings: { modelId: 'seer', ...settings } });
+    for (const [content, reply] of turns) {
+      runtime.next().content(reply).done();
+      const started = await call('messages:send', { chatId: chat.id, content, attachmentIds: [] });
+      await finished(started.generationId);
+    }
+    return chat;
+  }
+
   function rawBytes(): Buffer {
     const database = vault.files.database;
     return Buffer.concat(
@@ -350,11 +472,24 @@ export async function chatHarness(dir: string, options: { deltaIntervalMs?: numb
     );
   }
 
+  /** Resolves once every chunk has a vector from the current model. */
+  function indexed(timeoutMs = 3000) {
+    return until(() => {
+      const status = search.status();
+      return status.pendingChunks === 0 && status.indexedChunks > 0 ? status : undefined;
+    }, timeoutMs);
+  }
+
   return {
     vault,
     settings,
     runtime,
+    installed,
     store,
+    search,
+    memories,
+    embedder,
+    indexed,
     generations,
     router,
     emitted,
@@ -366,6 +501,7 @@ export async function chatHarness(dir: string, options: { deltaIntervalMs?: numb
     until,
     finished,
     chatWith,
+    converse,
     rawBytes,
   };
 }

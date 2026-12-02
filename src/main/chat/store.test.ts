@@ -27,11 +27,25 @@ describe('schema migration', () => {
     v1.close();
 
     const db = openVaultDatabase(path, key, { create: false });
-    expect(SCHEMA_VERSION).toBe(2);
-    expect(db.pragma('user_version', { simple: true })).toBe(2);
+    expect(SCHEMA_VERSION).toBe(3);
+    expect(db.pragma('user_version', { simple: true })).toBe(3);
     expect(db.prepare("SELECT value FROM meta WHERE key = 'created_at'").get()).toEqual({ value: '1796000000000' });
     const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all();
-    expect(tables).toEqual([{ name: 'attachments' }, { name: 'chats' }, { name: 'messages' }, { name: 'meta' }]);
+    expect(tables.map((table) => (table as { name: string }).name)).toEqual([
+      'attachments',
+      'chats',
+      'chunk_vectors',
+      'chunks',
+      'chunks_fts',
+      'chunks_fts_config',
+      'chunks_fts_data',
+      'chunks_fts_docsize',
+      'chunks_fts_idx',
+      'memories',
+      'messages',
+      'meta',
+      'recalls',
+    ]);
     expect(db.pragma('foreign_key_check')).toEqual([]);
 
     const store = new ChatStore(() => db);
@@ -55,7 +69,7 @@ describe('schema migration', () => {
     db.close();
 
     const again = openVaultDatabase(path, key, { create: false });
-    expect(again.pragma('user_version', { simple: true })).toBe(2);
+    expect(again.pragma('user_version', { simple: true })).toBe(3);
     expect(again.prepare('SELECT count(*) AS n FROM messages').get()).toEqual({ n: 1 });
     again.close();
   });
@@ -127,7 +141,7 @@ describe('message tree', () => {
     const message = await h.finished(retried.generationId);
     expect(message.stats).toMatchObject({ modelId: 'plain', modelName: 'Plain' });
     expect((await h.call('chats:get', { chatId: chat.id })).settings.modelId).toBe('plain');
-    expect(h.runtime.loads.at(-1)).toEqual({ modelId: 'plain', contextLength: undefined });
+    expect(h.runtime.loads.at(-1)).toEqual({ modelId: 'plain', contextLength: 16_384 });
 
     expect((await h.refused('messages:retry', { messageId: user.id })).code).toBe('invalid-request');
     expect((await h.refused('messages:edit', { messageId: reply.id, content: 'x', attachmentIds: [] })).code).toBe(

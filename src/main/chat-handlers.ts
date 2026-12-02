@@ -1,12 +1,13 @@
 import { readFile, stat } from 'node:fs/promises';
 import { basename } from 'node:path';
-import type { ChatListFilter, ChatSettings, Id } from '../shared/types';
-import { ATTACHMENT_LIMITS, assertFileSize, prepareAttachment } from './chat/attachments';
+import { ATTACHMENT_LIMITS, type ChatListFilter, type ChatSettings, type Id } from '../shared/types';
+import { assertFileSize, prepareAttachment } from './chat/attachments';
 import type { Generations } from './chat/generation';
 import type { ChatStore, NewAttachment } from './chat/store';
 import { AppError } from './errors';
 import type { IpcRouter } from './ipc';
 import type { ModelRegistry } from './models/registry';
+import type { SearchIndex } from './search/search-index';
 import type { SettingsStore } from './settings';
 
 export interface ChatServices {
@@ -14,6 +15,7 @@ export interface ChatServices {
   generations: Generations;
   settings: SettingsStore;
   registry: Pick<ModelRegistry, 'get'>;
+  search: Pick<SearchIndex, 'forgetChat'>;
   /** Shows the open dialog over the window; resolves to the chosen paths, empty when cancelled. */
   chooseFiles: () => Promise<string[]>;
 }
@@ -27,7 +29,7 @@ const PAGE_LIMIT = 200;
 const FILTERS: readonly ChatListFilter[] = ['recents', 'starred', 'archived'];
 
 export function registerChatHandlers(router: IpcRouter, services: ChatServices): void {
-  const { store, generations, settings, registry } = services;
+  const { store, generations, settings, registry, search } = services;
 
   router.handle('chats:list', (request) => {
     const filter = field(request, 'filter');
@@ -45,6 +47,7 @@ export function registerChatHandlers(router: IpcRouter, services: ChatServices):
       maxTokens: null,
       contextLength: null,
       recallEnabled: settings.get().recallEnabled,
+      thinking: null,
       ...patch,
     });
   });
@@ -73,6 +76,7 @@ export function registerChatHandlers(router: IpcRouter, services: ChatServices):
     const chatId = id(request, 'chatId');
     store.getChat(chatId);
     generations.cancelChat(chatId);
+    search.forgetChat(chatId);
     store.deleteChat(chatId);
     router.emit('chats:changed', { chatId, change: 'deleted', chat: null });
     return undefined;
@@ -165,6 +169,7 @@ function chatSettings(value: unknown, registry: Pick<ModelRegistry, 'get'>): Par
     'maxTokens',
     'contextLength',
     'recallEnabled',
+    'thinking',
   ];
   for (const key of Object.keys(value)) {
     if (!known.includes(key as keyof ChatSettings)) throw invalid(`Unknown chat setting ${key}`);
@@ -193,6 +198,8 @@ function chatSettings(value: unknown, registry: Pick<ModelRegistry, 'get'>): Par
   if (contextLength !== undefined) settings.contextLength = contextLength;
   const recall = optional(value, 'recallEnabled', (raw) => boolean(raw, 'recallEnabled'));
   if (recall !== undefined) settings.recallEnabled = recall;
+  const thinking = optional(value, 'thinking', (raw) => nullable(raw, () => boolean(raw, 'thinking')));
+  if (thinking !== undefined) settings.thinking = thinking;
   return settings;
 }
 

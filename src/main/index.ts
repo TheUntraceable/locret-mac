@@ -6,7 +6,7 @@ import { registerChatHandlers } from './chat-handlers';
 import { registerCoreHandlers } from './core-handlers';
 import { IpcRouter } from './ipc';
 import { installMenu } from './menu';
-import { freeDiskBytes, registerModelHandlers } from './model-handlers';
+import { embeddingModelStatus, freeDiskBytes, registerModelHandlers } from './model-handlers';
 import { DownloadManager } from './models/downloads';
 import { HUGGING_FACE_ONLY } from './models/net';
 import { ModelRegistry } from './models/registry';
@@ -14,9 +14,13 @@ import { bundledBinary, dataDirectory, INSECURE_DEV_KEY } from './paths';
 import { ensurePrivateDir } from './private-files';
 import { LlamaRuntime } from './runtime/llama-runtime';
 import { cleanupStaleServers } from './runtime/server-process';
+import { registerSearchHandlers } from './search/handlers';
+import { MemoryStore } from './search/memories';
+import { SearchIndex } from './search/search-index';
 import { SettingsStore } from './settings';
 import { AutoLock } from './vault/auto-lock';
 import { type KeyAgreementProvider, SecureEnclaveKeyProvider } from './vault/key-provider';
+import { transferDialogs } from './vault/transfer-dialogs';
 import { Vault, vaultFiles } from './vault/vault';
 import { createMainWindow, isMainFrameOf, prepareRendererSession, registerAppScheme, resetRenderer } from './window';
 
@@ -53,7 +57,12 @@ async function start(): Promise<void> {
     (frame) => isMainFrameOf(window, frame),
     () => (window && !window.isDestroyed() ? [window.webContents] : []),
   );
-  registerCoreHandlers(router, vault, settings);
+  registerCoreHandlers(
+    router,
+    vault,
+    settings,
+    transferDialogs(() => window),
+  );
 
   const runDir = join(dataDir, 'run');
   cleanupStaleServers(runDir);
@@ -80,6 +89,23 @@ async function start(): Promise<void> {
   });
 
   const chats = new ChatStore(() => vault.database);
+  const search = new SearchIndex({
+    db: () => vault.database,
+    embed: (texts, kind) => runtime.embed(texts, kind),
+    session: () => vault.session,
+    unlocked: () => vault.state === 'unlocked',
+    embeddingModel: () => {
+      const record = registry.records().find((candidate) => candidate.kind === 'embedding');
+      return record ? `${record.repoId}@${record.revision}/${record.files[0]}` : null;
+    },
+    modelState: () => embeddingModelStatus({ registry, downloads, runtime, policy: HUGGING_FACE_ONLY, dataDir }),
+    emit: (status) => router.emit('search:status', status),
+  });
+  const memories = new MemoryStore(
+    () => vault.database,
+    () => chats.stamp(),
+  );
+  registry.onChange(() => search.wake());
   const generations = new Generations({
     store: chats,
     runtime,
@@ -88,12 +114,16 @@ async function start(): Promise<void> {
     autoLock,
     session: () => vault.session,
     emit: (event, payload) => router.emit(event, payload),
+    search,
+    memories,
   });
+  registerSearchHandlers(router, { search, memories });
   registerChatHandlers(router, {
     store: chats,
     generations,
     settings,
     registry,
+    search,
     chooseFiles: async () => {
       const options: OpenDialogOptions = { properties: ['openFile', 'multiSelections'] };
       const result = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options);
@@ -102,6 +132,7 @@ async function start(): Promise<void> {
   });
   // Lock hooks run in order: the reply in progress is stored before the runtime kills the server under it.
   vault.onLock(() => generations.onLock());
+  vault.onLock(() => search.onLock());
   vault.onLock(() => runtime.wipeConversationState());
   // Children outlive their parent on macOS; whatever way the main process ends, the servers end with it.
   process.once('exit', () => runtime.shutdown());
@@ -115,6 +146,7 @@ async function start(): Promise<void> {
       autoLock.restart();
       chats.recoverInterrupted();
       chats.pruneDrafts();
+      search.start();
     }
     if (state === 'locked' && window && !quitting) resetRenderer(window);
   });

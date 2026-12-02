@@ -26,6 +26,14 @@ describe('settings', () => {
     },
   );
 
+  it('keeps the sidebar collapsed or open across launches, open by default', () => {
+    const path = join(tempDir(), 'settings.json');
+    expect(new SettingsStore(path).get().sidebarCollapsed).toBe(false);
+    new SettingsStore(path).update({ sidebarCollapsed: true });
+    expect(new SettingsStore(path).get().sidebarCollapsed).toBe(true);
+    expect(() => new SettingsStore(path).update({ sidebarCollapsed: 'yes' })).toThrow();
+  });
+
   it('keeps valid fields from a damaged file', () => {
     const path = join(tempDir(), 'settings.json');
     writeFileSync(path, JSON.stringify({ autoLockMinutes: 15, recallEnabled: 'garbage' }));

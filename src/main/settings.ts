@@ -7,13 +7,15 @@ export const DEFAULT_SETTINGS: Settings = {
   autoLockMinutes: 5,
   defaultModelId: null,
   recallEnabled: true,
+  sidebarCollapsed: false,
 };
 
-const VALIDATORS: { [K in keyof Settings]: (value: unknown) => value is Settings[K] } = {
+const VALIDATORS: { [K in keyof Settings]-?: (value: unknown) => value is Settings[K] } = {
   autoLockMinutes: (value): value is Settings['autoLockMinutes'] =>
     (AUTO_LOCK_OPTIONS as readonly unknown[]).includes(value),
   defaultModelId: (value): value is string | null => value === null || (typeof value === 'string' && value.length > 0),
   recallEnabled: (value): value is boolean => typeof value === 'boolean',
+  sidebarCollapsed: (value): value is boolean => typeof value === 'boolean',
 };
 
 /** Plain JSON, deliberately outside the vault: nothing stored here may describe chat content. */

@@ -13,19 +13,29 @@ import type {
 } from '../../shared/types';
 import { AppError } from '../errors';
 import type { ModelRecord } from '../models/registry';
-import type { ChatStats, ModelRuntime } from '../runtime/types';
-import { buildPrompt } from './prompt';
-import type { ChatStore } from './store';
+import { DEFAULT_CONTEXT_LENGTH } from '../runtime/llama-runtime';
+import type { ChatMessage, ChatStats, ModelRuntime, ToolCall } from '../runtime/types';
+import { MEMORY_BUDGET_CHARS, type MemoryStore, SAVE_MEMORY_TOOL } from '../search/memories';
+import type { SearchIndex } from '../search/search-index';
+import { buildPrompt, type Prompt } from './prompt';
+import type { ChatStore, NewRecall } from './store';
 
 export interface GenerationOptions {
   store: ChatStore;
   runtime: ModelRuntime;
-  models: { get(modelId: Id): ModelRecord | null };
+  models: { get(modelId: Id): ModelRecord | null; records(): ModelRecord[] };
   settings: { get(): Settings };
   autoLock: { hold(): () => void };
   /** The vault's session number; it changes on every lock and unlock. */
   session: () => number;
   emit: <E extends EventChannel>(event: E, payload: EventMap[E]) => void;
+  search: SearchIndex;
+  memories: MemoryStore;
+  /**
+   * Longest a reply waits for the query embedding that recall needs, counted from the start (it runs while
+   * the model loads). Warm, it takes 5-10 ms; starting the embedding server takes about 600 ms.
+   */
+  recallWaitMs?: number;
   /** At most one delta event per interval: the renderer repaints per event, not per token. */
   deltaIntervalMs?: number;
   /** How often the partial reply is written, bounding what a crash can lose. */
@@ -58,9 +68,13 @@ interface Running {
   startedAt: number;
   requestAt: number | null;
   firstTokenAt: number | null;
+  firstReasoningAt: number | null;
+  firstContentAt: number | null;
   promptTokens: number;
   omitted: number;
+  /** The last request's stats; `earlier` holds those of requests that ended in tool calls. */
   stats: ChatStats | null;
+  earlier: ChatStats[];
 }
 
 interface UserTurn {
@@ -70,6 +84,9 @@ interface UserTurn {
 }
 
 const DEFAULT_REPLY_RESERVE = 4096;
+/** Requests per reply: tool calls get answered at most twice before the model must reply in words. */
+const MAX_ROUNDS = 3;
+const MAX_CALLS_PER_ROUND = 3;
 
 /** Room kept for the reply: the chat's max tokens if set, else a quarter of the context; never over half. */
 export function replyReserve(contextLength: number, maxTokens: number | null): number {
@@ -85,10 +102,12 @@ export class Generations {
   #running: Running | null = null;
   readonly #deltaIntervalMs: number;
   readonly #saveIntervalMs: number;
+  readonly #recallWaitMs: number;
 
   constructor(private readonly options: GenerationOptions) {
     this.#deltaIntervalMs = options.deltaIntervalMs ?? 50;
     this.#saveIntervalMs = options.saveIntervalMs ?? 1000;
+    this.#recallWaitMs = options.recallWaitMs ?? 1000;
   }
 
   active(): ActiveGeneration[] {
@@ -183,6 +202,8 @@ export class Generations {
       const record = modelId ? models.get(modelId) : null;
       if (record?.kind === 'chat') return record;
     }
+    const installed = models.records().filter((record) => record.kind === 'chat');
+    if (installed.length === 1 && installed[0]) return installed[0];
     throw new AppError(
       'unavailable',
       'No model to reply with. Download a chat model, or choose one for this chat or as the default in Settings.',
@@ -236,7 +257,10 @@ export class Generations {
       return { userMessageId, assistantId, promptLeafId: parentId };
     });
 
+    if (userMessageId) this.options.search.indexMessage(userMessageId);
     const now = performance.now();
+    const releaseLock = this.options.autoLock.hold();
+    const releaseIndex = this.options.search.hold();
     const running: Running = {
       id: randomUUID(),
       chatId: chat.id,
@@ -248,7 +272,10 @@ export class Generations {
       abort: new AbortController(),
       stopRequested: false,
       closed: false,
-      release: this.options.autoLock.hold(),
+      release: () => {
+        releaseLock();
+        releaseIndex();
+      },
       content: '',
       reasoning: '',
       unsentContent: '',
@@ -261,9 +288,12 @@ export class Generations {
       startedAt: now,
       requestAt: null,
       firstTokenAt: null,
+      firstReasoningAt: null,
+      firstContentAt: null,
       promptTokens: 0,
       omitted: 0,
       stats: null,
+      earlier: [],
     };
     this.#running = running;
 
@@ -284,7 +314,9 @@ export class Generations {
   }
 
   async #run(running: Running): Promise<void> {
-    const { runtime, store } = this.options;
+    const { runtime, store, emit } = this.options;
+    // Started before the model loads, so the query embedding usually costs no time at all.
+    const context = this.#context(running);
     try {
       await this.#ensureLoaded(running);
       if (this.#over(running)) return;
@@ -298,36 +330,63 @@ export class Generations {
       if (!capabilities.vision && turns.some((turn) => turn.attachments.some((file) => file.kind === 'image'))) {
         throw new AppError('invalid-request', `${running.model.displayName} cannot see images in this conversation`);
       }
-      const prompt = await buildPrompt(
-        { instructions: store.instructions(), systemPrompt: running.settings.systemPrompt, turns },
-        async (messages) => (await runtime.countTokens(messages)).tokens,
-        {
-          contextLength: capabilities.contextLength,
-          reserve: replyReserve(capabilities.contextLength, running.settings.maxTokens),
-        },
+      const { vector, recall } = await context;
+      if (this.#over(running)) return;
+      const memories = this.options.memories.forPrompt(
+        Math.min(MEMORY_BUDGET_CHARS, capabilities.contextLength),
+        (text) => (vector ? this.options.search.memoryRelevance(vector, text) : null),
       );
+      const build = (withRecall: NewRecall[]) =>
+        buildPrompt(
+          {
+            instructions: store.instructions(),
+            systemPrompt: running.settings.systemPrompt,
+            memories,
+            turns,
+            recall: withRecall,
+          },
+          async (messages) => (await runtime.countTokens(messages)).tokens,
+          {
+            contextLength: capabilities.contextLength,
+            reserve: replyReserve(capabilities.contextLength, running.settings.maxTokens),
+          },
+        );
+      let shown = recall;
+      let prompt: Prompt;
+      try {
+        prompt = await build(shown);
+      } catch (error) {
+        // Recall is extra: a message that fits only without it goes without it.
+        if (shown.length === 0 || !(error instanceof AppError) || error.code !== 'invalid-request') throw error;
+        shown = [];
+        prompt = await build(shown);
+      }
       if (this.#over(running)) return;
       running.promptTokens = prompt.tokens;
       running.omitted = prompt.omitted;
+      if (shown.length > 0) {
+        store.saveRecall(running.messageId, shown);
+        const sources = store.getMessage(running.messageId).recall;
+        emit('generation:recall', {
+          generationId: running.id,
+          chatId: running.chatId,
+          messageId: running.messageId,
+          sources,
+        });
+      }
       if (running.abort.signal.aborted) {
         this.#finish(running, 'stopped', null);
         return;
       }
 
       running.requestAt = performance.now();
-      for await (const event of runtime.chat({
-        messages: prompt.messages,
-        temperature: running.settings.temperature ?? undefined,
-        maxTokens: running.settings.maxTokens ?? undefined,
-        signal: running.abort.signal,
-      })) {
-        if (this.#over(running)) return;
-        if (event.type === 'done') running.stats = event.stats;
-        else this.#push(running, event.type, event.text);
-      }
+      await this.#converse(running, prompt.messages, capabilities.tools);
       if (this.#over(running)) return;
       const stopReason = running.stats?.stopReason;
       if (!stopReason) throw new AppError('unavailable', 'The model server ended the reply without finishing it');
+      if (stopReason === 'tool-calls' && !running.content.trim()) {
+        throw new AppError('unavailable', 'The model kept calling tools instead of answering. Try again.');
+      }
       // The runtime also reports 'stopped' when something else aborted the request (a model load, the
       // server being restarted); only a stop the user asked for is a stop.
       if (stopReason === 'stopped' && !running.stopRequested) {
@@ -347,16 +406,121 @@ export class Generations {
     }
   }
 
+  /**
+   * The new message as a query vector (for recall, and for choosing memories when they do not all fit),
+   * and what it recalls from other chats. Never throws and never waits past recallWaitMs: a reply goes
+   * ahead without recall rather than fail or stall for it.
+   */
+  async #context(running: Running): Promise<{ vector: Float32Array | null; recall: NewRecall[] }> {
+    const { store, search, settings, memories } = this.options;
+    try {
+      const recallOn = settings.get().recallEnabled && running.settings.recallEnabled;
+      if (!recallOn && memories.totalChars() <= MEMORY_BUDGET_CHARS) return { vector: null, recall: [] };
+      const text = store.getMessage(running.promptLeafId).content;
+      const vector = await search.queryVector(text, this.#recallWaitMs);
+      if (!vector || !recallOn || this.#over(running)) return { vector, recall: [] };
+      const recall = search.recall(running.chatId, vector, store.recalledOnPath(running.promptLeafId));
+      return {
+        vector,
+        recall: recall.map((candidate) => ({
+          sourceSeq: candidate.sourceSeq,
+          chatTitle: candidate.chatTitle,
+          role: candidate.role,
+          createdAt: candidate.createdAt,
+          snippet: candidate.snippet,
+          score: candidate.score,
+        })),
+      };
+    } catch (error) {
+      console.warn('Recall skipped:', error instanceof Error ? error.message : error);
+      return { vector: null, recall: [] };
+    }
+  }
+
+  /**
+   * Streams the reply. When the model calls save_memory, the call is carried out and answered and the
+   * model continues, at most MAX_ROUNDS requests in all; the text of every request is one reply.
+   */
+  async #converse(running: Running, messages: ChatMessage[], tools: boolean): Promise<void> {
+    const { runtime } = this.options;
+    let history = messages;
+    for (let round = 1; ; round++) {
+      let content = '';
+      let reasoning = '';
+      running.stats = null;
+      for await (const event of runtime.chat({
+        messages: history,
+        temperature: running.settings.temperature ?? undefined,
+        maxTokens: running.settings.maxTokens ?? undefined,
+        ...(tools ? { tools: [SAVE_MEMORY_TOOL] } : {}),
+        reasoning: running.settings.thinking !== false,
+        signal: running.abort.signal,
+      })) {
+        if (this.#over(running)) return;
+        if (event.type === 'done') {
+          running.stats = event.stats;
+          continue;
+        }
+        if (event.type === 'content' && !content && running.content && !/\s$/.test(running.content)) {
+          this.#push(running, 'content', '\n\n');
+        }
+        if (event.type === 'content') content += event.text;
+        else reasoning += event.text;
+        this.#push(running, event.type, event.text);
+      }
+      const stats = running.stats;
+      if (this.#over(running) || stats?.stopReason !== 'tool-calls' || round >= MAX_ROUNDS) return;
+      running.earlier.push(stats);
+      const calls = stats.toolCalls.map((call, index) => ({ ...call, id: call.id || `call-${round}-${index}` }));
+      history = [
+        ...history,
+        { role: 'assistant', content, ...(reasoning ? { reasoning } : {}), toolCalls: calls },
+        ...calls.map(
+          (call, index): ChatMessage => ({
+            role: 'tool',
+            toolCallId: call.id,
+            content:
+              index < MAX_CALLS_PER_ROUND
+                ? this.#toolCall(running, call)
+                : `Not run: at most ${MAX_CALLS_PER_ROUND} tool calls at a time.`,
+          }),
+        ),
+      ];
+    }
+  }
+
+  #toolCall(running: Running, call: ToolCall): string {
+    if (call.name !== SAVE_MEMORY_TOOL.name) {
+      return `There is no tool named "${call.name}". The only tool is ${SAVE_MEMORY_TOOL.name}.`;
+    }
+    const outcome = this.options.memories.saveFromTool(
+      call.arguments,
+      { chatId: running.chatId, messageId: running.messageId },
+      this.options.store.getMessage(running.promptLeafId).content,
+    );
+    if (outcome.saved) {
+      this.options.emit('generation:memory-saved', {
+        generationId: running.id,
+        chatId: running.chatId,
+        messageId: running.messageId,
+        memory: outcome.saved,
+      });
+    }
+    return outcome.result;
+  }
+
   /** Uses the loaded model when it is the one needed, else loads it; the UI follows along through models:runtime. */
   async #ensureLoaded(running: Running): Promise<void> {
     const { runtime } = this.options;
-    const contextLength = running.settings.contextLength;
+    // A chat without its own setting gets the default, not whatever another chat loaded the model with.
+    const contextLength =
+      running.settings.contextLength ??
+      Math.min(DEFAULT_CONTEXT_LENGTH, running.model.maxContextLength ?? DEFAULT_CONTEXT_LENGTH);
     let loads = 0;
     for (;;) {
       if (this.#over(running) || running.abort.signal.aborted) return;
       const state = runtime.state();
-      const same =
-        state.modelId === running.model.id && (contextLength === null || state.contextLength === contextLength);
+      const same = state.modelId === running.model.id && state.contextLength === contextLength;
       if (same && state.status === 'loaded') return;
       if (same && state.status === 'loading') {
         await this.#nextState(running);
@@ -364,7 +528,7 @@ export class Generations {
       }
       if (loads > 0) throw new AppError('unavailable', state.error ?? 'The model could not be loaded');
       loads++;
-      const loaded = await this.#unlessStopped(running, runtime.load(running.model.id, contextLength ?? undefined));
+      const loaded = await this.#unlessStopped(running, runtime.load(running.model.id, contextLength));
       if (loaded === null) return;
       if (loaded.status === 'error') throw new AppError('unavailable', loaded.error ?? 'The model could not be loaded');
     }
@@ -401,7 +565,10 @@ export class Generations {
       running.unsentReasoning += text;
       running.reasoningChunks++;
     }
-    running.firstTokenAt ??= performance.now();
+    const now = performance.now();
+    running.firstTokenAt ??= now;
+    if (kind === 'reasoning') running.firstReasoningAt ??= now;
+    else running.firstContentAt ??= now;
     if (running.flushTimer) return;
     const wait = Math.max(0, running.lastFlushAt + this.#deltaIntervalMs - performance.now());
     running.flushTimer = setTimeout(() => {
@@ -441,6 +608,7 @@ export class Generations {
       stats: this.#stats(running, status),
     });
     if (!store.findChat(running.chatId)) return;
+    this.options.search.indexMessage(running.messageId);
     store.touch(running.chatId);
     emit('chats:changed', { chatId: running.chatId, change: 'updated', chat: store.summary(running.chatId) });
     const message = store.findMessage(running.messageId);
@@ -449,12 +617,20 @@ export class Generations {
 
   #stats(running: Running, status: MessageStatus): MessageStats {
     const reported = running.stats;
+    const now = performance.now();
     const requestAt = running.requestAt ?? running.startedAt;
-    const generatingMs = running.firstTokenAt === null ? 0 : performance.now() - running.firstTokenAt;
+    const generatingMs = running.firstTokenAt === null ? 0 : now - running.firstTokenAt;
     // llama-server streams at most one token per chunk and does not report reasoning tokens apart; the
     // answer's chunks are nearly its tokens, and the rest of the reported total is the thinking.
     const counted = running.contentChunks + running.reasoningChunks;
-    const completionTokens = reported?.completionTokens ?? counted;
+    const rounds = [...running.earlier, ...(reported ? [reported] : [])];
+    const completionTokens =
+      rounds.length > 0 ? rounds.reduce((sum, round) => sum + round.completionTokens, 0) : counted;
+    const reasoningStart = running.firstReasoningAt;
+    const answerStart =
+      reasoningStart !== null && running.firstContentAt !== null && running.firstContentAt > reasoningStart
+        ? running.firstContentAt
+        : now;
     return {
       modelId: running.model.id,
       modelName: running.model.displayName,
@@ -466,9 +642,10 @@ export class Generations {
           : null,
       tokensPerSecond: reported?.tokensPerSecond ?? (generatingMs > 0 ? (counted / generatingMs) * 1000 : 0),
       timeToFirstTokenMs:
-        reported?.timeToFirstTokenMs ??
+        rounds[0]?.timeToFirstTokenMs ??
         (running.firstTokenAt === null ? 0 : Math.round(running.firstTokenAt - requestAt)),
-      durationMs: reported?.durationMs ?? Math.round(performance.now() - requestAt),
+      durationMs: (rounds.length === 1 ? reported?.durationMs : undefined) ?? Math.round(now - requestAt),
+      reasoningMs: reasoningStart === null ? null : Math.round(answerStart - reasoningStart),
       stopReason:
         status === 'complete'
           ? reported?.stopReason === 'max-tokens'

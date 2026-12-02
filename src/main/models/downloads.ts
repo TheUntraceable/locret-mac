@@ -368,7 +368,7 @@ export class DownloadManager {
       projector: kind === 'chat' ? projector : null,
       sizeBytes: record.files.reduce((sum, file) => sum + file.size, 0),
       quantization: parseQuantization(record.filePath),
-      displayName: summary.name ?? modelFiles[0]?.replace(/\.gguf$/i, '') ?? record.repoId,
+      displayName: displayNameFor(record.repoId),
       architecture: summary.architecture,
       maxContextLength: summary.contextLength,
       reasoning: templateSupportsReasoning(summary.chatTemplate),
@@ -490,4 +490,16 @@ function load(file: string): DownloadRecord[] {
           typeof file?.path === 'string' && typeof file.size === 'number' && /^[0-9a-f]{64}$/.test(file.sha256),
       ),
   );
+}
+
+/**
+ * The repository's own name, which is what the person pasted and recognises: a GGUF's name field is often a
+ * training tag ("Smollm2 135M 8k Lc100K Mix1 Ep2" for SmolLM2-135M-Instruct).
+ */
+export function displayNameFor(repoId: string): string {
+  const name = (repoId.split('/').at(-1) ?? repoId)
+    .replace(/[-_]GGUF$/i, '')
+    .replace(/[-_]+/g, ' ')
+    .trim();
+  return name || repoId;
 }

@@ -14,8 +14,10 @@ import type {
   MessageStats,
   MessageStatus,
   Page,
+  RecallSource,
 } from '../../shared/types';
 import { AppError } from '../errors';
+import { type MemoryRow, toMemoryItem } from '../search/memories';
 import type { VaultDatabase } from '../vault/database';
 
 export const NEW_CHAT_TITLE = 'New chat';
@@ -45,6 +47,7 @@ interface ChatRow {
   max_tokens: number | null;
   context_length: number | null;
   recall_enabled: number;
+  thinking: number | null;
   active_leaf_id: string | null;
   created_at: number;
   updated_at: number;
@@ -98,11 +101,26 @@ export interface AttachmentContent {
   bytes: Uint8Array | null;
 }
 
+/** A snippet from another chat as it was given to the model, kept so later prompts repeat it exactly. */
+export interface RecallExcerpt {
+  chatTitle: string;
+  role: MessageRole;
+  createdAt: number;
+  snippet: string;
+}
+
+export interface NewRecall extends RecallExcerpt {
+  sourceSeq: number;
+  score: number;
+}
+
 export interface PathTurn {
   id: Id;
   role: MessageRole;
   content: string;
   attachments: AttachmentContent[];
+  /** For a reply: what was recalled from other chats for it, in the order it was shown. */
+  recall: RecallExcerpt[];
 }
 
 export interface MessageOutcome {
@@ -170,8 +188,8 @@ export class ChatStore {
     this.db()
       .prepare(
         `INSERT INTO chats (id, title, model_id, system_prompt, temperature, max_tokens, context_length,
-           recall_enabled, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           recall_enabled, thinking, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -182,6 +200,7 @@ export class ChatStore {
         settings.maxTokens,
         settings.contextLength,
         settings.recallEnabled ? 1 : 0,
+        thinkingColumn(settings.thinking),
         now,
         now,
       );
@@ -199,7 +218,7 @@ export class ChatStore {
       const db = this.db();
       db.prepare(
         `UPDATE chats SET starred = ?, archived = ?, model_id = ?, system_prompt = ?, temperature = ?,
-           max_tokens = ?, context_length = ?, recall_enabled = ? WHERE id = ?`,
+           max_tokens = ?, context_length = ?, recall_enabled = ?, thinking = ? WHERE id = ?`,
       ).run(
         (patch.starred ?? chat.starred) ? 1 : 0,
         (patch.archived ?? chat.archived) ? 1 : 0,
@@ -209,6 +228,7 @@ export class ChatStore {
         settings.maxTokens,
         settings.contextLength,
         settings.recallEnabled ? 1 : 0,
+        thinkingColumn(settings.thinking),
         chatId,
       );
       if (typeof patch.title === 'string') {
@@ -300,12 +320,28 @@ export class ChatStore {
       `SELECT kind, name, mime_type, text, page_count, CASE WHEN kind = 'image' THEN bytes END AS bytes
        FROM attachments WHERE message_id = ? ORDER BY position`,
     );
+    const recall = this.db().prepare(
+      `SELECT r.chat_title, s.role, s.created_at, r.snippet FROM recalls r
+       JOIN messages m ON m.seq = r.reply_seq JOIN messages s ON s.seq = r.source_seq
+       WHERE m.id = ? ORDER BY r.position`,
+    );
     return this.#ancestors(leafId, Number.MAX_SAFE_INTEGER)
       .reverse()
       .map((row) => ({
         id: row.id,
         role: row.role,
         content: row.content,
+        recall:
+          row.role === 'assistant'
+            ? (
+                recall.all(row.id) as { chat_title: string; role: MessageRole; created_at: number; snippet: string }[]
+              ).map((excerpt) => ({
+                chatTitle: excerpt.chat_title,
+                role: excerpt.role,
+                createdAt: excerpt.created_at,
+                snippet: excerpt.snippet,
+              }))
+            : [],
         attachments: (
           attachments.all(row.id) as {
             kind: AttachmentKind;
@@ -399,6 +435,30 @@ export class ChatStore {
         outcome.stats ? JSON.stringify(outcome.stats) : null,
         messageId,
       );
+  }
+
+  saveRecall(messageId: Id, recall: NewRecall[]): void {
+    const insert = this.db().prepare(
+      `INSERT INTO recalls (reply_seq, position, source_seq, chat_title, snippet, score)
+       SELECT seq, ?, ?, ?, ?, ? FROM messages WHERE id = ?`,
+    );
+    this.transaction(() => {
+      recall.forEach((excerpt, position) => {
+        insert.run(position, excerpt.sourceSeq, excerpt.chatTitle, excerpt.snippet, excerpt.score, messageId);
+      });
+    });
+  }
+
+  /** Source messages already recalled for replies on the path to `leafId`; they are in the prompt already. */
+  recalledOnPath(leafId: Id): Set<number> {
+    const ids = this.#ancestors(leafId, Number.MAX_SAFE_INTEGER).map((row) => row.id);
+    const rows = this.db()
+      .prepare(
+        `SELECT r.source_seq FROM recalls r JOIN messages m ON m.seq = r.reply_seq
+         WHERE m.id IN (SELECT value FROM json_each(?))`,
+      )
+      .all(JSON.stringify(ids)) as { source_seq: number }[];
+    return new Set(rows.map((row) => row.source_seq));
   }
 
   /** On unlock: a reply that was being written when the app died ends as stopped, with what had been saved. */
@@ -550,6 +610,17 @@ export class ChatStore {
     const attachments = db
       .prepare(`SELECT ${ATTACHMENT_META_COLUMNS} FROM attachments WHERE message_id = ? ORDER BY position`)
       .all(row.id) as AttachmentRow[];
+    // The chat title is today's, for the UI; the prompt replays the title as it was when recalled.
+    const recall = db
+      .prepare(
+        `SELECT s.chat_id, ch.title, s.id, r.snippet, r.score FROM recalls r
+         JOIN messages m ON m.seq = r.reply_seq JOIN messages s ON s.seq = r.source_seq JOIN chats ch ON ch.id = s.chat_id
+         WHERE m.id = ? ORDER BY r.position`,
+      )
+      .all(row.id) as { chat_id: string; title: string; id: string; snippet: string; score: number }[];
+    const memories = db
+      .prepare('SELECT * FROM memories WHERE message_id = ? ORDER BY created_at, id')
+      .all(row.id) as MemoryRow[];
     return {
       id: row.id,
       chatId: row.chat_id,
@@ -563,8 +634,16 @@ export class ChatStore {
       siblings: { ids, index: ids.indexOf(row.id) },
       attachments: attachments.map(toAttachmentMeta),
       stats: row.stats ? (JSON.parse(row.stats) as MessageStats) : null,
-      recall: [],
-      savedMemories: [],
+      recall: recall.map(
+        (source): RecallSource => ({
+          chatId: source.chat_id,
+          chatTitle: source.title,
+          messageId: source.id,
+          snippet: source.snippet,
+          score: source.score,
+        }),
+      ),
+      savedMemories: memories.map(toMemoryItem),
     };
   }
 }
@@ -591,9 +670,14 @@ function toChat(row: ChatRow): Chat {
       maxTokens: row.max_tokens,
       contextLength: row.context_length,
       recallEnabled: row.recall_enabled === 1,
+      thinking: row.thinking === null ? null : row.thinking === 1,
     },
     activeLeafId: row.active_leaf_id,
   };
+}
+
+function thinkingColumn(thinking: boolean | null | undefined): number | null {
+  return thinking === undefined || thinking === null ? null : thinking ? 1 : 0;
 }
 
 function toAttachmentMeta(row: AttachmentRow): AttachmentMeta {

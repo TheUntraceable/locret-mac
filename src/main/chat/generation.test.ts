@@ -310,10 +310,9 @@ describe('prompt', () => {
 
   it('leaves out the oldest turns to fit, records how many, and keeps the chat whole', async () => {
     const h = await chatHarness(tempDir());
-    h.runtime.defaultContextLength = 1024;
     await h.call('instructions:set', { text: 'Be brief.' });
     const turns = Array.from({ length: 8 }, (_, index) => `${index}: ${'x'.repeat(400)}`);
-    const chat = await h.chatWith(turns, { modelId: 'seer', maxTokens: 256 });
+    const chat = await h.chatWith(turns, { modelId: 'seer', maxTokens: 256, contextLength: 1024 });
     expect(replyReserve(1024, 256)).toBe(256);
 
     const last = h.runtime.requests.at(-1)?.messages ?? [];
@@ -339,8 +338,7 @@ describe('prompt', () => {
 
   it('fails clearly when the newest message alone cannot fit', async () => {
     const h = await chatHarness(tempDir());
-    h.runtime.defaultContextLength = 1024;
-    const chat = await h.chatWith(['short']);
+    const chat = await h.chatWith(['short'], { modelId: 'seer', contextLength: 1024 });
     const big = await h.call('attachments:add', {
       chatId: chat.id,
       name: 'novel.txt',
@@ -427,7 +425,8 @@ describe('lock', () => {
 
     await h.vault.unlock();
     await sleep(50);
-    expect(h.emitted.length).toBe(emittedBefore);
+    // After the unlock only the search index reports in.
+    expect(h.emitted.slice(emittedBefore).filter(([name]) => name !== 'search:status')).toEqual([]);
     const [, message] = (await h.call('messages:path', { chatId: chat.id })).messages;
     expect(message).toMatchObject({
       id,
@@ -466,5 +465,107 @@ describe('lock', () => {
     expect(h.emitted.some(([name]) => name === 'generation:finished')).toBe(false);
     expect(await h.call('generation:active')).toEqual([]);
     expect(h.holds()).toBe(0);
+  });
+});
+
+describe('thinking', () => {
+  it('passes the chat thinking switch to the runtime, on unless turned off', async () => {
+    const h = await chatHarness(tempDir());
+    const off = await h.call('chats:create', { settings: { modelId: 'seer', thinking: false } });
+    expect(off.settings.thinking).toBe(false);
+    h.runtime.next().content('Quick answer.').done();
+    await h.finished((await h.call('messages:send', { chatId: off.id, content: 'Q', attachmentIds: [] })).generationId);
+    expect(h.runtime.requests.at(-1)?.reasoning).toBe(false);
+
+    await h.call('chats:update', { chatId: off.id, patch: { settings: { thinking: null } } });
+    expect((await h.call('chats:get', { chatId: off.id })).settings.thinking).toBeNull();
+    await h.finished(
+      (await h.call('messages:send', { chatId: off.id, content: 'Q2', attachmentIds: [] })).generationId,
+    );
+    expect(h.runtime.requests.at(-1)?.reasoning).toBe(true);
+    expect(
+      (await h.refused('chats:update', { chatId: off.id, patch: { settings: { thinking: 'no' as never } } })).code,
+    ).toBe('invalid-request');
+  });
+
+  it('records how long the model reasoned before answering', async () => {
+    const h = await chatHarness(tempDir());
+    const chat = await h.call('chats:create', { settings: { modelId: 'seer' } });
+    const reply = h.runtime.next().reasoning('Hmm');
+    const started = await h.call('messages:send', { chatId: chat.id, content: 'Q', attachmentIds: [] });
+    await h.until(() => deltas(h.emitted, started.assistantMessage.id).length > 0);
+    await sleep(60);
+    reply.content('Answer.');
+    await sleep(60);
+    reply.done();
+    const reasoningMs = (await h.finished(started.generationId)).stats?.reasoningMs ?? 0;
+    expect(reasoningMs).toBeGreaterThanOrEqual(55);
+    expect(reasoningMs).toBeLessThan(110);
+
+    h.runtime.next().content('No thinking.').done();
+    const plain = await h.call('messages:send', { chatId: chat.id, content: 'Q2', attachmentIds: [] });
+    expect((await h.finished(plain.generationId)).stats?.reasoningMs).toBeNull();
+
+    // Stopped while still thinking: it reasoned until the end.
+    const thinking = h.runtime.next().reasoning('Still going');
+    const stopped = await h.call('messages:send', { chatId: chat.id, content: 'Q3', attachmentIds: [] });
+    await h.until(() => deltas(h.emitted, stopped.assistantMessage.id).length > 0);
+    await sleep(60);
+    await h.call('generation:stop', { generationId: stopped.generationId });
+    thinking.done();
+    expect((await h.finished(stopped.generationId)).stats?.reasoningMs).toBeGreaterThanOrEqual(55);
+  });
+});
+
+describe('earlier replies with no text', () => {
+  it('are left out, the user messages around them joined, so roles alternate and nothing is answered twice', async () => {
+    const h = await chatHarness(tempDir());
+    const chat = await h.call('chats:create', { settings: { modelId: 'seer' } });
+    const reply = h.runtime.next().reasoning('Thinking in circles');
+    const stopped = await h.call('messages:send', { chatId: chat.id, content: 'Tell me a story', attachmentIds: [] });
+    await h.until(() => deltas(h.emitted, stopped.assistantMessage.id).length > 0);
+    await h.call('generation:stop', { generationId: stopped.generationId });
+    reply.done();
+    await h.finished(stopped.generationId);
+
+    h.runtime.next().fail(new AppError('unavailable', 'The model server failed: boom'));
+    const failed = await h.call('messages:send', { chatId: chat.id, content: 'Shorter, please', attachmentIds: [] });
+    await h.finished(failed.generationId);
+
+    h.runtime.next().content('Once there was a fox.').done();
+    const answered = await h.call('messages:send', { chatId: chat.id, content: 'Just one line', attachmentIds: [] });
+    await h.finished(answered.generationId);
+    h.runtime.next().content('Fine.').done();
+    const next = await h.call('messages:send', { chatId: chat.id, content: 'Thanks', attachmentIds: [] });
+    await h.finished(next.generationId);
+    expect(h.runtime.requests.at(-1)?.messages).toEqual([
+      { role: 'user', content: 'Tell me a story\n\nShorter, please\n\nJust one line' },
+      { role: 'assistant', content: 'Once there was a fox.' },
+      { role: 'user', content: 'Thanks' },
+    ]);
+  });
+});
+
+describe('model and context choice', () => {
+  it('gives a chat without its own context length the default, not the one another chat loaded', async () => {
+    const h = await chatHarness(tempDir());
+    await h.chatWith(['small'], { modelId: 'seer', contextLength: 1024 });
+    await h.chatWith(['default'], { modelId: 'seer' });
+    await h.chatWith(['default again'], { modelId: 'seer' });
+    expect(h.runtime.loads).toEqual([
+      { modelId: 'seer', contextLength: 1024 },
+      { modelId: 'seer', contextLength: 16_384 },
+    ]);
+  });
+
+  it('replies with the only installed chat model when nothing else names one', async () => {
+    const h = await chatHarness(tempDir());
+    const chat = await h.call('chats:create', {});
+    expect((await h.refused('messages:send', { chatId: chat.id, content: 'Hi', attachmentIds: [] })).code).toBe(
+      'unavailable',
+    );
+    h.installed.splice(h.installed.indexOf(MODELS.seer), 1);
+    const started = await h.call('messages:send', { chatId: chat.id, content: 'Hi', attachmentIds: [] });
+    expect((await h.finished(started.generationId)).stats?.modelId).toBe('plain');
   });
 });

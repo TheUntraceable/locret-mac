@@ -1,22 +1,9 @@
+import { ATTACHMENT_LIMITS } from '../../shared/types';
 import { AppError } from '../errors';
 import { extractPdfText } from './pdf';
 import type { NewAttachment } from './store';
 
 const MB = 1024 * 1024;
-
-export const ATTACHMENT_LIMITS = {
-  imageBytes: 20 * MB,
-  textBytes: 2 * MB,
-  pdfBytes: 32 * MB,
-  pdfPages: 2000,
-  /** About 250K tokens: more than any context Locret loads by default, so the cap only stops absurd files. */
-  extractedChars: 1_000_000,
-  /** Decoded size guards against small files that expand to gigabytes of pixels in the model server. */
-  imageSide: 16_384,
-  imagePixels: 100_000_000,
-  perMessage: 10,
-} as const;
-
 const MAX_NAME = 200;
 
 /**

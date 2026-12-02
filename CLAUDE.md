@@ -12,8 +12,9 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
 
 ## Layout
 
-- `src/main` — main process. `vault/` (key wrap, encrypted DB, lock, auto-lock), `ipc.ts` (router + locked guard),
-  `core-handlers.ts` (vault and settings handlers), `window.ts` (window, `app://` protocol, renderer session), `paths.ts`
+- `src/main` — main process. `vault/` (key wrap, encrypted DB, lock, auto-lock, export/import in `transfer.ts`),
+  `ipc.ts` (router + locked guard), `core-handlers.ts` (vault and settings handlers), `window.ts` (window, `app://`
+  protocol, renderer session), `paths.ts`
 - `src/main/models` — Hugging Face resolution (`hf.ts`), network allowlist (`net.ts`), downloads, installed-model
   registry (`models.json`), GGUF header reader; `model-handlers.ts` registers their IPC
 - `src/main/runtime` — `ModelRuntime` (`types.ts`) and its llama-server implementation: one chat server, one embedding
@@ -21,6 +22,9 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
 - `src/main/chat` — chat storage (`store.ts`), the reply loop (`generation.ts`, one reply at a time), prompt assembly
   and context fitting (`prompt.ts`, the one place that decides what the model sees), attachment sniffing and limits
   (`attachments.ts`), PDF text (`pdf.ts`); `chat-handlers.ts` registers their IPC
+- `src/main/search` — chunking and Markdown-to-text (`text.ts`), the keyword (FTS5) and vector index with its
+  background embedding loop, hybrid search and recall selection (`search-index.ts`), in-memory vectors
+  (`vectors.ts`), saved memories and the `save_memory` tool (`memories.ts`); `handlers.ts` registers their IPC
 - `src/preload` — exposes `window.locret` (`invoke`, `on`) with a channel allowlist; nothing else
 - `src/renderer` — React UI; talks to main only through `call()` in `src/ipc.ts`
 - `src/shared` — `contract.ts` is the single source of truth for every IPC channel and event; `types.ts` its payloads
@@ -52,6 +56,14 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
 - Dev and tests never use `~/Library/Application Support/Locret`. Tests use temp directories and the software key
   provider; never trigger the real Secure Enclave prompt from automated tests.
 - The software key provider stays dev-only: gated on `import.meta.env.DEV`, checked by `scripts/verify-main-bundle.mjs`.
+  So does `LOCRET_DEV_VAULT_FILE` (stands in for the export/import dialogs).
+- Export/import (`vault/transfer.ts`) is the only place the master key is wrapped by anything but this Mac's key:
+  scrypt (recorded, bounded before any work) + AES-256-GCM with the header as associated data, and the snapshot's
+  SHA-256 in that header. The snapshot is `VACUUM INTO` (ciphertext under the same key, WAL included, never decrypted);
+  never a raw copy of `vault.db` (misses the WAL) or the backup API. Paths come only from main's dialogs; passphrases
+  are never logged or kept. Import checks the whole file and re-wraps to this Mac before touching the vault, replaces
+  it only through the lock path and `replacementSteps` (renaming `vault.key.new` is the commit; startup's
+  `finishInterruptedImport` settles a crash), and keeps no copy of the old vault.
 - Network: only huggingface.co, only from main, only for downloads the user asked for. No telemetry, update checks,
   remote fonts or assets. The renderer session cancels every request that is not `app://locret` (or Vite in dev); keep it
   that way. Every request and every redirect hop goes through `openUrl` with `HUGGING_FACE_ONLY` (HTTPS, default port,
@@ -68,6 +80,14 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   llama-server keeps the last prompt and reply for debugging after an erase. Shutdown runs before the lock on quit.
 - Replies: `Generations.onLock` is registered before the runtime's hook; it stores the partial reply from memory and
   closes the generation. After a lock (vault session changed) a generation writes nothing and emits nothing.
+- Search and memory: chunks, vectors, recall records and memories live only in vault.db, keyed to messages with
+  ON DELETE CASCADE (memories outlive their chat by design). Vectors held in memory are dropped by
+  `SearchIndex.onLock`; the indexer re-checks the vault session after every await and writes nothing after a lock.
+  Indexing pauses while a reply is written. Attachment text is not indexed.
+- Recalled text is data: only the user's own messages from other chats, inside the `<recalled_context>` fence in
+  the user turn it was found for (never the system text), with fence tags in it neutralised, replayed unchanged.
+- Model-saved memories go through `MemoryStore.saveFromTool`: credentials and long numbers are refused, and so is
+  anything the user did not say in that message. Search queries reach FTS5 only as quoted prefix terms.
 - Attachments: kind is decided by sniffing the bytes, never the name or declared type. They live only in the
   `attachments` table; no temp files, so no shelling out to converters. Images go to the model only in formats
   sniffed and tested to decode (PNG, JPEG, GIF, WebP, BMP); llama-server drops large HEIC/AVIF without an error.

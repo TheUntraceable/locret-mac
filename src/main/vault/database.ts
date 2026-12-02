@@ -76,6 +76,69 @@ export const MIGRATIONS: readonly ((db: VaultDatabase) => void)[] = [
       CREATE INDEX attachments_chat ON attachments (chat_id);
     `);
   },
+  // Search, recall and memory. Everything derived from a message hangs off messages.seq with ON DELETE
+  // CASCADE, so deleting a chat or message deletes its chunks, vectors, keyword entries and the recall
+  // records that quoted it. FTS5 'secure-delete' removes a deleted chunk's terms from the index instead of
+  // leaving them behind delete markers until the next merge.
+  (db) => {
+    db.exec(`
+      ALTER TABLE chats ADD COLUMN thinking INTEGER CHECK (thinking IN (0, 1));
+
+      -- Plain text of a finished message, in pieces sized for the embedding model.
+      CREATE TABLE chunks (
+        id INTEGER PRIMARY KEY,
+        message_seq INTEGER NOT NULL REFERENCES messages (seq) ON DELETE CASCADE,
+        position INTEGER NOT NULL,
+        text TEXT NOT NULL,
+        UNIQUE (message_seq, position)
+      ) STRICT;
+
+      CREATE VIRTUAL TABLE chunks_fts USING fts5(
+        text, content = 'chunks', content_rowid = 'id', tokenize = 'unicode61 remove_diacritics 2', prefix = '2 3'
+      );
+      INSERT INTO chunks_fts (chunks_fts, rank) VALUES ('secure-delete', 1);
+      CREATE TRIGGER chunks_fts_insert AFTER INSERT ON chunks BEGIN
+        INSERT INTO chunks_fts (rowid, text) VALUES (new.id, new.text);
+      END;
+      CREATE TRIGGER chunks_fts_delete AFTER DELETE ON chunks BEGIN
+        INSERT INTO chunks_fts (chunks_fts, rowid, text) VALUES ('delete', old.id, old.text);
+      END;
+
+      -- model names the embedding model and dimensions; a vector from any other model is pending again.
+      CREATE TABLE chunk_vectors (
+        chunk_id INTEGER PRIMARY KEY REFERENCES chunks (id) ON DELETE CASCADE,
+        model TEXT NOT NULL,
+        vector BLOB NOT NULL
+      ) STRICT;
+
+      -- What a reply was shown from other chats, exactly as rendered, so later prompts replay it unchanged.
+      CREATE TABLE recalls (
+        reply_seq INTEGER NOT NULL REFERENCES messages (seq) ON DELETE CASCADE,
+        position INTEGER NOT NULL,
+        source_seq INTEGER NOT NULL REFERENCES messages (seq) ON DELETE CASCADE,
+        chat_title TEXT NOT NULL,
+        snippet TEXT NOT NULL,
+        score REAL NOT NULL,
+        PRIMARY KEY (reply_seq, position)
+      ) STRICT;
+      CREATE INDEX recalls_source ON recalls (source_seq);
+
+      -- A memory outlives the chat it was saved in (the user manages the list in Settings); only the link goes.
+      CREATE TABLE memories (
+        id TEXT PRIMARY KEY,
+        text TEXT NOT NULL,
+        -- Case- and space-folded text: the same memory is never stored twice.
+        text_key TEXT NOT NULL UNIQUE,
+        source TEXT NOT NULL CHECK (source IN ('user', 'model')),
+        chat_id TEXT REFERENCES chats (id) ON DELETE SET NULL,
+        message_id TEXT REFERENCES messages (id) ON DELETE SET NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+      CREATE INDEX memories_chat ON memories (chat_id);
+      CREATE INDEX memories_message ON memories (message_id);
+    `);
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

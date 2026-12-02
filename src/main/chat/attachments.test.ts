@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { ATTACHMENT_LIMITS } from '../../shared/types';
 import { chatHarness } from '../test/chat-harness';
 import { tempDirs } from '../test/helpers';
-import { ATTACHMENT_LIMITS, cleanName, prepareAttachment, sniff } from './attachments';
+import { cleanName, prepareAttachment, sniff } from './attachments';
 
 const tempDir = tempDirs();
 const PDF_MARKER = 'LOCRETPDFMARKER9e2b';

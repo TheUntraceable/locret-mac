@@ -289,6 +289,20 @@ export interface ChatChanged {
 
 // Attachments (stored inside the vault)
 
+/** What main accepts; the renderer checks the same numbers before sending. */
+export const ATTACHMENT_LIMITS = {
+  imageBytes: 20 * 1024 * 1024,
+  textBytes: 2 * 1024 * 1024,
+  pdfBytes: 32 * 1024 * 1024,
+  pdfPages: 2000,
+  /** About 250K tokens: more than any context Locret loads by default, so the cap only stops absurd files. */
+  extractedChars: 1_000_000,
+  /** Decoded size guards against small files that expand to gigabytes of pixels in the model server. */
+  imageSide: 16_384,
+  imagePixels: 100_000_000,
+  perMessage: 10,
+} as const;
+
 export type AttachmentKind = 'image' | 'text' | 'pdf';
 
 export interface AttachmentMeta {
