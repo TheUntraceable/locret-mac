@@ -9,7 +9,7 @@ import type {
 import { AppError } from '../errors';
 import type { EmbeddingKind } from '../runtime/types';
 import type { VaultDatabase } from '../vault/database';
-import { chunkText, clip, fold, ftsQuery, headAndTail, plainText, queryTerms, snippet } from './text';
+import { chunkText, clip, distinctiveTerms, fold, ftsQuery, headAndTail, plainText, queryTerms, snippet } from './text';
 import { truncate, VECTOR_DIMENSIONS, VectorStore } from './vectors';
 
 // Recall thresholds, measured with EmbeddingGemma 2 at 256 dimensions. First on 60 chat-like snippets in
@@ -36,6 +36,11 @@ export const RECALL_MAX_CHARS = 1800;
 // relevant hit 0.105 or more.
 const SEARCH_MIN_SCORE = 0.62;
 const SEARCH_MIN_MARGIN = 0.1;
+// A single word needs more. In the dev vault, the best hit for 20 one-word queries about nothing in it stood
+// up to 0.119 above the mean ("shortcuts"; "settings" 0.112, a line of a fox story), while 15 of 20 one-word
+// queries about its chats had a right hit 0.13 or more above ("running" to "runner knee"); the other 5 had
+// theirs at 0.103-0.124 and lose it. Longer queries about its chats had their best hit 0.17 or more above.
+const SEARCH_ONE_WORD_MIN_MARGIN = 0.13;
 const SEARCH_SEMANTIC_MIN_CHARS = 20;
 const SEARCH_CANDIDATES = 50;
 const RRF_K = 60;
@@ -314,7 +319,8 @@ export class SearchIndex {
     if (this.#session !== session || !this.options.unlocked()) throw new AppError('locked', 'The vault is locked');
 
     const keyword = this.#keyword(terms);
-    const semantic = vector && this.#loaded === this.#model() ? this.#semantic(vector) : [];
+    const margin = terms.length === 1 ? SEARCH_ONE_WORD_MIN_MARGIN : SEARCH_MIN_MARGIN;
+    const semantic = vector && this.#loaded === this.#model() ? this.#semantic(vector, margin) : [];
     const fused = new Map<number, { score: number; chunkId: number; keyword: boolean; semantic: boolean }>();
     keyword.forEach((hit, index) => {
       fused.set(hit.messageSeq, {
@@ -399,22 +405,26 @@ export class SearchIndex {
     return hits;
   }
 
-  /** Best chunk per message, by BM25; every word must match, or any of them when that finds nothing. */
+  /**
+   * Best chunk per message, by BM25; every word must match, or, when that finds nothing, any of the words
+   * that are not common or very short (none, when that leaves no word).
+   */
   #keyword(terms: string[]): { messageSeq: number; chunkId: number }[] {
     const statement = this.options.db().prepare(
       `SELECT c.id AS chunkId, c.message_seq AS messageSeq FROM chunks_fts JOIN chunks c ON c.id = chunks_fts.rowid
          WHERE chunks_fts MATCH ? ORDER BY rank LIMIT 200`,
     );
     let rows = statement.all(ftsQuery(terms, 'all')) as { chunkId: number; messageSeq: number }[];
-    if (rows.length === 0 && terms.length > 1) {
-      rows = statement.all(ftsQuery(terms, 'any')) as { chunkId: number; messageSeq: number }[];
+    const distinctive = distinctiveTerms(terms);
+    if (rows.length === 0 && terms.length > 1 && distinctive.length > 0) {
+      rows = statement.all(ftsQuery(distinctive, 'any')) as { chunkId: number; messageSeq: number }[];
     }
     return bestPerMessage(rows);
   }
 
-  #semantic(vector: Float32Array): { messageSeq: number; chunkId: number }[] {
+  #semantic(vector: Float32Array, minMargin: number): { messageSeq: number; chunkId: number }[] {
     const { hits, mean } = this.#vectors.search(vector, SEARCH_CANDIDATES * 2);
-    return bestPerMessage(hits.filter((hit) => hit.score >= SEARCH_MIN_SCORE && hit.score - mean >= SEARCH_MIN_MARGIN));
+    return bestPerMessage(hits.filter((hit) => hit.score >= SEARCH_MIN_SCORE && hit.score - mean >= minMargin));
   }
 
   /** The embedding model and the dimensions kept: a vector made any other way is pending again. */

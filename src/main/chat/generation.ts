@@ -83,6 +83,21 @@ interface UserTurn {
   attachmentIds: Id[];
 }
 
+/**
+ * With thinking off, Qwen3.5 sometimes opens its answer after a tool call with an empty think block, which
+ * the server passes on as text. Only a leading, empty one is dropped; the tag anywhere else is the reply's.
+ */
+const EMPTY_THINK = /^\s*<think>\s*<\/think>\s*/;
+
+/** Whether `text` is still the start of a possible EMPTY_THINK, so a few more characters must decide. */
+function mayBeEmptyThink(text: string): boolean {
+  const start = text.trimStart();
+  if (start.length < '<think>'.length) return '<think>'.startsWith(start);
+  if (!start.startsWith('<think>')) return false;
+  const close = start.slice('<think>'.length).trimStart();
+  return close.length < '</think>'.length && '</think>'.startsWith(close);
+}
+
 const DEFAULT_REPLY_RESERVE = 4096;
 /** Requests per reply: tool calls get answered at most twice before the model must reply in words. */
 const MAX_ROUNDS = 3;
@@ -447,6 +462,17 @@ export class Generations {
     for (let round = 1; ; round++) {
       let content = '';
       let reasoning = '';
+      // The start of this request's text, held back while it could still be an empty think block.
+      let held: string | null = '';
+      let dropped = false;
+      const add = (kind: 'content' | 'reasoning', text: string) => {
+        if (kind === 'content' && !content && running.content && !/\s$/.test(running.content)) {
+          this.#push(running, 'content', '\n\n');
+        }
+        if (kind === 'content') content += text;
+        else reasoning += text;
+        this.#push(running, kind, text);
+      };
       running.stats = null;
       for await (const event of runtime.chat({
         messages: history,
@@ -461,13 +487,22 @@ export class Generations {
           running.stats = event.stats;
           continue;
         }
-        if (event.type === 'content' && !content && running.content && !/\s$/.test(running.content)) {
-          this.#push(running, 'content', '\n\n');
+        if (event.type === 'content' && held !== null) {
+          held += event.text;
+          const block = EMPTY_THINK.exec(held);
+          if (block) {
+            held = held.slice(block[0].length);
+            dropped = true;
+          }
+          if (dropped ? !held.trim() : mayBeEmptyThink(held)) continue;
+          add('content', dropped ? held.trimStart() : held);
+          held = null;
+          continue;
         }
-        if (event.type === 'content') content += event.text;
-        else reasoning += event.text;
-        this.#push(running, event.type, event.text);
+        add(event.type, event.text);
       }
+      if (this.#over(running)) return;
+      if (held && !dropped) add('content', held);
       const stats = running.stats;
       if (this.#over(running) || stats?.stopReason !== 'tool-calls' || round >= MAX_ROUNDS) return;
       running.earlier.push(stats);

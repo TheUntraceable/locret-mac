@@ -515,6 +515,50 @@ describe('thinking', () => {
     thinking.done();
     expect((await h.finished(stopped.generationId)).stats?.reasoningMs).toBeGreaterThanOrEqual(55);
   });
+
+  it('leaves out an empty think block opening the answer, holding back only the characters that decide it', async () => {
+    const h = await chatHarness(tempDir());
+    h.runtime.tools = true;
+    const chat = await h.call('chats:create', { settings: { modelId: 'seer', thinking: false } });
+    h.runtime.next().done('tool-calls', { toolCalls: [{ id: 'a', name: 'save_memory', arguments: '{"fact": 1}' }] });
+    const answer = h.runtime.next().content('<think>').content('\n\n');
+    const started = await h.call('messages:send', { chatId: chat.id, content: 'Remember: tea', attachmentIds: [] });
+    const id = started.assistantMessage.id;
+    await h.until(() => h.runtime.requests.length === 2);
+    await sleep(80);
+    expect(deltas(h.emitted, id)).toEqual([]);
+    answer.content('</think>').content('\n\n').content('Noted');
+    await h.until(() => deltas(h.emitted, id).length > 0);
+    answer.content(', tea it is.').done();
+    expect((await h.finished(started.generationId)).content).toBe('Noted, tea it is.');
+    expect(stored(h, id).content).toBe('Noted, tea it is.');
+    expect(
+      deltas(h.emitted, id)
+        .map((delta) => delta.content)
+        .join(''),
+    ).toBe('Noted, tea it is.');
+
+    // The tag anywhere else, or with something in it, is the reply's own; text that cannot open the block is not held.
+    const kept = [
+      ['The empty block ', '<think></think>', ' marks no thinking.'],
+      ['```html\n', '<think>\n\n</think>\n```'],
+      ['<think>', 'Plan: be brief.', '</think> Brief.'],
+      ['<thi', 'ng>'],
+      ['  <thi'],
+    ];
+    for (const pieces of kept) {
+      const reply = h.runtime.next();
+      for (const piece of pieces) reply.content(piece);
+      reply.done();
+      const next = await h.call('messages:send', { chatId: chat.id, content: 'Q', attachmentIds: [] });
+      expect((await h.finished(next.generationId)).content).toBe(pieces.join(''));
+    }
+    const prompt = h.runtime.next().content('<b>Bold</b>');
+    const plain = await h.call('messages:send', { chatId: chat.id, content: 'Q', attachmentIds: [] });
+    await h.until(() => deltas(h.emitted, plain.assistantMessage.id).length > 0);
+    prompt.done();
+    await h.finished(plain.generationId);
+  });
 });
 
 describe('earlier replies with no text', () => {

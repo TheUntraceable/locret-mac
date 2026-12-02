@@ -394,7 +394,7 @@ export async function chatHarness(
     recallWaitMs: options.recallWaitMs ?? 500,
   });
   const picked: string[] = [];
-  registerChatHandlers(router, { store, generations, settings, registry, search, chooseFiles: async () => picked });
+  registerChatHandlers(router, { store, generations, registry, search, chooseFiles: async () => picked });
   registerSearchHandlers(router, { search, memories });
   vault.onLock(() => generations.onLock());
   vault.onLock(() => search.onLock());

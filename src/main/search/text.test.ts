@@ -4,6 +4,7 @@ import {
   CHUNK_TARGET_BYTES,
   chunkText,
   clip,
+  distinctiveTerms,
   ftsQuery,
   headAndTail,
   highlightRanges,
@@ -122,6 +123,12 @@ describe('query terms and FTS expressions', () => {
     expect(queryTerms(' "*()- ')).toEqual([]);
     expect(queryTerms('w '.repeat(5000) + Array.from({ length: 30 }, (_, i) => `t${i}`).join(' '))).toEqual(['w']);
     expect(queryTerms(Array.from({ length: 30 }, (_, i) => `t${i}`).join(' '))).toHaveLength(12);
+  });
+
+  it('keeps for any-word matching only words that are neither common nor very short', () => {
+    expect(distinctiveTerms(queryTerms('Tomatoes at the HOME of my gran'))).toEqual(['tomatoes', 'gran']);
+    expect(distinctiveTerms(queryTerms('what is the time at home'))).toEqual([]);
+    expect(distinctiveTerms(['sourdough', 'starter'])).toEqual(['sourdough', 'starter']);
   });
 
   it('quotes every term as a prefix', () => {

@@ -124,13 +124,16 @@ describe('recall', () => {
     expect(queries()).toBe(before);
 
     await h.settings.update({ recallEnabled: true });
+    // A chat made while recall was off everywhere recalls once it is back on.
+    expect(off.settings.recallEnabled).toBe(true);
+    expect((await ask(h, off.id, 'What should I pack for the trip?')).recall).toHaveLength(1);
     const chatOff = await h.converse([], { recallEnabled: false });
     expect((await ask(h, chatOff.id, 'What should I pack?')).recall).toEqual([]);
     expect(lastUser(h.runtime.requests.at(-1)?.messages)).toBe('What should I pack?');
 
     const on = await h.converse([]);
     expect((await ask(h, on.id, 'What should I pack?')).recall).toHaveLength(1);
-    expect(h.emitted.filter(([name]) => name === 'generation:recall')).toHaveLength(1);
+    expect(h.emitted.filter(([name]) => name === 'generation:recall')).toHaveLength(2);
   });
 
   it('recalls only above the similarity bar, and only what stands out from everything else', async () => {

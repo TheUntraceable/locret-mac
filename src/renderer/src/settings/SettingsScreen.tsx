@@ -2,7 +2,13 @@ import { Tabs } from '@base-ui/react/tabs';
 import { Trash2 } from 'lucide-react';
 import { type FormEvent, type ReactNode, useEffect, useId, useState } from 'react';
 import { version } from '../../../../package.json';
-import { AUTO_LOCK_OPTIONS, type AutoLockMinutes, type MemoryItem, type VaultInfo } from '../../../shared/types';
+import {
+  AUTO_LOCK_OPTIONS,
+  type AutoLockMinutes,
+  MEMORY_LIMITS,
+  type MemoryItem,
+  type VaultInfo,
+} from '../../../shared/types';
 import { Button, IconButton } from '../components/ui/button';
 import { Input, Select, Switch, Textarea } from '../components/ui/controls';
 import { ICON_SM } from '../components/ui/icon';
@@ -17,7 +23,7 @@ import { focusMessage } from '../state/conversations';
 import { loadSearchStatus, models, useChatModels } from '../state/models';
 import { loadSettings, settings, updateSettings } from '../state/settings';
 import { navigate, openChat, type SettingsSection, setVaultDialog } from '../state/ui';
-import { MEMORY_LIMIT, MEMORY_MAX_CHARS, memoryLength, placeMemory } from './memory-list';
+import { memoryLength, placeMemory } from './memory-list';
 
 const SECTIONS: { id: SettingsSection; label: string }[] = [
   { id: 'general', label: 'General' },
@@ -263,7 +269,7 @@ function Memory() {
   const place = (item: MemoryItem) =>
     setItems((current) => (Array.isArray(current) ? placeMemory(current, item) : current));
   const length = memoryLength(draft);
-  const tooLong = length > MEMORY_MAX_CHARS;
+  const tooLong = length > MEMORY_LIMITS.chars;
 
   const add = async (event: FormEvent) => {
     event.preventDefault();
@@ -300,9 +306,9 @@ function Memory() {
   };
 
   const update = async (item: MemoryItem, text: string) => {
-    if (memoryLength(text) > MEMORY_MAX_CHARS) {
+    if (memoryLength(text) > MEMORY_LIMITS.chars) {
       toast('Couldn’t save that change.', {
-        description: `A memory can be at most ${MEMORY_MAX_CHARS} characters.`,
+        description: `A memory can be at most ${MEMORY_LIMITS.chars} characters.`,
         tone: 'danger',
       });
       return;
@@ -349,12 +355,12 @@ function Memory() {
           >
             <span>
               {tooLong
-                ? `A memory can be at most ${MEMORY_MAX_CHARS} characters. Shorten it or split it in two.`
-                : items && `${formatCount(list.length)} of ${MEMORY_LIMIT} memories`}
+                ? `A memory can be at most ${MEMORY_LIMITS.chars} characters. Shorten it or split it in two.`
+                : items && `${formatCount(list.length)} of ${MEMORY_LIMITS.count} memories`}
             </span>
-            {length > MEMORY_MAX_CHARS - 60 && (
+            {length > MEMORY_LIMITS.chars - 60 && (
               <span className="tabular-nums">
-                {formatCount(length)} / {MEMORY_MAX_CHARS}
+                {formatCount(length)} / {MEMORY_LIMITS.chars}
               </span>
             )}
           </p>

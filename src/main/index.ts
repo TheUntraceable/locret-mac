@@ -121,7 +121,6 @@ async function start(): Promise<void> {
   registerChatHandlers(router, {
     store: chats,
     generations,
-    settings,
     registry,
     search,
     chooseFiles: async () => {

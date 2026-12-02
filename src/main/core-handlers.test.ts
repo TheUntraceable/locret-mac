@@ -111,6 +111,8 @@ describe('vault export and import handlers', { timeout: 30_000 }, () => {
       value: { status: 'imported' },
     });
     expect(empty.vault.state).toBe('unlocked');
+    // The create-vault page stays and says so itself.
+    expect(await empty.call('vault:status')).toMatchObject({ ok: true, value: { imported: false } });
 
     // The session changes under this request; its reply must still arrive.
     source.dialogs.importPath.mockResolvedValue(file);
@@ -118,7 +120,9 @@ describe('vault export and import handlers', { timeout: 30_000 }, () => {
       ok: true,
       value: { status: 'imported' },
     });
-    expect(await source.call('vault:status')).toMatchObject({ ok: true, value: { state: 'unlocked' } });
+    // The page reloaded by the lock hears of it once.
+    expect(await source.call('vault:status')).toMatchObject({ ok: true, value: { state: 'unlocked', imported: true } });
+    expect(await source.call('vault:status')).toMatchObject({ ok: true, value: { imported: false } });
   });
 
   it('run one export or import at a time', async () => {

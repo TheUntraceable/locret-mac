@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { GenerationMemorySaved, Id } from '../../shared/types';
+import { type GenerationMemorySaved, type Id, MEMORY_LIMITS } from '../../shared/types';
 import { chatHarness } from '../test/chat-harness';
 import { tempDirs } from '../test/helpers';
-import { MEMORY_LIMIT, MEMORY_MAX_CHARS, SAVE_MEMORY_TOOL } from './memories';
+import { SAVE_MEMORY_TOOL } from './memories';
 
 const tempDir = tempDirs();
 type Harness = Awaited<ReturnType<typeof chatHarness>>;
@@ -53,12 +53,12 @@ describe('memory list', () => {
   it('limits the length of a memory and the size of the list', async () => {
     const h = await chatHarness(tempDir());
     expect((await h.refused('memory:add', { text: '   ' })).code).toBe('invalid-request');
-    expect((await h.refused('memory:add', { text: 'x'.repeat(MEMORY_MAX_CHARS + 1) })).code).toBe('invalid-request');
-    await h.call('memory:add', { text: 'x'.repeat(MEMORY_MAX_CHARS) });
-    for (let index = 1; index < MEMORY_LIMIT; index++) await h.call('memory:add', { text: `Memory ${index}` });
+    expect((await h.refused('memory:add', { text: 'x'.repeat(MEMORY_LIMITS.chars + 1) })).code).toBe('invalid-request');
+    await h.call('memory:add', { text: 'x'.repeat(MEMORY_LIMITS.chars) });
+    for (let index = 1; index < MEMORY_LIMITS.count; index++) await h.call('memory:add', { text: `Memory ${index}` });
     expect(await h.refused('memory:add', { text: 'One too many' })).toEqual({
       code: 'invalid-request',
-      message: `Memory is full (${MEMORY_LIMIT}). Delete some memories first.`,
+      message: `Memory is full (${MEMORY_LIMITS.count}). Delete some memories first.`,
     });
   });
 });
@@ -151,7 +151,7 @@ describe('save_memory', () => {
   it('answers malformed, unknown, secret and duplicate calls without saving, and the reply still finishes', async () => {
     const h = await chatHarness(tempDir());
     h.runtime.tools = true;
-    await h.call('memory:add', { text: 'The user has a cat.' });
+    const cat = await h.call('memory:add', { text: 'The user has a cat.' });
     const chat = await h.call('chats:create', { settings: { modelId: 'seer' } });
     h.runtime.next().done('tool-calls', {
       toolCalls: [
@@ -185,7 +185,10 @@ describe('save_memory', () => {
       'Already saved; nothing to do. Now answer the user.',
       'Not run: at most 3 tool calls at a time.',
     ]);
-    expect(h.emitted.some(([name]) => name === 'generation:memory-saved')).toBe(false);
+    // The duplicate is confirmed on the reply as it streams, with the memory already saved.
+    expect(h.emitted.filter(([name]) => name === 'generation:memory-saved').map(([, event]) => event)).toEqual([
+      { generationId: expect.any(String), chatId: chat.id, messageId: message.id, memory: cat },
+    ]);
   });
 
   it('refuses to save what the user did not say, such as their name from the instructions', async () => {

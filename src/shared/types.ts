@@ -21,6 +21,8 @@ export interface VaultStatus {
   autoPrompt: boolean;
   /** A development-only software key is in use; the UI must say so plainly. */
   insecureDevKey: boolean;
+  /** True only for the first status read after an import replaced an open vault, which reloads the page. */
+  imported?: boolean;
 }
 
 export interface VaultInfo {
@@ -366,6 +368,13 @@ export interface MemoryItem {
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }
+
+/** What main accepts; Settings counts against the same numbers. */
+export const MEMORY_LIMITS = {
+  /** Characters in one memory, runs of whitespace counting as one space. */
+  chars: 300,
+  count: 200,
+} as const;
 
 export interface RecallSource {
   chatId: Id;

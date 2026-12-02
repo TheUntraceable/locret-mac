@@ -19,6 +19,9 @@ export function registerCoreHandlers(
   dialogs: TransferDialogs,
 ): void {
   let launched = true;
+  // Importing over an open vault locks it first, which reloads the page; the reloaded page learns from
+  // its first status read that the import worked.
+  let importedOverOpen = false;
   const status = (): VaultStatus => ({
     state: vault.state,
     autoPrompt: false,
@@ -26,8 +29,9 @@ export function registerCoreHandlers(
   });
 
   router.handle('vault:status', () => {
-    const current = { ...status(), autoPrompt: launched && vault.state === 'locked' };
+    const current = { ...status(), autoPrompt: launched && vault.state === 'locked', imported: importedOverOpen };
     launched = false;
+    importedOverOpen = false;
     return current;
   });
   router.handle('vault:create', async () => {
@@ -74,7 +78,9 @@ export function registerCoreHandlers(
       const passphrase = passphraseOf(request, 1);
       const path = await dialogs.importPath();
       if (!path) return { status: 'cancelled' };
+      const wasOpen = vault.state === 'unlocked';
       await vault.import((staged, signal) => readVaultExport(path, passphrase, staged, signal));
+      importedOverOpen = wasOpen;
       return { status: 'imported' };
     }),
   );

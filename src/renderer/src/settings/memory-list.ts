@@ -1,9 +1,5 @@
 import type { MemoryItem } from '../../../shared/types';
 
-// Main's limits (src/main/search/memories.ts), which shared/types does not carry yet.
-export const MEMORY_MAX_CHARS = 300;
-export const MEMORY_LIMIT = 200;
-
 /** Main lists memories newest first; one added or restored here goes where a fresh list would put it. */
 export function placeMemory(list: MemoryItem[], item: MemoryItem): MemoryItem[] {
   return [...list.filter((other) => other.id !== item.id), item].sort(

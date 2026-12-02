@@ -8,12 +8,10 @@ import { AppError } from './errors';
 import type { IpcRouter } from './ipc';
 import type { ModelRegistry } from './models/registry';
 import type { SearchIndex } from './search/search-index';
-import type { SettingsStore } from './settings';
 
 export interface ChatServices {
   store: ChatStore;
   generations: Generations;
-  settings: SettingsStore;
   registry: Pick<ModelRegistry, 'get'>;
   search: Pick<SearchIndex, 'forgetChat'>;
   /** Shows the open dialog over the window; resolves to the chosen paths, empty when cancelled. */
@@ -29,7 +27,7 @@ const PAGE_LIMIT = 200;
 const FILTERS: readonly ChatListFilter[] = ['recents', 'starred', 'archived'];
 
 export function registerChatHandlers(router: IpcRouter, services: ChatServices): void {
-  const { store, generations, settings, registry, search } = services;
+  const { store, generations, registry, search } = services;
 
   router.handle('chats:list', (request) => {
     const filter = field(request, 'filter');
@@ -46,7 +44,9 @@ export function registerChatHandlers(router: IpcRouter, services: ChatServices):
       temperature: null,
       maxTokens: null,
       contextLength: null,
-      recallEnabled: settings.get().recallEnabled,
+      // Off only when set for this chat: the global switch is read at reply time, so a chat made while it
+      // was off recalls once it is back on.
+      recallEnabled: true,
       thinking: null,
       ...patch,
     });

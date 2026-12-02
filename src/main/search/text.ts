@@ -175,6 +175,27 @@ export function queryTerms(query: string): string[] {
 }
 
 /**
+ * Words too common to pick out a message alone: matched one at a time ("the", "home") they bring in every
+ * message that happens to use them. Words shorter than MIN_DISTINCTIVE_CHARS ("at") go the same way.
+ */
+const COMMON = new Set(
+  `about after again all also and any are back been before being both but can could day days did does doing
+  down each even every for from get getting give going good got great had has have help her here him his home
+  how into its just know let like look made make many may more most much must need new not nothing now old one
+  only other our out over people please put really said same say see she should some something such take tell
+  than thank thanks that the them then there these they thing things think this those through time too two use
+  very want was way well were what when where which while who why will with would year years yes yet you your`.split(
+    /\s+/,
+  ),
+);
+const MIN_DISTINCTIVE_CHARS = 3;
+
+/** The terms worth matching on their own, for when a message need not have every word of the query. */
+export function distinctiveTerms(terms: string[]): string[] {
+  return terms.filter((term) => term.length >= MIN_DISTINCTIVE_CHARS && !COMMON.has(term));
+}
+
+/**
  * An FTS5 expression that can never be a syntax error: every term is a quoted prefix, and terms hold
  * only letters and digits, so quotes, operators (AND, OR, NOT, NEAR), column filters, `-`, `^`, `*` and
  * brackets in what was typed never reach FTS5 as syntax.

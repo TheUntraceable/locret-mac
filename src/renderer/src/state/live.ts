@@ -63,7 +63,15 @@ export function finishReply({ chatId, message }: GenerationFinished) {
   if (reply?.reasoningStartedAt != null) {
     thinkingTimes.set(message.id, (reply.reasoningEndedAt ?? performance.now()) - reply.reasoningStartedAt);
   }
-  updateMessage(chatId, message.id, () => message);
+  // A memory the model was asked to save again is confirmed by the live event only; main's finished
+  // message lists just the memories this reply created, so the ones shown while streaming are kept.
+  updateMessage(chatId, message.id, (current) => ({
+    ...message,
+    savedMemories: [
+      ...message.savedMemories,
+      ...current.savedMemories.filter((live) => !message.savedMemories.some((saved) => saved.id === live.id)),
+    ],
+  }));
   live.set((replies) => endReply(replies, message.id));
 }
 

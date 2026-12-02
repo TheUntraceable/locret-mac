@@ -366,6 +366,44 @@ describe('search', () => {
     expect((await h.refused('search:query', { query: 'x'.repeat(10_001) })).code).toBe('invalid-request');
   });
 
+  it('falls back to any word only among the uncommon ones, and to nothing when none is left', async () => {
+    const h = await chatHarness(tempDir());
+    await h.converse([['We stayed at home the whole weekend', 'Noted.']]);
+    await h.converse([['Lisbon trams at dawn', 'Noted.']]);
+    await h.converse([['The attic needs clearing', 'Noted.']]);
+    await h.indexed();
+    h.runtime.embeddingState = 'missing';
+    h.embedder.model = null;
+    const snippets = async (query: string) =>
+      (await h.call('search:query', { query })).messages.map((hit) => hit.snippet);
+    expect(await snippets('lisbon at home')).toEqual(['Lisbon trams at dawn']);
+    expect(await snippets('the time at home')).toEqual([]);
+    expect(await snippets('at home')).toEqual(['We stayed at home the whole weekend']);
+  });
+
+  it('asks more of a meaning-only hit for a one-word query than for a longer one', async () => {
+    const h = await chatHarness(tempDir());
+    // Every query lands on one axis; "faint" scores 0.84 against it, "clear" 0.88 and every other text 0.70.
+    // Over 12 chunks the mean is 0.727, so "faint" stands 0.113 above it and "clear" 0.153.
+    const scores: Record<string, number> = { faint: 0.84, clear: 0.88 };
+    h.runtime.embedding = (text, kind) => {
+      const vector = new Float32Array(768);
+      const key = Object.keys(scores).findIndex((name) => text.startsWith(name));
+      const score = kind === 'query' ? 1 : (scores[Object.keys(scores)[key] ?? ''] ?? 0.7);
+      vector[0] = score;
+      vector[key === -1 ? 200 : 1 + key] = Math.sqrt(1 - score * score);
+      return vector;
+    };
+    await h.converse([['faint: my phone screen cracked last week', 'Noted.']]);
+    await h.converse([['clear: the laptop hinge snapped again', 'Noted.']]);
+    for (let index = 0; index < 4; index++) await h.converse([[`Filler note number ${index} about nothing`, 'Noted.']]);
+    await h.indexed();
+    const found = async (query: string) =>
+      (await h.call('search:query', { query })).messages.map((hit) => hit.snippet.split(':')[0]);
+    expect(await found('gadget')).toEqual(['clear']);
+    expect(await found('broken gadget repair')).toEqual(['clear', 'faint']);
+  });
+
   it('returns plain-text snippets centred on the match, with highlight ranges', async () => {
     const h = await chatHarness(tempDir());
     const filler = 'Some unrelated opening words that go on for a while before anything relevant appears. '.repeat(3);

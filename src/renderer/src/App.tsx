@@ -2,7 +2,7 @@ import { CSPProvider } from '@base-ui/react/csp-provider';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import type { VaultStatus } from '../../shared/types';
 import { InsecureDevBadge } from './components/auth';
-import { ToastProvider } from './components/ui/toast';
+import { ToastProvider, toast } from './components/ui/toast';
 import { TooltipProvider } from './components/ui/tooltip';
 import { call } from './ipc';
 import { CreateVault } from './screens/CreateVault';
@@ -23,6 +23,11 @@ export function App() {
     initialStatus ??= call('vault:status');
     void initialStatus.then(setStatus);
   }, []);
+
+  // After the toast provider below has mounted, or the toast would go nowhere.
+  useEffect(() => {
+    if (status?.imported) toast('Vault imported.');
+  }, [status]);
 
   if (!status) return null;
   return (

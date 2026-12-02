@@ -1,12 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import type { Id, MemoryItem } from '../../shared/types';
+import { type Id, MEMORY_LIMITS, type MemoryItem } from '../../shared/types';
 import { AppError } from '../errors';
 import type { ToolDefinition } from '../runtime/types';
 import type { VaultDatabase } from '../vault/database';
 import { fold } from './text';
 
-export const MEMORY_MAX_CHARS = 300;
-export const MEMORY_LIMIT = 200;
 /**
  * Characters of memories in the system text, about 1000 tokens: some 30-50 typical one-line memories,
  * 6% of the default 16K context. Smaller contexts get a quarter of their length in characters.
@@ -43,8 +41,8 @@ function memoryKey(text: string): string {
 function clean(text: string): string {
   const line = text.replace(/\s+/g, ' ').trim();
   if (!line) throw new AppError('invalid-request', 'A memory cannot be empty');
-  if (line.length > MEMORY_MAX_CHARS) {
-    throw new AppError('invalid-request', `A memory can be at most ${MEMORY_MAX_CHARS} characters`);
+  if (line.length > MEMORY_LIMITS.chars) {
+    throw new AppError('invalid-request', `A memory can be at most ${MEMORY_LIMITS.chars} characters`);
   }
   return line;
 }
@@ -90,6 +88,7 @@ const SECRET = [
 export interface ToolOutcome {
   /** What the model is told. */
   result: string;
+  /** The memory asked for, also when it was already saved, so the reply can confirm it either way. */
   saved: MemoryItem | null;
 }
 
@@ -115,8 +114,8 @@ export class MemoryStore {
         | undefined;
       if (existing) return toMemoryItem(existing);
       const { count } = db.prepare('SELECT count(*) AS count FROM memories').get() as { count: number };
-      if (count >= MEMORY_LIMIT) {
-        throw new AppError('invalid-request', `Memory is full (${MEMORY_LIMIT}). Delete some memories first.`);
+      if (count >= MEMORY_LIMITS.count) {
+        throw new AppError('invalid-request', `Memory is full (${MEMORY_LIMITS.count}). Delete some memories first.`);
       }
       const id = randomUUID();
       const now = this.stamp();
@@ -211,9 +210,9 @@ export class MemoryStore {
       return { result: 'Not saved: "fact" must be a non-empty string.', saved: null };
     }
     const line = fact.replace(/\s+/g, ' ').trim();
-    if (line.length > MEMORY_MAX_CHARS) {
+    if (line.length > MEMORY_LIMITS.chars) {
       return {
-        result: `Not saved: a memory must be one short sentence (at most ${MEMORY_MAX_CHARS} characters).`,
+        result: `Not saved: a memory must be one short sentence (at most ${MEMORY_LIMITS.chars} characters).`,
         saved: null,
       };
     }
@@ -226,8 +225,12 @@ export class MemoryStore {
     if (!saidBy(line, userMessage)) {
       return { result: 'Not saved: a memory must be something the user said in their latest message.', saved: null };
     }
-    const duplicate = this.db().prepare('SELECT 1 FROM memories WHERE text_key = ?').get(memoryKey(line));
-    if (duplicate) return { result: 'Already saved; nothing to do. Now answer the user.', saved: null };
+    const duplicate = this.db().prepare('SELECT * FROM memories WHERE text_key = ?').get(memoryKey(line)) as
+      | MemoryRow
+      | undefined;
+    if (duplicate) {
+      return { result: 'Already saved; nothing to do. Now answer the user.', saved: toMemoryItem(duplicate) };
+    }
     try {
       const saved = this.add(line, origin);
       return { result: `Saved to memory: "${saved.text}". Now answer the user.`, saved };
