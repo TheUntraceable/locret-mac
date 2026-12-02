@@ -112,6 +112,7 @@ export function AuthLayout({
   secondary,
   mark,
   compact = false,
+  wide = false,
 }: {
   title: string;
   body: string;
@@ -123,6 +124,8 @@ export function AuthLayout({
   mark: MarkState;
   /** A taller form below: the key steps back to make room. */
   compact?: boolean;
+  /** Room for share words. */
+  wide?: boolean;
 }) {
   // Over the shell, which mounts underneath the moment the vault opens and rises in as this clears.
   const words = mark.opening ? 'animate-recede' : 'animate-enter';
@@ -130,7 +133,7 @@ export function AuthLayout({
     <div className="fixed inset-0 z-20 flex flex-col" inert={mark.opening}>
       <TitleBar />
       <main className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-6 pb-4">
-        <div className="my-auto flex w-full max-w-72 flex-col items-center text-center">
+        <div className={`my-auto flex w-full flex-col items-center text-center ${wide ? 'max-w-104' : 'max-w-72'}`}>
           <KeyStage {...mark} compact={compact} />
           <div className={`flex w-full flex-col items-center ${words}`}>
             <h1 className="mt-8 font-serif text-[28px] text-fg leading-9 tracking-[-0.01em]">{title}</h1>

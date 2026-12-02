@@ -22,6 +22,7 @@ import { SearchIndex } from './search/search-index';
 import { SettingsStore } from './settings';
 import { AutoLock } from './vault/auto-lock';
 import { type KeyAgreementProvider, SecureEnclaveKeyProvider } from './vault/key-provider';
+import { Recovery } from './vault/recovery';
 import { transferDialogs } from './vault/transfer-dialogs';
 import { Vault, vaultFiles } from './vault/vault';
 import { createMainWindow, isMainFrameOf, prepareRendererSession, registerAppScheme, resetRenderer } from './window';
@@ -90,13 +91,16 @@ async function start(): Promise<void> {
     runtime,
     endReply: (chatId) => generations.endChat(chatId),
     emit: (event, payload) => router.emit(event, payload),
+    onSecret: (secret) => recovery.coverSeal(secret),
   });
+  const recovery = new Recovery({ vault, sealSecret: () => sealed.recoverySecret() });
   registerCoreHandlers(
     router,
     vault,
     settings,
     transferDialogs(() => window),
     sealed,
+    recovery,
   );
   const search = new SearchIndex({
     db: () => vault.database,
@@ -150,6 +154,7 @@ async function start(): Promise<void> {
   vault.onLock(() => sealed.onLock());
   vault.onLock(() => search.onLock());
   vault.onLock(() => runtime.wipeConversationState());
+  vault.onLock(() => recovery.onLock());
   // Children outlive their parent on macOS; whatever way the main process ends, the servers end with it.
   process.once('exit', () => runtime.shutdown());
 
@@ -159,6 +164,7 @@ async function start(): Promise<void> {
 
   vault.onStateChange((state) => {
     if (state === 'unlocked') {
+      recovery.heal();
       autoLock.restart();
       chats.recoverInterrupted();
       chats.pruneDrafts();

@@ -6,6 +6,7 @@ import { AppError } from '../errors';
 import { ensurePrivateDir, writePrivateFile } from '../private-files';
 import { openVaultDatabase, rekeyDatabase, snapshotDatabase, type VaultDatabase } from './database';
 import { type KeyAgreementProvider, newKeyPair } from './key-provider';
+import { writeSealKey } from './seal';
 import { decodeKeyFile, encodeKeyFile, generateMasterKey, type KeyFile, unwrapMasterKey, wrapMasterKey } from './wrap';
 
 export interface VaultFiles {
@@ -18,6 +19,8 @@ export interface VaultFiles {
   importScratch: string;
   newDatabase: string;
   newKeyFile: string;
+  /** Recovery shares' slot (recovery.ts): public keys and wraps only. It belongs to this vault alone. */
+  recovery: string;
 }
 
 export function vaultFiles(dir: string): VaultFiles {
@@ -31,6 +34,7 @@ export function vaultFiles(dir: string): VaultFiles {
     importScratch: `${database}.import`,
     newDatabase: `${database}.new`,
     newKeyFile: `${keyFile}.new`,
+    recovery: join(dir, 'vault.recovery'),
   };
 }
 
@@ -114,6 +118,17 @@ export class Vault {
     return this.#exclusive(['unlocked'], (signal) => this.#rotate(signal));
   }
 
+  /**
+   * Opens the vault with keys recovered from shares, for a vault this Mac's keys cannot open: `open`
+   * returns the master key and, if the slot holds one, the seal secret. The master key must open
+   * vault.db; then new keys on this Mac wrap both, and vault.key is replaced. vault.db is not rewritten,
+   * bar the seal key row.
+   */
+  recover(open: () => Promise<{ masterKey: Buffer; sealSecret: Buffer | null }>): Promise<void> {
+    if (this.#pending) return Promise.reject(new AppError('busy', 'The vault is busy'));
+    return this.#exclusive(['locked'], (signal) => this.#recover(open, signal));
+  }
+
   lock(): void {
     this.#abort?.abort();
     this.#close();
@@ -182,6 +197,8 @@ export class Vault {
       const keyFile = await this.#keyFileFor(masterKey, signal);
       ensurePrivateDir(this.files.dir);
       removeDatabaseFiles(this.files.database);
+      // A slot left from a vault that was here before would open nothing, yet look like a way in.
+      rmSync(this.files.recovery, { force: true });
       // SQLite creates files 0644 and gives -wal/-shm the main file's mode, so the file is made 0600 first.
       writeFileSync(this.files.database, '', { mode: 0o600 });
       db = openVaultDatabase(this.files.database, masterKey, { create: true });
@@ -223,6 +240,8 @@ export class Vault {
       const keyText = encodeKeyFile(await this.#keyFileFor(masterKey, signal));
       this.#close();
       for (const step of replacementSteps(this.files, keyText)) step();
+      // The shares were for the vault just replaced. Removed after the commit, so a failed import keeps them.
+      rmSync(this.files.recovery, { force: true });
       db = openVaultDatabase(this.files.database, masterKey, { create: false });
     } catch (error) {
       masterKey?.fill(0);
@@ -261,6 +280,45 @@ export class Vault {
         this.#settleFromDisk();
       }
       throw error;
+    }
+    this.#opened(db, masterKey);
+  }
+
+  async #recover(
+    open: () => Promise<{ masterKey: Buffer; sealSecret: Buffer | null }>,
+    signal: AbortSignal,
+  ): Promise<void> {
+    let masterKey: Buffer | null = null;
+    let sealSecret: Buffer | null = null;
+    let db: VaultDatabase | null = null;
+    try {
+      ({ masterKey, sealSecret } = await open());
+      if (!existsSync(this.files.database)) throw new AppError('corrupt', 'The vault database is missing');
+      try {
+        db = openVaultDatabase(this.files.database, masterKey, { create: false });
+      } catch (error) {
+        if (!(error instanceof AppError && error.code === 'corrupt')) throw error;
+        throw new AppError(
+          'corrupt',
+          'These shares are right, but the key they hold doesn’t open this vault’s database. The recovery file may be from an older copy of the vault.',
+        );
+      }
+      const keyText = encodeKeyFile(await this.#keyFileFor(masterKey, signal));
+      // Before the commit: until vault.key is replaced, a crash leaves the vault for the shares to recover
+      // again, and this row is then only rewritten.
+      if (sealSecret) {
+        const sealKeys = await newKeyPair(this.provider);
+        if (signal.aborted) throw new AppError('cancelled', 'The vault was locked before the new key was saved');
+        writeSealKey(db, wrapMasterKey(sealSecret, this.provider.kind, sealKeys, 'seal'));
+      }
+      for (const step of keySwapSteps(this.files, keyText)) step();
+    } catch (error) {
+      db?.close();
+      masterKey?.fill(0);
+      finishInterruptedImport(this.files);
+      throw error;
+    } finally {
+      sealSecret?.fill(0);
     }
     this.#opened(db, masterKey);
   }
@@ -319,15 +377,7 @@ export class Vault {
  */
 export function replacementSteps(files: VaultFiles, keyText: string): (() => void)[] {
   return [
-    () => {
-      const fd = openSync(files.newKeyFile, 'wx', 0o600);
-      try {
-        writeFileSync(fd, keyText);
-        fsyncSync(fd);
-      } finally {
-        closeSync(fd);
-      }
-    },
+    () => writeNewKeyFile(files, keyText),
     () => renameSync(files.importScratch, files.newDatabase),
     () => removeDatabaseFiles(files.database, ['-wal', '-shm', '-journal']),
     () => syncDirectory(files.dir),
@@ -335,6 +385,32 @@ export function replacementSteps(files: VaultFiles, keyText: string): (() => voi
     () => syncDirectory(files.dir),
     () => renameSync(files.newDatabase, files.database),
   ];
+}
+
+/**
+ * Replaces vault.key alone, after a recovery, through the same commit point, so finishInterruptedImport
+ * settles a crash here too: before step 3 vault.key.new is removed and the old key file stays (the
+ * shares can recover again); after it the new one is in place.
+ *
+ *   1 write vault.key.new, fsync   2 sync the directory   3 vault.key.new → vault.key   4 sync the directory
+ */
+export function keySwapSteps(files: VaultFiles, keyText: string): (() => void)[] {
+  return [
+    () => writeNewKeyFile(files, keyText),
+    () => syncDirectory(files.dir),
+    () => renameSync(files.newKeyFile, files.keyFile),
+    () => syncDirectory(files.dir),
+  ];
+}
+
+function writeNewKeyFile(files: VaultFiles, keyText: string): void {
+  const fd = openSync(files.newKeyFile, 'wx', 0o600);
+  try {
+    writeFileSync(fd, keyText);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 export function finishInterruptedImport(files: VaultFiles): void {

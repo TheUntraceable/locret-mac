@@ -25,12 +25,14 @@ export interface VaultStatus {
   imported?: boolean;
   /** The same, after a key rotation. */
   rotated?: boolean;
+  /** How many shares open the vault, when vault.recovery exists; read from that public file even while locked. */
+  recovery: { threshold: number } | null;
 }
 
 /** Read from vault.key as it is on disk. */
 export interface VaultKeyInfo {
   version: 1 | 2;
-  provider: 'secure-enclave' | 'software';
+  provider: 'secure-enclave' | 'software' | 'recovery';
   /** What the wrapping key is derived from: one exchange in version 1, two in version 2. */
   agreement: string[];
   derivation: string;
@@ -61,6 +63,42 @@ export interface VaultInfo {
   key: VaultKeyInfo;
   database: VaultDatabaseInfo;
   sealed: SealedInfo;
+  /** Null when there are no recovery shares. */
+  recovery: RecoveryInfo | null;
+}
+
+export const RECOVERY_PRESETS = [
+  { threshold: 2, shares: 3 },
+  { threshold: 3, shares: 5 },
+] as const;
+
+/** Read from vault.recovery, which holds public keys and wrapped keys only. */
+export type RecoveryInfo =
+  | {
+      state: 'ready';
+      threshold: number;
+      shares: number;
+      createdAt: Timestamp;
+      /** Printed on every share of the set, to tell sets apart. */
+      kitId: string;
+      key: VaultKeyInfo;
+      /** 'pending': the vault has sealed chats, and the file gains their key the next time Touch ID opens one. */
+      sealed: 'covered' | 'pending' | 'none';
+    }
+  /** Damaged, or not made for this vault as it is now; it opens nothing Locret will act on until replaced. */
+  | { state: 'unrecognised' };
+
+/**
+ * New shares, shown once. Nothing is written until the owner types back share `confirmNumber`; this
+ * and the share text sent back to be saved are the only times key material crosses IPC.
+ */
+export interface RecoveryDraft {
+  draftId: Id;
+  kitId: string;
+  threshold: number;
+  shares: { number: number; words: string[] }[];
+  confirmNumber: number;
+  coversSealed: boolean;
 }
 
 /** The second layer: read from the wrapped seal secret in the database, which has no secret part. */

@@ -23,6 +23,8 @@ import type {
   ModelFit,
   ModelRuntimeState,
   Project,
+  RecoveryDraft,
+  RecoveryInfo,
   SearchIndexStatus,
   Settings,
   VaultState,
@@ -96,6 +98,31 @@ export async function installMock(params: URLSearchParams): Promise<void> {
   let rotated = params.has('rotated');
   // `key=v1` is a vault from before the post-quantum key; `key=software` the dev software key.
   const keyParam = params.get('key');
+  // `recovery=ready|covered|pending|unrecognised` gives the vault a slot; `ready` covers no sealed chats.
+  let recoveryState = params.get('recovery') ?? 'none';
+  let recoveryPreset = { threshold: 2, shares: 3 };
+  let recoveryDraft: RecoveryDraft | null = null;
+  const recoveryOut = (): RecoveryInfo | null =>
+    recoveryState === 'none'
+      ? null
+      : recoveryState === 'unrecognised'
+        ? { state: 'unrecognised' }
+        : {
+            state: 'ready',
+            ...recoveryPreset,
+            createdAt: ago(9),
+            kitId: '7C3E-19A4',
+            key: {
+              version: 2,
+              provider: 'recovery',
+              agreement: ['ECDH P-256', 'ML-KEM-1024'],
+              derivation: 'HKDF-SHA256',
+              wrap: 'AES-256-GCM',
+              fingerprint: 'D41A 6E07 92BC 3F58',
+            },
+            sealed: recoveryState === 'covered' ? 'covered' : recoveryState === 'pending' ? 'pending' : 'none',
+          };
+  const recoveryStatus = () => (recoveryState === 'none' ? null : { threshold: recoveryPreset.threshold });
   const failOnce = new Map<RequestChannel, { code: IpcErrorCode; message: string }>();
 
   const chats = new Map(seed.chats.map((chat) => [chat.id, chat]));
@@ -647,18 +674,24 @@ export async function installMock(params: URLSearchParams): Promise<void> {
       autoPrompt = false;
       const reloaded = rotated;
       rotated = false;
-      return { state: vaultState, autoPrompt: prompt, insecureDevKey: keyParam === 'software', rotated: reloaded };
+      return {
+        state: vaultState,
+        autoPrompt: prompt,
+        insecureDevKey: keyParam === 'software',
+        rotated: reloaded,
+        recovery: recoveryStatus(),
+      };
     },
     'vault:create': async () => {
       await sleep(400);
       vaultState = 'unlocked';
-      return { state: vaultState, autoPrompt: false, insecureDevKey: false };
+      return { state: vaultState, autoPrompt: false, insecureDevKey: false, recovery: null };
     },
     'vault:unlock': async () => {
       if (unlockParam === 'hold') await new Promise<never>(() => {});
       await sleep(Number(unlockParam ?? 400));
       vaultState = 'unlocked';
-      return { state: vaultState, autoPrompt: false, insecureDevKey: false };
+      return { state: vaultState, autoPrompt: false, insecureDevKey: false, recovery: recoveryStatus() };
     },
     'vault:lock': () => {
       const url = new URL(location.href);
@@ -704,6 +737,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
         chatCipher: 'AES-256-GCM, a new nonce on every save',
         count: [...chats.values()].filter((chat) => chat.sealed && chat.activeLeafId !== null).length,
       },
+      recovery: recoveryOut(),
     }),
     'vault:verify': async () => {
       await sleep(900);
@@ -741,6 +775,75 @@ export async function installMock(params: URLSearchParams): Promise<void> {
       }
       vaultState = 'unlocked';
       return { status: 'imported' };
+    },
+
+    'recovery:create': async ({ threshold, shares }) => {
+      if ([...chats.values()].some((chat) => chat.sealed)) await askTouchId();
+      else await sleep(300);
+      recoveryPreset = { threshold, shares };
+      recoveryDraft = {
+        draftId: newId('draft'),
+        kitId: '7C3E-19A4',
+        threshold,
+        shares: Array.from({ length: shares }, (_, index) => ({ number: index + 1, words: mockShare(index) })),
+        confirmNumber: Math.min(2, shares),
+        coversSealed: [...chats.values()].some((chat) => chat.sealed),
+      };
+      return recoveryDraft;
+    },
+    'recovery:save-share': async ({ share }) => {
+      await sleep(200);
+      const number = (recoveryDraft?.shares.findIndex((s) => s.words.join(' ') === share) ?? 0) + 1;
+      return {
+        status: 'saved',
+        fileName: `Locret recovery share ${number} of ${recoveryPreset.shares} (7C3E-19A4).txt`,
+      };
+    },
+    'recovery:confirm': async ({ share }) => {
+      await sleep(300);
+      const asked = recoveryDraft?.shares[recoveryDraft.confirmNumber - 1]?.words ?? [];
+      const typed = share.trim().toLowerCase().split(/\s+/);
+      const wrong = asked.findIndex((word, index) => typed[index] !== word);
+      if (wrong !== -1) {
+        throw new MockError(
+          'invalid-request',
+          typed.length !== asked.length
+            ? `That share has ${typed.length} words; a share has 33.`
+            : `That share: word ${wrong + 1} doesn’t fit with the others. Check it against your copy.`,
+        );
+      }
+      recoveryState = [...chats.values()].some((chat) => chat.sealed) ? 'covered' : 'ready';
+      recoveryDraft = null;
+      return recoveryOut() as RecoveryInfo;
+    },
+    'recovery:check': async ({ shares }) => {
+      await sleep(400);
+      const short = shares.findIndex((share) => share.trim().split(/\s+/).length !== 33);
+      if (short !== -1) {
+        const count = shares[short]?.trim().split(/\s+/).length ?? 0;
+        throw new MockError(
+          'invalid-request',
+          `The ${['first', 'second', 'third'][short]} share has ${count} words; a share has 33.`,
+        );
+      }
+      return recoveryOut() as RecoveryInfo;
+    },
+    'recovery:remove': () => {
+      recoveryState = 'none';
+      return undefined;
+    },
+    'recovery:recover': async ({ shares }) => {
+      await sleep(500);
+      const short = shares.findIndex((share) => share.trim().split(/\s+/).length !== 33);
+      if (short !== -1) {
+        throw new MockError(
+          'invalid-request',
+          `The ${['first', 'second', 'third'][short]} share: word 9, “zebraa”, isn’t one of the share words. Check it against your copy.`,
+        );
+      }
+      await askTouchId();
+      vaultState = 'unlocked';
+      return { state: vaultState, autoPrompt: false, insecureDevKey: false, recovery: recoveryStatus() };
     },
 
     'settings:get': () => settings,
@@ -1269,4 +1372,17 @@ export async function installMock(params: URLSearchParams): Promise<void> {
     failNext: (channel, code, message) => failOnce.set(channel, { code, message }),
   };
   console.info(`${MOCK_MARKER}: window.locret is an in-memory mock`);
+}
+
+// Real BIP39 words, so the mock shares look like the real ones; the mock checks nothing but their order.
+const SHARE_WORDS = (
+  'bamboo artist hole marble ecology ramp orbit sand sure insect broccoli certain this obvious virtual dignity ' +
+  'ozone leader brief image ladder grid cloth evidence place phone humor stock quality edit surround useful exile ' +
+  'embody north verify skull receive short mirror super ten ill tiny discover social faint flight jacket pretty'
+).split(' ');
+
+function mockShare(index: number): string[] {
+  return Array.from({ length: 33 }, (_, position) =>
+    position === 0 ? 'bamboo' : (SHARE_WORDS[(position * 7 + index * 13) % SHARE_WORDS.length] ?? 'abandon'),
+  );
 }

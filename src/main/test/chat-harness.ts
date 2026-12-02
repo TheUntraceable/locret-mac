@@ -8,6 +8,7 @@ import { IncognitoChats } from '../chat/incognito';
 import { SealedChats } from '../chat/sealed';
 import { ChatStore } from '../chat/store';
 import { registerChatHandlers } from '../chat-handlers';
+import { registerCoreHandlers } from '../core-handlers';
 import { AppError } from '../errors';
 import { IpcRouter } from '../ipc';
 import type { ModelRecord } from '../models/registry';
@@ -28,6 +29,8 @@ import { MemoryStore } from '../search/memories';
 import { SearchIndex } from '../search/search-index';
 import { fold } from '../search/text';
 import { SettingsStore } from '../settings';
+import type { KeyAgreementProvider } from '../vault/key-provider';
+import { Recovery } from '../vault/recovery';
 import { softwareKeyProvider } from '../vault/software-key';
 import { Vault, vaultFiles } from '../vault/vault';
 
@@ -327,9 +330,10 @@ export async function chatHarness(
     recallWaitMs?: number;
     retryMs?: number;
     imageHelper?: string;
+    provider?: KeyAgreementProvider;
   } = {},
 ) {
-  const vault = new Vault(vaultFiles(dir), softwareKeyProvider);
+  const vault = new Vault(vaultFiles(dir), options.provider ?? softwareKeyProvider);
   await vault.create();
   const settings = new SettingsStore(join(dir, 'settings.json'));
   const runtime = new ScriptedRuntime(MODELS);
@@ -373,7 +377,27 @@ export async function chatHarness(
       emitted.push([event, payload]);
       router.emit(event, payload);
     },
+    onSecret: (secret) => recovery.coverSeal(secret),
   });
+  const recovery = new Recovery({ vault, sealSecret: () => sealed.recoverySecret() });
+  /** Where the core handlers' dialogs answer; null is a cancelled dialog. */
+  const paths: { export: string | null; import: string | null; share: string | null } = {
+    export: null,
+    import: null,
+    share: null,
+  };
+  registerCoreHandlers(
+    router,
+    vault,
+    settings,
+    {
+      exportPath: async () => paths.export,
+      importPath: async () => paths.import,
+      sharePath: async (name) => (paths.share === null ? null : join(paths.share, name)),
+    },
+    sealed,
+    recovery,
+  );
   const embedder = { model: 'test/embedder@1' as string | null };
   const search = new SearchIndex({
     db: () => vault.database,
@@ -433,8 +457,10 @@ export async function chatHarness(
   vault.onLock(() => sealed.onLock());
   vault.onLock(() => search.onLock());
   vault.onLock(() => runtime.wipeConversationState());
+  vault.onLock(() => recovery.onLock());
   vault.onStateChange((state) => {
     if (state === 'unlocked') {
+      recovery.heal();
       store.recoverInterrupted();
       store.pruneDrafts();
       search.start();
@@ -522,6 +548,8 @@ export async function chatHarness(
     store,
     incognito,
     sealed,
+    recovery,
+    paths,
     search,
     memories,
     embedder,

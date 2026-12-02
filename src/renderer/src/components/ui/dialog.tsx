@@ -6,7 +6,7 @@ import { Button } from './button';
 const BACKDROP =
   'fixed inset-0 z-50 bg-bg/70 transition-opacity duration-(--duration-base) ease-(--ease-out) data-ending-style:opacity-0 data-starting-style:opacity-0';
 const POPUP =
-  'pop fixed top-1/2 left-1/2 z-50 w-[min(420px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 rounded-card border border-border-2 bg-surface p-5 text-fg outline-none [--transform-origin:center]';
+  'pop fixed top-1/2 left-1/2 z-50 max-h-[calc(100vh-32px)] w-[min(420px,calc(100vw-32px))] overflow-y-auto -translate-x-1/2 -translate-y-1/2 rounded-card border border-border-2 bg-surface p-5 text-fg outline-none [--transform-origin:center]';
 
 export function Dialog({
   open,

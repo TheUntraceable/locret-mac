@@ -9,6 +9,8 @@ import { Kbd } from '../components/ui/kbd';
 import { call, errorCode } from '../ipc';
 import { greeting } from '../lib/greeting';
 import { openVault, prefersReducedMotion } from '../lib/opening';
+import { QUIET_LINK } from './CreateVault';
+import { RecoverVault } from './RecoverVault';
 
 const MESSAGES: Partial<Record<IpcErrorCode, string>> = {
   cancelled: 'Unlock cancelled.',
@@ -21,10 +23,13 @@ const isBlocked = (error: IpcErrorCode | null) => error === 'unavailable' || err
 
 export function LockScreen({
   autoPrompt,
+  recovery,
   onOpening,
   onUnlocked,
 }: {
   autoPrompt: boolean;
+  /** vault.recovery's threshold, when there is one: the screen offers to recover with shares. */
+  recovery: VaultStatus['recovery'];
   /** The vault is open and the opening has begun; must be stable, like `onUnlocked`. */
   onOpening: () => void;
   onUnlocked: (status: VaultStatus) => void;
@@ -33,15 +38,19 @@ export function LockScreen({
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState<IpcErrorCode | null>(null);
   const [failures, setFailures] = useState(0);
+  const [recovering, setRecovering] = useState(false);
   const [hour, setHour] = useState(() => new Date().getHours());
   const button = useRef<HTMLButtonElement>(null);
   const inFlight = useRef(false);
+  // Read by the focus and Return handlers, so neither raises Touch ID while shares are being typed.
+  const recoveringRef = useRef(false);
+  recoveringRef.current = recovering;
   // Set when the window loses focus while no prompt is showing. The Touch ID sheet itself takes focus,
   // so blur during a prompt must not count, or cancelling would immediately prompt again.
   const leftWhileIdle = useRef(false);
 
   const unlock = useCallback(async () => {
-    if (inFlight.current) return;
+    if (inFlight.current || recoveringRef.current) return;
     inFlight.current = true;
     setWaiting(true);
     setError(null);
@@ -110,6 +119,21 @@ export function LockScreen({
 
   const blocked = isBlocked(error);
 
+  if (recovering && recovery) {
+    return (
+      <RecoverVault
+        threshold={recovery.threshold}
+        onBack={() => setRecovering(false)}
+        onOpening={onOpening}
+        onUnlocked={onUnlocked}
+      />
+    );
+  }
+
+  // After an unlock that failed for a reason other than a cancel, this Mac's key may simply not be the
+  // one the vault was made with: shares are then the way in, and the link says so plainly.
+  const stuck = error !== null && error !== 'cancelled';
+
   return (
     <AuthLayout
       title={greeting(hour)}
@@ -133,6 +157,18 @@ export function LockScreen({
             </p>
           )
         )
+      }
+      secondary={
+        recovery &&
+        (stuck ? (
+          <Button variant="secondary" className="mt-1 w-full" disabled={waiting} onClick={() => setRecovering(true)}>
+            Recover with recovery shares
+          </Button>
+        ) : (
+          <button type="button" disabled={waiting} onClick={() => setRecovering(true)} className={QUIET_LINK}>
+            Recover with shares
+          </button>
+        ))
       }
     />
   );

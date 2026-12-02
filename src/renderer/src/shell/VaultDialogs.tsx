@@ -130,11 +130,24 @@ function ExportForm() {
 }
 
 function ImportVault() {
+  const [shares, setShares] = useState(false);
+  useEffect(() => {
+    call('vault:info').then(
+      (info) => setShares(info.recovery !== null),
+      () => {},
+    );
+  }, []);
   return (
     <>
       <p className="mt-4 rounded-control border border-danger/50 px-3 py-2.5 text-danger-fg text-sm leading-5">
         Your current chats will be gone. Export this vault first if you might want them back.
       </p>
+      {shares && (
+        <p className="mt-3 text-muted text-sm leading-5">
+          Your recovery shares belong to this vault and are removed with it. Make new ones for the imported vault in
+          Settings → Security.
+        </p>
+      )}
       <ImportForm
         replacing
         onImported={() => {

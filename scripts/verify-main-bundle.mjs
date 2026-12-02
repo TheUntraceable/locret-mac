@@ -1,5 +1,5 @@
 // Fails the production build if dev-only code (the software key provider, the export/import path
-// override) survived into the main bundle.
+// and share-file path overrides) survived into the main bundle.
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -9,6 +9,7 @@ const MARKERS = [
   'LOCRET_DEV_SOFTWARE_KEY',
   'ELECTRON_RENDERER_URL',
   'LOCRET_DEV_VAULT_FILE',
+  'LOCRET_DEV_SHARE_DIR',
 ];
 const root = new URL('../out/main/', import.meta.url).pathname;
 

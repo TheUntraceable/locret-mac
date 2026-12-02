@@ -35,16 +35,24 @@ export interface KeyFileV2 extends Omit<KeyFileV1, 'version'> {
 export type KeyFile = KeyFileV1 | KeyFileV2;
 
 /**
- * What a wrap holds: the vault's master key (vault.key), or the seal secret behind sealed chats (a meta row
- * in vault.db, made with key pairs of its own). Each derives its wrapping key under its own label, so a
- * wrap of one never opens as the other.
+ * What a wrap holds: the vault's master key (vault.key), the seal secret behind sealed chats (a meta row
+ * in vault.db, made with key pairs of its own), or either of those wrapped to the recovery key
+ * (vault.recovery). Each derives its wrapping key under its own label, so a wrap of one never opens as
+ * another.
  */
-export type WrapPurpose = 'vault' | 'seal';
+export type WrapPurpose = 'vault' | 'seal' | 'recovery-vault' | 'recovery-seal';
 
-const WRAP_LABELS: Record<WrapPurpose, string> = { vault: 'locret/vault-key-wrap', seal: 'locret/seal-key-wrap' };
+const WRAP_LABELS: Record<WrapPurpose, string> = {
+  vault: 'locret/vault-key-wrap',
+  seal: 'locret/seal-key-wrap',
+  'recovery-vault': 'locret/recovery-vault-key-wrap',
+  'recovery-seal': 'locret/recovery-seal-key-wrap',
+};
 const UNOPENABLE: Record<WrapPurpose, string> = {
   vault: 'The vault key could not be opened with this Mac’s key',
   seal: 'The key for sealed chats could not be opened with this Mac’s key',
+  'recovery-vault': 'The recovery file’s vault key could not be opened with these shares',
+  'recovery-seal': 'The recovery file’s key for sealed chats could not be opened with these shares',
 };
 
 /** Fresh key material in its own allocation, so zeroing it cannot be undone by a shared pool slab. */
@@ -129,7 +137,7 @@ export function wrapMasterKey(
 /** Fails closed: any change to the file, or a wrong private key, ends in an AppError and no key. */
 export async function unwrapMasterKey(
   file: KeyFile,
-  provider: KeyAgreementProvider,
+  provider: Pick<KeyAgreementProvider, 'kind' | 'agree' | 'agreeHybrid'>,
   signal?: AbortSignal,
   purpose: WrapPurpose = 'vault',
   reason: AuthReason = 'unlock',

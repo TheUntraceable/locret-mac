@@ -3,7 +3,9 @@ import { basename } from 'node:path';
 import type { SealedInfo, VaultStatus } from '../shared/types';
 import { AppError } from './errors';
 import type { IpcRouter } from './ipc';
+import { writePrivateFile } from './private-files';
 import type { SettingsStore } from './settings';
+import type { Recovery } from './vault/recovery';
 import { exportFileName, exportVault, MIN_PASSPHRASE_CHARS, passphraseOf, readVaultExport } from './vault/transfer';
 import type { Vault } from './vault/vault';
 import { databaseInfo, verifyDatabase } from './vault/verify';
@@ -13,6 +15,7 @@ import { decodeKeyFile, describeKeyFile } from './vault/wrap';
 export interface TransferDialogs {
   exportPath(defaultName: string): Promise<string | null>;
   importPath(): Promise<string | null>;
+  sharePath(defaultName: string): Promise<string | null>;
 }
 
 /** What the vault handlers need of sealed chats (chat/sealed.ts). */
@@ -28,6 +31,7 @@ export function registerCoreHandlers(
   settings: SettingsStore,
   dialogs: TransferDialogs,
   sealed: SealedVault,
+  recovery: Recovery,
 ): void {
   let launched = true;
   // Importing over an open vault, or rotating its key, locks it first, which reloads the page; the
@@ -37,6 +41,7 @@ export function registerCoreHandlers(
     state: vault.state,
     autoPrompt: false,
     insecureDevKey: vault.provider.kind === 'software',
+    recovery: vault.state === 'no-vault' ? null : thresholdOf(recovery.threshold()),
   });
 
   router.handle('vault:status', () => {
@@ -74,6 +79,7 @@ export function registerCoreHandlers(
       key: describeKeyFile(decodeKeyFile(readFileSync(vault.files.keyFile, 'utf8'))),
       database: databaseInfo(db),
       sealed: sealed.info(),
+      recovery: recovery.info(),
     };
   });
   router.handle('vault:verify', () =>
@@ -126,6 +132,29 @@ export function registerCoreHandlers(
     }),
   );
 
+  router.handle('recovery:create', (request) => recovery.create(request));
+  router.handle('recovery:save-share', async (request) => {
+    const file = recovery.shareFile(request);
+    const path = await dialogs.sharePath(file.name);
+    if (!path) return { status: 'cancelled' };
+    writePrivateFile(path, file.text);
+    return { status: 'saved', fileName: basename(path) };
+  });
+  router.handle('recovery:confirm', (request) => recovery.confirm(request));
+  router.handle('recovery:check', (request) => recovery.check(request));
+  router.handle('recovery:remove', () => {
+    recovery.remove();
+    return undefined;
+  });
+  router.handle('recovery:recover', async (request) => {
+    await recovery.recover(request);
+    return status();
+  });
+
   router.handle('settings:get', () => settings.get());
   router.handle('settings:update', (patch) => settings.update(patch));
+}
+
+function thresholdOf(threshold: number | null): { threshold: number } | null {
+  return threshold === null ? null : { threshold };
 }

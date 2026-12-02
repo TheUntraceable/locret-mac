@@ -41,9 +41,10 @@ describe('IPC router', () => {
     expect(await router.dispatch('memory:list', trustedFrame, undefined)).toEqual({ ok: true, value: [] });
   });
 
-  it('only lets vault status, create, unlock and import through while not unlocked', () => {
+  it('only lets vault status, create, unlock, import and recovery through while not unlocked', () => {
     const open = REQUEST_CHANNELS.filter((channel) => channel in CHANNEL_STATES).sort();
-    expect(open).toEqual(['vault:create', 'vault:import', 'vault:status', 'vault:unlock']);
+    expect(open).toEqual(['recovery:recover', 'vault:create', 'vault:import', 'vault:status', 'vault:unlock']);
+    expect(CHANNEL_STATES['recovery:recover']).toEqual(['locked']);
   });
 
   it.each(REQUEST_CHANNELS.filter((channel) => !(channel in CHANNEL_STATES)))(
@@ -57,7 +58,12 @@ describe('IPC router', () => {
 
   it('answers vault status while locked', async () => {
     const { router } = setup('locked');
-    router.handle('vault:status', () => ({ state: 'locked', autoPrompt: false, insecureDevKey: false }));
+    router.handle('vault:status', () => ({
+      state: 'locked',
+      autoPrompt: false,
+      insecureDevKey: false,
+      recovery: null,
+    }));
     expect(await router.dispatch('vault:status', trustedFrame, undefined)).toMatchObject({ ok: true });
   });
 

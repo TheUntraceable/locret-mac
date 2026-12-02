@@ -28,6 +28,8 @@ import type {
   Project,
   ProjectChanged,
   ProjectPatch,
+  RecoveryDraft,
+  RecoveryInfo,
   SealedChatChanged,
   SealedChatSummary,
   SearchIndexStatus,
@@ -61,6 +63,21 @@ export interface RequestMap {
   'vault:rotate': Request<undefined, undefined>;
   /** Checks every page's authentication code and the database's structure. */
   'vault:verify': Request<undefined, VaultVerifyResult>;
+
+  /**
+   * A new recovery secret split into shares, after Touch ID if a chat was ever sealed. Nothing is written
+   * until `recovery:confirm`; a lock or another create drops it.
+   */
+  'recovery:create': Request<{ threshold: number; shares: number }, RecoveryDraft>;
+  /** Main shows the save dialog and writes the share, which must be one of the draft's, as a text file. */
+  'recovery:save-share': Request<{ draftId: Id; share: string }, ExportResult>;
+  /** The owner types back the share the draft asked for; only then is vault.recovery written, replacing any before. */
+  'recovery:confirm': Request<{ draftId: Id; share: string }, RecoveryInfo>;
+  /** Whether these shares rebuild this vault's recovery key. Nothing is unwrapped or changed. */
+  'recovery:check': Request<{ shares: string[] }, RecoveryInfo>;
+  'recovery:remove': Request<undefined, undefined>;
+  /** Opens a locked vault with shares and keeps it on this Mac under new keys: one Touch ID. */
+  'recovery:recover': Request<{ shares: string[] }, VaultStatus>;
 
   'settings:get': Request<undefined, Settings>;
   'settings:update': Request<Partial<Settings>, Settings>;
@@ -191,6 +208,12 @@ export const REQUEST_CHANNELS = Object.keys({
   'vault:import': 1,
   'vault:rotate': 1,
   'vault:verify': 1,
+  'recovery:create': 1,
+  'recovery:save-share': 1,
+  'recovery:confirm': 1,
+  'recovery:check': 1,
+  'recovery:remove': 1,
+  'recovery:recover': 1,
   'settings:get': 1,
   'settings:update': 1,
   'system:info': 1,
@@ -268,6 +291,9 @@ export const CHANNEL_STATES: Partial<Record<RequestChannel, readonly VaultState[
   'vault:unlock': ['locked'],
   // Restoring onto a new Mac starts from no vault; the file is protected by its own passphrase.
   'vault:import': ['no-vault', 'unlocked'],
+  // A restored backup on a new Mac. Its only input is share text, checked in main; the vault opens only
+  // if the key the shares rebuild unwraps a master key that opens vault.db.
+  'recovery:recover': ['locked'],
 };
 
 export function channelAllowed(channel: RequestChannel, state: VaultState): boolean {

@@ -18,6 +18,21 @@ const failNext = (code) => (page) =>
 // The dev server serves the shell as hundreds of modules, where the app loads one local chunk; fetch
 // them first so the opening is filmed at production speed. lock-unlock-cold films it without.
 const warmShell = (page) => page.js(`import('/src/shell/Shell.tsx').then(() => true)`);
+const toRecovery = async (page) => {
+  await page.key(',', ['meta']);
+  await page.click({ text: 'Security', selector: '[role=tab]' });
+  await page.wait(300);
+  await page.js(`document.querySelector('[aria-label="Recovery shares"]').scrollIntoView({ block: 'start' })`);
+};
+// A whole share's worth of words, and one cut short.
+const SHARE = `bamboo ${'orbit sand sure insect broccoli certain this obvious '.repeat(4).trim()}`;
+const focusField = (index) => (page) => page.js(`document.querySelectorAll('textarea')[${index}].focus()`);
+const makeShares = async (page) => {
+  await toRecovery(page);
+  await page.click({ text: 'Create…', selector: 'button' });
+  await page.click({ text: 'Make shares', selector: '[role=dialog] button' });
+  await page.wait(700);
+};
 
 export const scenarios = [
   {
@@ -635,6 +650,126 @@ export const scenarios = [
       await page.click({ text: 'Rotate…', selector: 'button' });
       await page.click({ text: 'Rotate key', selector: '[role=dialog] button' });
       await page.wait(3000);
+    },
+  },
+  ...[
+    ['security-recovery-none', ''],
+    ['security-recovery-ready', 'recovery=ready'],
+    ['security-recovery-covered', 'recovery=covered&sealed=some'],
+    ['security-recovery-pending', 'recovery=pending&sealed=some'],
+    ['security-recovery-unrecognised', 'recovery=unrecognised'],
+  ].map(([name, query]) => ({ name, query, steps: toRecovery })),
+  {
+    name: 'recovery-create-intro',
+    query: 'sealed=some',
+    steps: async (page) => {
+      await toRecovery(page);
+      await page.click({ text: 'Create…', selector: 'button' });
+    },
+  },
+  {
+    name: 'recovery-create-share',
+    steps: async (page) => {
+      await makeShares(page);
+      await page.click({ text: 'Save as text file…', selector: '[role=dialog] button' });
+      await page.wait(400);
+    },
+  },
+  {
+    name: 'recovery-create-confirm-error',
+    steps: async (page) => {
+      await makeShares(page);
+      await page.click({ text: 'Next share', selector: '[role=dialog] button' });
+      await page.click({ text: 'Next share', selector: '[role=dialog] button' });
+      await page.click({ text: 'I’ve kept them all', selector: '[role=dialog] button' });
+      await page.type(SHARE);
+      await page.click({ text: 'Finish', selector: '[role=dialog] button' });
+      await page.wait(600);
+    },
+  },
+  {
+    name: 'recovery-check',
+    query: 'recovery=ready',
+    steps: async (page) => {
+      await toRecovery(page);
+      await page.click({ text: 'Check…', selector: 'button' });
+      await page.type(SHARE);
+      await focusField(1)(page);
+      await page.type('bamboo artist hole marble ecology ramp');
+      await page.click({ text: 'Check', selector: '[role=dialog] button' });
+      await page.wait(700);
+    },
+  },
+  {
+    name: 'recovery-check-ok',
+    query: 'recovery=ready',
+    steps: async (page) => {
+      await toRecovery(page);
+      await page.click({ text: 'Check…', selector: 'button' });
+      await page.type(SHARE);
+      await focusField(1)(page);
+      await page.type(SHARE);
+      await page.click({ text: 'Check', selector: '[role=dialog] button' });
+      await page.wait(700);
+    },
+  },
+  {
+    name: 'recovery-remove',
+    query: 'recovery=ready',
+    steps: async (page) => {
+      await toRecovery(page);
+      await page.click({ text: 'Remove…', selector: 'button' });
+    },
+  },
+  {
+    name: 'security-rotate-recovery',
+    query: 'recovery=ready',
+    steps: async (page) => {
+      await page.key(',', ['meta']);
+      await page.click({ text: 'Security', selector: '[role=tab]' });
+      await page.click({ text: 'Rotate…', selector: 'button' });
+    },
+  },
+  {
+    name: 'import-dialog-recovery',
+    query: 'recovery=ready',
+    steps: async (page) => {
+      await page.key(',', ['meta']);
+      await page.click({ text: 'Vault', selector: '[role=tab]' });
+      await page.click({ text: 'Import…', selector: 'button' });
+      await page.wait(300);
+    },
+  },
+  { name: 'lock-recover-link', query: 'vault=locked&recovery=ready' },
+  {
+    // An unlock that fails as it does with this Mac's key on a vault from another: shares come forward.
+    name: 'lock-recover-stuck',
+    query: 'vault=locked&recovery=ready',
+    steps: async (page) => {
+      await failNext('corrupt')(page);
+      await page.click(unlockButton);
+      await page.wait(500);
+    },
+  },
+  {
+    name: 'lock-recover-sheet',
+    query: 'vault=locked&recovery=ready',
+    steps: async (page) => {
+      await page.click({ text: 'Recover with shares', selector: 'button' });
+      await page.wait(500);
+    },
+  },
+  {
+    name: 'lock-recover-error',
+    query: 'vault=locked&recovery=ready',
+    steps: async (page) => {
+      await page.click({ text: 'Recover with shares', selector: 'button' });
+      await page.wait(300);
+      await page.type(SHARE);
+      await focusField(1)(page);
+      await page.type('bamboo artist hole marble zebraa');
+      await page.click({ text: 'Recover vault', selector: 'button' });
+      await page.wait(900);
     },
   },
   {

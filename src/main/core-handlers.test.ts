@@ -10,6 +10,7 @@ import { IpcRouter } from './ipc';
 import { SettingsStore } from './settings';
 import { tempDirs } from './test/helpers';
 import type { KeyAgreementProvider } from './vault/key-provider';
+import { Recovery } from './vault/recovery';
 import { softwareKeyProvider } from './vault/software-key';
 import { Vault, vaultFiles } from './vault/vault';
 
@@ -27,6 +28,7 @@ function setup(dir = tempDir(), provider: KeyAgreementProvider = softwareKeyProv
   const dialogs = {
     exportPath: vi.fn(async (_defaultName: string): Promise<string | null> => null),
     importPath: vi.fn(async (): Promise<string | null> => null),
+    sharePath: vi.fn(async (_defaultName: string): Promise<string | null> => null),
   };
   const sealed = new SealedChats({
     vault,
@@ -34,7 +36,8 @@ function setup(dir = tempDir(), provider: KeyAgreementProvider = softwareKeyProv
     endReply: () => {},
     emit: () => {},
   });
-  registerCoreHandlers(router, vault, new SettingsStore(join(dir, 'settings.json')), dialogs, sealed);
+  const recovery = new Recovery({ vault, sealSecret: () => sealed.recoverySecret() });
+  registerCoreHandlers(router, vault, new SettingsStore(join(dir, 'settings.json')), dialogs, sealed, recovery);
   const call = <C extends RequestChannel>(channel: C, request?: RequestOf<C>) =>
     router.dispatch(channel, trustedFrame, request);
   return { dir, vault, sealed, dialogs, call };
@@ -207,6 +210,7 @@ describe('vault security handlers', { timeout: 30_000 }, () => {
         key: expect.objectContaining({ version: 2, provider: 'software', agreement: ['ECDH P-256', 'ML-KEM-1024'] }),
         database: expect.objectContaining({ format: 'SQLCipher 4', pageMac: 'HMAC-SHA-512' }),
         sealed: expect.objectContaining({ key: null, count: 0 }),
+        recovery: null,
       },
     });
   });

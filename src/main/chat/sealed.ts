@@ -15,6 +15,8 @@ export interface SealedOptions {
   /** Ends the chat's reply in progress, if any, storing what it has written so far. */
   endReply: (chatId: Id) => void;
   emit: (event: 'sealed:changed', payload: EventMap['sealed:changed']) => void;
+  /** Handed the seal secret each time Touch ID unwraps or makes it, so recovery shares can cover it. */
+  onSecret?: (secret: Buffer) => void;
 }
 
 interface Held {
@@ -266,17 +268,27 @@ export class SealedChats {
   }
 
   /** For an export: the seal secret behind its own Touch ID check, or null when nothing was ever sealed. */
-  async exportSecret(): Promise<Buffer | null> {
+  exportSecret(): Promise<Buffer | null> {
+    return this.#secretFor(
+      'export-sealed',
+      'Nothing was saved: Touch ID is needed to include your sealed chats in the export.',
+    );
+  }
+
+  /** The same, so new recovery shares cover sealed chats from the start. */
+  recoverySecret(): Promise<Buffer | null> {
+    return this.#secretFor(
+      'recovery-shares',
+      'No shares were made: Touch ID is needed so they can open your sealed chats too.',
+    );
+  }
+
+  async #secretFor(reason: AuthReason, cancelled: string): Promise<Buffer | null> {
     if (!readSealKey(this.#db())) return null;
     try {
-      return (await this.#secret('export-sealed', false)).secret;
+      return (await this.#secret(reason, false)).secret;
     } catch (error) {
-      if (error instanceof AppError && error.code === 'cancelled') {
-        throw new AppError(
-          'cancelled',
-          'Nothing was saved: Touch ID is needed to include your sealed chats in the export.',
-        );
-      }
+      if (error instanceof AppError && error.code === 'cancelled') throw new AppError('cancelled', cancelled);
       throw error;
     }
   }
@@ -341,6 +353,7 @@ export class SealedChats {
         if (!same) throw new AppError('internal', 'The new key for sealed chats did not round-trip');
       }
       if (vault.session !== session || asking.signal.aborted) throw new AppError('locked', 'The vault is locked');
+      this.options.onSecret?.(secret);
       return { secret, created };
     } catch (error) {
       secret?.fill(0);

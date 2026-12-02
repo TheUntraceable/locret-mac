@@ -14,7 +14,8 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
 
 - `src/main` — main process. `vault/` (key wrap, encrypted DB, lock, auto-lock, key rotation in `vault.ts`,
   export/import in `transfer.ts`, Verify and the cipher facts the Security page shows in `verify.ts`, the sealed-chat
-  key derivation and blob cipher in `seal.ts`), `ipc.ts` (router + locked guard), `core-handlers.ts` (vault and settings handlers), `window.ts` (window, `app://`
+  key derivation and blob cipher in `seal.ts`, recovery shares: the slot in `recovery.ts`, the word format and Shamir
+  split in `shares.ts`, the BIP39 list in `bip39-english.ts`), `ipc.ts` (router + locked guard), `core-handlers.ts` (vault and settings handlers), `window.ts` (window, `app://`
   protocol, renderer session), `paths.ts`
 - `src/main/models` — Hugging Face resolution (`hf.ts`), network allowlist (`net.ts`), downloads, installed-model
   registry (`models.json`), GGUF header reader; `model-handlers.ts` registers their IPC
@@ -58,7 +59,7 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   log it, put it in argv/env, or keep a copy of the buffer from `vault.withMasterKey`.
 - Nothing decrypted is written to disk: all chat data goes in `vault.db` (SQLCipher-format, WAL encrypted, temp store in
   memory). No caches, temp files, logs or exports of chat content outside it. Only settings.json, the installed model
-  list and model files are plain.
+  list, model files and `vault.recovery` (public keys and wraps) are plain.
 - The locked guard in `src/shared/contract.ts` (`CHANNEL_STATES`) decides what runs while locked. Everything not listed
   there requires an unlocked vault, and events are dropped while locked. Adding a channel to that list is a security
   decision.
@@ -66,7 +67,7 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
 - Dev and tests never use `~/Library/Application Support/Locret`. Tests use temp directories and the software key
   provider; never trigger the real Secure Enclave prompt from automated tests.
 - The software key provider stays dev-only: gated on `import.meta.env.DEV`, checked by `scripts/verify-main-bundle.mjs`.
-  So does `LOCRET_DEV_VAULT_FILE` (stands in for the export/import dialogs).
+  So does `LOCRET_DEV_VAULT_FILE` (stands in for the export/import dialogs), and `LOCRET_DEV_SHARE_DIR`.
 - Export/import (`vault/transfer.ts`) is the only place the master key is wrapped by anything but this Mac's key:
   scrypt (recorded, bounded before any work) + AES-256-GCM with the header as associated data, and the snapshot's
   SHA-256 in that header. The snapshot is `VACUUM INTO` (ciphertext under the same key, WAL included, never decrypted);
@@ -129,6 +130,25 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   instructions and memories (with no query vector). Listed by id and dates only; the title stays in the blob.
   Export carries the seal secret only in format 2 (with the master key, under the passphrase key, header as AAD);
   import re-wraps it to new seal keys before the swap. Blobs from older schemas are migrated in memory on open.
+- Recovery shares (`vault/recovery.ts`, `vault/shares.ts`, opt-in): a random 32-byte R is split with Shamir over
+  GF(2^8) (`shamir-secret-sharing`, pinned) into 2 of 3 or 3 of 5 shares of 33 BIP39 words, shown once; R is zeroed
+  and never stored. R derives (HKDF-SHA256, `deriveRecoveryKeys`) a P-256 and an ML-KEM-1024 key pair; only the
+  public halves are kept, in `vault.recovery` (0600, atomic), with the master key and, once there is one, the seal
+  secret wrapped to them by `wrap.ts` under the `recovery-vault`/`recovery-seal` purposes and provider `recovery`,
+  which `decodeKeyFile` never accepts. Changing the derivation or the word format orphans paper shares: the frozen
+  vectors in the tests must keep passing. The `recovery_slot` meta row names the slot made for this vault; a slot
+  that does not match is never wrapped to, since anyone can write a plain file. `heal` (every unlock) re-wraps the
+  master key when the slot's check value is stale (rotation, a crash); `coverSeal` does the same for the seal secret
+  whenever `SealedChats` unwraps it. Creating shares with a seal key asks Touch ID once (`recovery-shares`). The slot
+  is written only once the owner types one share back; a lock or a new create drops the draft. Import and create
+  remove the slot. `recovery:recover` is the only recovery channel allowed while locked: share text in, the rebuilt
+  public keys must equal the slot's, the master key must open vault.db, then `Vault.recover` makes keys on this Mac
+  (one Touch ID), stores the re-wrapped seal key and swaps vault.key through `keySwapSteps` (vault.key.new + rename,
+  settled by `finishInterruptedImport`); vault.db is otherwise untouched. Shares are the one key material allowed
+  over IPC: the draft's words to show, and share text sent back (check, confirm, recover, save, which main writes
+  through its own save dialog; `LOCRET_DEV_SHARE_DIR` stands in for it in dev, gated like `LOCRET_DEV_VAULT_FILE`).
+  R, the recovery private keys, the master key and the seal secret never cross. The renderer drops the words when
+  the dialog closes and never offers to copy or print them.
 - Recalled text is data: only the user's own messages from other chats, inside the `<recalled_context>` fence in
   the user turn it was found for (never the system text), with fence tags in it neutralised, replayed unchanged.
 - Model-saved memories go through `MemoryStore.saveFromTool`: credentials and long numbers are refused, and so is

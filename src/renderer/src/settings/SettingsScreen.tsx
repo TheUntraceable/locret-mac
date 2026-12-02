@@ -12,7 +12,7 @@ import {
 } from '../../../shared/types';
 import { Button, IconButton } from '../components/ui/button';
 import { Input, Select, Switch, Textarea } from '../components/ui/controls';
-import { Dialog, DialogActions } from '../components/ui/dialog';
+import { ConfirmDialog, Dialog, DialogActions } from '../components/ui/dialog';
 import { ICON_SM } from '../components/ui/icon';
 import { toast } from '../components/ui/toast';
 import { call, errorMessage } from '../ipc';
@@ -27,6 +27,7 @@ import { loadSearchStatus, models, useChatModels } from '../state/models';
 import { loadSettings, settings, updateSettings } from '../state/settings';
 import { navigate, openChat, type SettingsSection, setVaultDialog } from '../state/ui';
 import { memoryLength, placeMemory } from './memory-list';
+import { CheckSharesDialog, CreateSharesDialog } from './recovery-dialogs';
 
 const SECTIONS: { id: SettingsSection; label: string }[] = [
   { id: 'general', label: 'General' },
@@ -604,6 +605,9 @@ function Security() {
     call('vault:info').then(setInfo, (error) => setInfo({ error: errorMessage(error) }));
   };
   useEffect(load, []);
+  const refresh = () => {
+    call('vault:info').then(setInfo, () => {});
+  };
   return (
     <>
       <Heading title="Security" body="How this vault is protected, read from its key file and database just now." />
@@ -650,6 +654,7 @@ function Security() {
             <Fact label="Library" value={info?.database.library ?? '…'} />
           </div>
           {info && <SealedLayer info={info} />}
+          {info && <RecoveryLayer info={info} onChanged={refresh} />}
           <div className="mt-6">
             <Group>
               <VerifyRow />
@@ -698,6 +703,115 @@ function SealedLayer({ info }: { info: VaultInfo }) {
         <Fact label="Each chat’s key" value={info.sealed.chatKey} />
         <Fact label="Each chat" value={info.sealed.chatCipher} />
       </div>
+    </section>
+  );
+}
+
+const SEAL_COVER = {
+  covered: 'Covered',
+  pending: 'Once Touch ID next opens a sealed chat',
+  none: 'None sealed yet; each is covered as it’s sealed',
+};
+
+/** The recovery slot, as vault.recovery describes it; its contents are public keys and wrapped keys. */
+function RecoveryLayer({ info, onChanged }: { info: VaultInfo; onChanged: () => void }) {
+  const [dialog, setDialog] = useState<'create' | 'check' | 'remove' | null>(null);
+  const recovery = info.recovery;
+  const ready = recovery?.state === 'ready' ? recovery : null;
+  const sealedKey = info.sealed.key !== null;
+  const remove = async () => {
+    try {
+      await call('recovery:remove');
+      toast('Recovery shares removed.');
+      onChanged();
+    } catch (error) {
+      toast('Couldn’t remove the shares.', { description: errorMessage(error) });
+    }
+  };
+  return (
+    <section className="mt-8" aria-label="Recovery shares">
+      <h3 className="font-medium text-fg text-sm">Recovery shares</h3>
+      <p className="mt-1 text-muted text-sm leading-5">
+        {ready
+          ? `Any ${ready.threshold} of your ${ready.shares} shares rebuild a recovery key. Locret keeps only its public half, in vault.recovery beside the vault, with the master key${ready.sealed === 'covered' ? ' and the seal secret' : ''} wrapped to it: the shares and a copy of the vault folder open everything without Touch ID. Rotating the vault key keeps them working; replacing them retires them.`
+          : recovery
+            ? 'There’s a vault.recovery file beside the vault, but it’s damaged or wasn’t made for this vault as it is now, so Locret won’t use it. Replace it with new shares, or remove it.'
+            : 'This vault opens only with this Mac’s Secure Enclave, so a backup of it can’t be opened on another Mac. Recovery shares split a recovery key into word lists you keep in different places; enough of them, with a copy of the vault folder, open it anywhere.'}
+      </p>
+      {ready && (
+        <div className="mt-3 rounded-card border border-border bg-surface px-4 py-1">
+          <Fact label="Shares" value={`${ready.threshold} of ${ready.shares}, made ${formatDate(ready.createdAt)}`} />
+          <Fact label="Set" value={ready.kitId} mono />
+          <Fact label="Sealed chats" value={sealedKey ? SEAL_COVER[ready.sealed] : SEAL_COVER.none} />
+          <Fact label="Recovery key" value={ready.key.agreement.join(' + ')} />
+          <Fact label="Wrapping" value={`${ready.key.derivation}, ${ready.key.wrap}, in vault.recovery`} />
+          <Fact label="Recovery key fingerprint" value={ready.key.fingerprint} mono />
+        </div>
+      )}
+      <div className="mt-3">
+        <Group>
+          {ready ? (
+            <>
+              <Row label="Check shares" description="See whether shares you hold still open this vault.">
+                <Button variant="secondary" size="xs" onClick={() => setDialog('check')}>
+                  Check…
+                </Button>
+              </Row>
+              <Row label="Replace shares" description="Make a new set; the shares you have stop working.">
+                <Button variant="secondary" size="xs" onClick={() => setDialog('create')}>
+                  Replace…
+                </Button>
+              </Row>
+              <Row label="Remove shares" description="Only Touch ID on this Mac opens the vault again.">
+                <Button variant="secondary" size="xs" onClick={() => setDialog('remove')}>
+                  Remove…
+                </Button>
+              </Row>
+            </>
+          ) : (
+            <>
+              <Row
+                label={recovery ? 'Replace shares' : 'Create shares'}
+                description={`Any 2 of 3, or 3 of 5, open the vault${sealedKey ? ', sealed chats included' : ''}.`}
+              >
+                <Button variant="secondary" size="xs" onClick={() => setDialog('create')}>
+                  {recovery ? 'Replace…' : 'Create…'}
+                </Button>
+              </Row>
+              {recovery && (
+                <Row label="Remove the file" description="Delete vault.recovery.">
+                  <Button variant="secondary" size="xs" onClick={() => setDialog('remove')}>
+                    Remove…
+                  </Button>
+                </Row>
+              )}
+            </>
+          )}
+        </Group>
+      </div>
+      <CreateSharesDialog
+        open={dialog === 'create'}
+        onOpenChange={(open) => setDialog(open ? 'create' : null)}
+        replacing={ready !== null}
+        sealedKey={sealedKey}
+        onCreated={onChanged}
+      />
+      {ready && (
+        <CheckSharesDialog
+          key={ready.kitId}
+          open={dialog === 'check'}
+          onOpenChange={(open) => setDialog(open ? 'check' : null)}
+          threshold={ready.threshold}
+        />
+      )}
+      <ConfirmDialog
+        open={dialog === 'remove'}
+        onOpenChange={(open) => setDialog(open ? 'remove' : null)}
+        title="Remove recovery shares?"
+        description="Locret deletes vault.recovery, and your shares no longer open this vault. A copy of the vault folder made while they worked, in a backup for instance, still holds the file: with the shares, that copy opens as it was then."
+        confirmLabel="Remove shares"
+        onConfirm={remove}
+      />
     </section>
   );
 }
@@ -859,6 +973,12 @@ function RotateDialog({
         <li>Locret locks and reopens on its own, so a reply being written stops where it is.</li>
         <li>Copies of the old key file, in a backup for instance, won’t open this vault again.</li>
         <li>Exports you made before still open with their passphrase.</li>
+        {info.recovery?.state === 'ready' && (
+          <li>
+            Your recovery shares keep working: the new key is wrapped to them as Locret reopens. To retire them, replace
+            them.
+          </li>
+        )}
       </ul>
       <p className="mt-4 rounded-control border border-border-2 px-3 py-2.5 text-muted text-sm leading-5">
         It’s worth{' '}

@@ -112,6 +112,7 @@ let reasons = [
     "open-sealed": "open a sealed chat",
     "seal": "seal a chat",
     "export-sealed": "export your sealed chats",
+    "recovery-shares": "set up recovery shares",
 ]
 
 func authenticationContext(_ request: [String: Any]) -> LAContext {

@@ -50,7 +50,12 @@ export function App() {
           )}
           {status.state === 'no-vault' && <CreateVault onOpening={onOpening} onCreated={setStatus} />}
           {status.state === 'locked' && (
-            <LockScreen autoPrompt={status.autoPrompt} onOpening={onOpening} onUnlocked={setStatus} />
+            <LockScreen
+              autoPrompt={status.autoPrompt}
+              recovery={status.recovery}
+              onOpening={onOpening}
+              onUnlocked={setStatus}
+            />
           )}
           {status.insecureDevKey && <InsecureDevBadge />}
         </ToastProvider>

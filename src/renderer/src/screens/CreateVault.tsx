@@ -16,7 +16,7 @@ const MESSAGES: Partial<Record<IpcErrorCode, string>> = {
   unavailable: 'This Mac’s Secure Enclave isn’t available right now.',
 };
 
-const QUIET_LINK = 'no-drag rounded-control px-2 py-1 text-muted text-sm hover:text-fg';
+export const QUIET_LINK = 'no-drag rounded-control px-2 py-1 text-muted text-sm hover:text-fg';
 
 export function CreateVault({
   onOpening,

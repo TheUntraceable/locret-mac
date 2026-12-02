@@ -1,13 +1,14 @@
 import { spawn } from 'node:child_process';
 import { AppError } from '../errors';
 
-export type KeyProviderKind = 'secure-enclave' | 'software';
+/** 'recovery' is the key pair rebuilt from recovery shares (recovery.ts); decodeKeyFile never accepts it. */
+export type KeyProviderKind = 'secure-enclave' | 'software' | 'recovery';
 
 /**
  * Which sentence the Touch ID sheet finishes "Locret is trying to …" with. The helper maps each name to
  * fixed text of its own, so nothing the app writes ever reaches the sheet.
  */
-export type AuthReason = 'unlock' | 'open-sealed' | 'seal' | 'export-sealed';
+export type AuthReason = 'unlock' | 'open-sealed' | 'seal' | 'export-sealed' | 'recovery-shares';
 
 export interface KeyPair {
   /** Opaque handle to the private key. For the Secure Enclave, only this Mac's enclave can use it. */
