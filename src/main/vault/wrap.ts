@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, createECDH, createHash, hkdfSync, ran
 import { ml_kem1024 } from '@noble/post-quantum/ml-kem.js';
 import type { VaultKeyInfo } from '../../shared/types';
 import { AppError } from '../errors';
-import type { HybridKeyPair, KeyAgreementProvider, KeyPair, KeyProviderKind } from './key-provider';
+import type { AuthReason, HybridKeyPair, KeyAgreementProvider, KeyPair, KeyProviderKind } from './key-provider';
 
 export const MASTER_KEY_BYTES = 32;
 const NONCE_BYTES = 12;
@@ -34,6 +34,19 @@ export interface KeyFileV2 extends Omit<KeyFileV1, 'version'> {
 
 export type KeyFile = KeyFileV1 | KeyFileV2;
 
+/**
+ * What a wrap holds: the vault's master key (vault.key), or the seal secret behind sealed chats (a meta row
+ * in vault.db, made with key pairs of its own). Each derives its wrapping key under its own label, so a
+ * wrap of one never opens as the other.
+ */
+export type WrapPurpose = 'vault' | 'seal';
+
+const WRAP_LABELS: Record<WrapPurpose, string> = { vault: 'locret/vault-key-wrap', seal: 'locret/seal-key-wrap' };
+const UNOPENABLE: Record<WrapPurpose, string> = {
+  vault: 'The vault key could not be opened with this Mac’s key',
+  seal: 'The key for sealed chats could not be opened with this Mac’s key',
+};
+
 /** Fresh key material in its own allocation, so zeroing it cannot be undone by a shared pool slab. */
 export function generateMasterKey(): Buffer {
   return randomFillSync(Buffer.alloc(MASTER_KEY_BYTES));
@@ -43,14 +56,19 @@ export function generateMasterKey(): Buffer {
 type Exchange = Omit<KeyFileV1, 'nonce' | 'wrappedKey' | 'tag'> | Omit<KeyFileV2, 'nonce' | 'wrappedKey' | 'tag'>;
 
 /**
- * The label names the version and the provider, and the salt binds every public value of the exchange, so
- * a key file whose fields were swapped, downgraded or relabelled derives a different key and fails to open.
+ * The label names the purpose, the version and the provider (it is the HKDF info and the GCM associated
+ * data), and the salt binds every public value of the exchange, so a key file whose fields were swapped,
+ * downgraded or relabelled, or a seal wrap read as a vault key, derives a different key and fails to open.
  *   v1  ikm = ECDH secret                 salt = ephemeral point ‖ provider point
  *   v2  ikm = ECDH secret ‖ ML-KEM secret  salt = ephemeral point ‖ provider point ‖ ML-KEM key ‖ ciphertext
  * Every part has a fixed length, so the concatenations are unambiguous.
  */
-function deriveWrappingKey(exchange: Exchange, secrets: Buffer[]): { key: Buffer; label: Buffer } {
-  const label = Buffer.from(`locret/vault-key-wrap/v${exchange.version}/${exchange.provider}`);
+function deriveWrappingKey(
+  exchange: Exchange,
+  secrets: Buffer[],
+  purpose: WrapPurpose,
+): { key: Buffer; label: Buffer } {
+  const label = Buffer.from(`${WRAP_LABELS[purpose]}/v${exchange.version}/${exchange.provider}`);
   const transcript = [exchange.ephemeralPublicKey, exchange.providerPublicKey];
   if (exchange.version === 2) transcript.push(exchange.kemPublicKey, exchange.kemCiphertext);
   const ikm = Buffer.concat(secrets);
@@ -74,14 +92,19 @@ function seal(masterKey: Buffer, key: Buffer, label: Buffer) {
 }
 
 /** A version 2 file for a hybrid key pair, a version 1 file for a P-256-only one. */
-export function wrapMasterKey(masterKey: Buffer, provider: KeyProviderKind, keys: KeyPair | HybridKeyPair): KeyFile {
+export function wrapMasterKey(
+  masterKey: Buffer,
+  provider: KeyProviderKind,
+  keys: KeyPair | HybridKeyPair,
+  purpose: WrapPurpose = 'vault',
+): KeyFile {
   const ecdh = createECDH('prime256v1');
   const ephemeralPublicKey = ecdh.generateKeys();
   const sharedSecret = ecdh.computeSecret(keys.publicKey);
   const common = { provider, keyBlob: keys.keyBlob, providerPublicKey: keys.publicKey, ephemeralPublicKey };
   if (!('kemPublicKey' in keys)) {
     const exchange = { ...common, version: 1 } as const;
-    const { key, label } = deriveWrappingKey(exchange, [sharedSecret]);
+    const { key, label } = deriveWrappingKey(exchange, [sharedSecret], purpose);
     sharedSecret.fill(0);
     return { ...exchange, ...seal(masterKey, key, label) };
   }
@@ -93,10 +116,11 @@ export function wrapMasterKey(masterKey: Buffer, provider: KeyProviderKind, keys
     kemPublicKey: keys.kemPublicKey,
     kemCiphertext: Buffer.from(cipherText),
   } as const;
-  const { key, label } = deriveWrappingKey(exchange, [
-    sharedSecret,
-    Buffer.from(kemSecret.buffer, kemSecret.byteOffset, kemSecret.byteLength),
-  ]);
+  const { key, label } = deriveWrappingKey(
+    exchange,
+    [sharedSecret, Buffer.from(kemSecret.buffer, kemSecret.byteOffset, kemSecret.byteLength)],
+    purpose,
+  );
   sharedSecret.fill(0);
   kemSecret.fill(0);
   return { ...exchange, ...seal(masterKey, key, label) };
@@ -107,22 +131,24 @@ export async function unwrapMasterKey(
   file: KeyFile,
   provider: KeyAgreementProvider,
   signal?: AbortSignal,
+  purpose: WrapPurpose = 'vault',
+  reason: AuthReason = 'unlock',
 ): Promise<Buffer> {
   if (file.provider !== provider.kind) {
     throw new AppError('corrupt', `This vault was locked with a ${file.provider} key, not a ${provider.kind} key`);
   }
   const secrets: Buffer[] = [];
   if (file.version === 1) {
-    secrets.push(await provider.agree(file.keyBlob, file.ephemeralPublicKey, signal));
+    secrets.push(await provider.agree(file.keyBlob, file.ephemeralPublicKey, signal, reason));
   } else {
-    const hybrid = await provider.agreeHybrid(file, file.ephemeralPublicKey, file.kemCiphertext, signal);
+    const hybrid = await provider.agreeHybrid(file, file.ephemeralPublicKey, file.kemCiphertext, signal, reason);
     secrets.push(hybrid.sharedSecret, hybrid.kemSharedSecret);
   }
   if (secrets.some((secret) => secret.length !== SECRET_BYTES)) {
     for (const secret of secrets) secret.fill(0);
-    throw new AppError('corrupt', 'The vault key could not be opened with this Mac’s key');
+    throw new AppError('corrupt', UNOPENABLE[purpose]);
   }
-  const { key, label } = deriveWrappingKey(file, secrets);
+  const { key, label } = deriveWrappingKey(file, secrets, purpose);
   for (const secret of secrets) secret.fill(0);
   const decipher = createDecipheriv('aes-256-gcm', key, file.nonce, { authTagLength: TAG_BYTES });
   decipher.setAAD(label);
@@ -133,7 +159,7 @@ export async function unwrapMasterKey(
     decipher.final();
   } catch {
     plain.fill(0);
-    throw new AppError('corrupt', 'The vault key could not be opened with this Mac’s key');
+    throw new AppError('corrupt', UNOPENABLE[purpose]);
   } finally {
     key.fill(0);
   }
@@ -144,8 +170,8 @@ export async function unwrapMasterKey(
 }
 
 /** What the Security page shows of a key file; nothing here is secret. */
-export function describeKeyFile(file: KeyFile): VaultKeyInfo {
-  const hash = createHash('sha256').update('locret/vault-key-fingerprint\n').update(file.providerPublicKey);
+export function describeKeyFile(file: KeyFile, purpose: WrapPurpose = 'vault'): VaultKeyInfo {
+  const hash = createHash('sha256').update(`locret/${purpose}-key-fingerprint\n`).update(file.providerPublicKey);
   if (file.version === 2) hash.update(file.kemPublicKey);
   const hex = hash.digest('hex').slice(0, 16).toUpperCase();
   return {

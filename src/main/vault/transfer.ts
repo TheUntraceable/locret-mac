@@ -4,15 +4,17 @@ import { type FileHandle, open, rename, rm } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { AppError } from '../errors';
 import { openVaultDatabase, snapshotDatabase } from './database';
+import { type KeyAgreementProvider, newKeyPair } from './key-provider';
+import { writeSealKey } from './seal';
 import { removeDatabaseFiles, type Vault } from './vault';
-import { MASTER_KEY_BYTES } from './wrap';
+import { MASTER_KEY_BYTES, wrapMasterKey } from './wrap';
 
 /*
  * An export file, all integers big-endian:
  *
  *   offset  bytes  field
  *   0       8      magic "LOCRETVX"
- *   8       2      format version (1)
+ *   8       2      format version (1, or 2 for a vault with sealed chats)
  *   10      1      KDF (1 = scrypt)
  *   11      1      log2 of scrypt N
  *   12      1      scrypt r
@@ -21,22 +23,30 @@ import { MASTER_KEY_BYTES } from './wrap';
  *   46      12     AES-GCM nonce
  *   58      8      snapshot length in bytes
  *   66      32     SHA-256 of the snapshot
- *   98      32     master key, AES-256-GCM under the scrypt key, bytes 0-97 as associated data
- *   130     16     GCM tag
- *   146     n      snapshot: the vault database as SQLCipher pages under the master key
+ *   98      k      the keys, AES-256-GCM under the scrypt key, bytes 0-97 as associated data:
+ *                  version 1, k = 32: the master key
+ *                  version 2, k = 64: the master key ‖ the seal secret
+ *   98+k    16     GCM tag
+ *   114+k   n      snapshot: the vault database as SQLCipher pages under the master key
  *
  * The digest is in the authenticated header because SQLCipher authenticates pages one by one: pages
  * dropped from the end, or taken from another export of the same vault (same key), would still verify.
+ * The seal secret travels because the snapshot holds it only wrapped to this Mac's enclave keys; the
+ * version is in the associated data, so a file cannot be passed off as the other version. A vault that
+ * never sealed a chat is still written as version 1.
  */
 const MAGIC = Buffer.from('LOCRETVX', 'latin1');
-const FORMAT_VERSION = 1;
+const FORMAT_VERSION = 2;
 const KDF_SCRYPT = 1;
 const SALT_BYTES = 32;
 const NONCE_BYTES = 12;
 const TAG_BYTES = 16;
 const DIGEST_BYTES = 32;
 const HEADER_BYTES = 98;
-const PREFIX_BYTES = HEADER_BYTES + MASTER_KEY_BYTES + TAG_BYTES;
+const SEAL_SECRET_BYTES = 32;
+const keyBytes = (version: number) => MASTER_KEY_BYTES + (version >= 2 ? SEAL_SECRET_BYTES : 0);
+const prefixBytes = (version: number) => HEADER_BYTES + keyBytes(version) + TAG_BYTES;
+const MAX_PREFIX_BYTES = prefixBytes(FORMAT_VERSION);
 
 // 256 MiB and about a third of a second per guess on an M5 Pro; an export is rare, guessing is not.
 const SCRYPT_LOG2_N = 18;
@@ -53,6 +63,7 @@ const MAX_PASSPHRASE_CHARS = 1024;
 export const EXPORT_EXTENSION = 'locretvault';
 
 interface Header {
+  version: number;
   log2N: number;
   r: number;
   p: number;
@@ -84,13 +95,23 @@ export function exportFileName(now: Date): string {
   return `Locret vault ${date}.${EXPORT_EXTENSION}`;
 }
 
-/** Writes the whole vault to `destination` atomically: a failure leaves neither it nor a temp file. */
-export async function exportVault(vault: ExportSource, destination: string, passphrase: string): Promise<void> {
+/**
+ * Writes the whole vault to `destination` atomically: a failure leaves neither it nor a temp file.
+ * `sealSecret` is the vault's, unwrapped for this export, when it has one; the caller zeroes it.
+ */
+export async function exportVault(
+  vault: ExportSource,
+  destination: string,
+  passphrase: string,
+  sealSecret: Buffer | null = null,
+): Promise<void> {
   const session = vault.session;
   const scratch = vault.files.exportScratch;
   const temp = join(dirname(destination), `.${basename(destination)}.${randomBytes(6).toString('hex')}.tmp`);
   const kdf = { log2N: SCRYPT_LOG2_N, r: SCRYPT_R, p: SCRYPT_P, salt: randomBytes(SALT_BYTES) };
   const nonce = randomBytes(NONCE_BYTES);
+  const version = sealSecret ? 2 : 1;
+  const prefix = prefixBytes(version);
   let key: Buffer | null = null;
   try {
     key = await deriveKey(passphrase, kdf);
@@ -101,15 +122,15 @@ export async function exportVault(vault: ExportSource, destination: string, pass
       let snapshotBytes = 0;
       for await (const chunk of createReadStream(scratch) as AsyncIterable<Buffer>) {
         hash.update(chunk);
-        await output.write(chunk, 0, chunk.length, PREFIX_BYTES + snapshotBytes);
+        await output.write(chunk, 0, chunk.length, prefix + snapshotBytes);
         snapshotBytes += chunk.length;
       }
-      const header = encodeHeader({ ...kdf, nonce, snapshotBytes, digest: hash.digest() });
+      const header = encodeHeader({ version, ...kdf, nonce, snapshotBytes, digest: hash.digest() });
       // The router would report a lock as a failure, so the file must not appear either.
       if (vault.session !== session) throw new AppError('locked', 'The vault was locked during the export');
       const wrappingKey = key;
-      const sealed = vault.withMasterKey((masterKey) => seal(masterKey, wrappingKey, nonce, header));
-      await output.write(Buffer.concat([header, sealed]), 0, PREFIX_BYTES, 0);
+      const sealed = vault.withMasterKey((masterKey) => seal(masterKey, sealSecret, wrappingKey, nonce, header));
+      await output.write(Buffer.concat([header, sealed]), 0, prefix, 0);
       await output.sync();
     } finally {
       await output.close();
@@ -127,13 +148,16 @@ export async function exportVault(vault: ExportSource, destination: string, pass
 /**
  * Checks an export completely before returning: header and bounds, then the passphrase, then the
  * snapshot's digest, then that the snapshot opens with the recovered key at a schema this app knows
- * (migrating it forward, as any open does). Writes only `staged`; returns the master key.
+ * (migrating it forward, as any open does). A seal secret in the file is wrapped to new seal keys on
+ * this Mac and stored in the staged database in place of the one wrapped on the Mac it came from.
+ * Writes only `staged`; returns the master key.
  */
 export async function readVaultExport(
   source: string,
   passphrase: string,
   staged: string,
   signal: AbortSignal,
+  provider: KeyAgreementProvider,
 ): Promise<Buffer> {
   let input: FileHandle;
   try {
@@ -143,24 +167,38 @@ export async function readVaultExport(
   }
   try {
     const { size } = await input.stat();
-    const prefix = Buffer.alloc(PREFIX_BYTES);
-    const { bytesRead } = await input.read(prefix, 0, PREFIX_BYTES, 0);
+    const prefix = Buffer.alloc(MAX_PREFIX_BYTES);
+    const { bytesRead } = await input.read(prefix, 0, MAX_PREFIX_BYTES, 0);
     const header = decodeHeader(prefix.subarray(0, bytesRead), size);
+    const end = prefixBytes(header.version);
     const key = await deriveKey(passphrase, header);
-    let masterKey: Buffer;
+    let keys: Buffer;
     try {
-      masterKey = unseal(key, header.nonce, prefix.subarray(0, HEADER_BYTES), prefix.subarray(HEADER_BYTES));
+      keys = unseal(key, header.nonce, prefix.subarray(0, HEADER_BYTES), prefix.subarray(HEADER_BYTES, end));
     } finally {
       key.fill(0);
     }
+    const masterKey = Buffer.alloc(MASTER_KEY_BYTES);
+    keys.copy(masterKey, 0, 0, MASTER_KEY_BYTES);
+    const sealSecret = header.version >= 2 ? Buffer.alloc(SEAL_SECRET_BYTES) : null;
+    if (sealSecret) keys.copy(sealSecret, 0, MASTER_KEY_BYTES);
+    keys.fill(0);
     try {
-      await copySnapshot(input, header.digest, staged);
+      await copySnapshot(input, header.digest, staged, end);
       if (signal.aborted) throw new AppError('cancelled', 'The import was interrupted');
-      openVaultDatabase(staged, masterKey, { create: false }).close();
+      const sealKeys = sealSecret ? await newKeyPair(provider) : null;
+      const db = openVaultDatabase(staged, masterKey, { create: false });
+      try {
+        if (sealSecret && sealKeys) writeSealKey(db, wrapMasterKey(sealSecret, provider.kind, sealKeys, 'seal'));
+      } finally {
+        db.close();
+      }
       return masterKey;
     } catch (error) {
       masterKey.fill(0);
       throw error;
+    } finally {
+      sealSecret?.fill(0);
     }
   } catch (error) {
     throw fileError(error, 'read');
@@ -172,7 +210,7 @@ export async function readVaultExport(
 function encodeHeader(header: Header): Buffer {
   const bytes = Buffer.alloc(HEADER_BYTES);
   MAGIC.copy(bytes, 0);
-  bytes.writeUInt16BE(FORMAT_VERSION, 8);
+  bytes.writeUInt16BE(header.version, 8);
   bytes.writeUInt8(KDF_SCRYPT, 10);
   bytes.writeUInt8(header.log2N, 11);
   bytes.writeUInt8(header.r, 12);
@@ -189,11 +227,12 @@ function decodeHeader(prefix: Buffer, fileBytes: number): Header {
   if (prefix.length < MAGIC.length || !prefix.subarray(0, MAGIC.length).equals(MAGIC)) {
     throw new AppError('corrupt', 'This isn’t a Locret vault export.');
   }
-  if (prefix.length < PREFIX_BYTES) throw damaged();
+  if (prefix.length < HEADER_BYTES) throw damaged();
   const version = prefix.readUInt16BE(8);
   if (version > FORMAT_VERSION) {
     throw new AppError('corrupt', 'This export was made by a newer version of Locret. Update Locret to import it.');
   }
+  if (version < 1 || prefix.length < prefixBytes(version)) throw damaged();
   const log2N = prefix.readUInt8(11);
   const r = prefix.readUInt8(12);
   const p = prefix.readUInt8(13);
@@ -203,15 +242,16 @@ function decodeHeader(prefix: Buffer, fileBytes: number): Header {
     log2N <= MAX_LOG2_N &&
     r === SCRYPT_R &&
     p === SCRYPT_P;
-  if (version !== FORMAT_VERSION || !kdfInBounds) throw damaged();
-  if (prefix.readBigUInt64BE(58) !== BigInt(fileBytes - PREFIX_BYTES)) throw damaged();
+  if (!kdfInBounds) throw damaged();
+  if (prefix.readBigUInt64BE(58) !== BigInt(fileBytes - prefixBytes(version))) throw damaged();
   return {
+    version,
     log2N,
     r,
     p,
     salt: prefix.subarray(14, 14 + SALT_BYTES),
     nonce: prefix.subarray(46, 46 + NONCE_BYTES),
-    snapshotBytes: fileBytes - PREFIX_BYTES,
+    snapshotBytes: fileBytes - prefixBytes(version),
     digest: prefix.subarray(66, 66 + DIGEST_BYTES),
   };
 }
@@ -234,37 +274,39 @@ function deriveKey(passphrase: string, kdf: Pick<Header, 'log2N' | 'r' | 'p' | '
   });
 }
 
-function seal(masterKey: Buffer, key: Buffer, nonce: Buffer, header: Buffer): Buffer {
+function seal(masterKey: Buffer, sealSecret: Buffer | null, key: Buffer, nonce: Buffer, header: Buffer): Buffer {
   const cipher = createCipheriv('aes-256-gcm', key, nonce, { authTagLength: TAG_BYTES });
   cipher.setAAD(header);
-  return Buffer.concat([cipher.update(masterKey), cipher.final(), cipher.getAuthTag()]);
+  const parts = [cipher.update(masterKey), ...(sealSecret ? [cipher.update(sealSecret)] : [])];
+  return Buffer.concat([...parts, cipher.final(), cipher.getAuthTag()]);
 }
 
 // A wrong passphrase and a changed header, key or tag fail the same check and read the same.
 function unseal(key: Buffer, nonce: Buffer, header: Buffer, sealed: Buffer): Buffer {
+  const length = sealed.length - TAG_BYTES;
   const decipher = createDecipheriv('aes-256-gcm', key, nonce, { authTagLength: TAG_BYTES });
   decipher.setAAD(header);
-  decipher.setAuthTag(sealed.subarray(MASTER_KEY_BYTES, MASTER_KEY_BYTES + TAG_BYTES));
+  decipher.setAuthTag(sealed.subarray(length));
   // GCM releases plaintext from update() before final() checks the tag, so it is wiped if the check fails.
-  const plain = decipher.update(sealed.subarray(0, MASTER_KEY_BYTES));
+  const plain = decipher.update(sealed.subarray(0, length));
   try {
     decipher.final();
   } catch {
     plain.fill(0);
     throw new AppError('auth-failed', 'That passphrase doesn’t open this file, or the file has been changed.');
   }
-  const masterKey = Buffer.alloc(MASTER_KEY_BYTES);
-  plain.copy(masterKey);
+  const keys = Buffer.alloc(length);
+  plain.copy(keys);
   plain.fill(0);
-  return masterKey;
+  return keys;
 }
 
-async function copySnapshot(input: FileHandle, digest: Buffer, staged: string): Promise<void> {
+async function copySnapshot(input: FileHandle, digest: Buffer, staged: string, start: number): Promise<void> {
   const output = await open(staged, 'wx', 0o600);
   try {
     const hash = createHash('sha256');
     for await (const chunk of input.createReadStream({
-      start: PREFIX_BYTES,
+      start,
       autoClose: false,
     }) as AsyncIterable<Buffer>) {
       hash.update(chunk);

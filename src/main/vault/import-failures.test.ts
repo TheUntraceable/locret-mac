@@ -97,7 +97,7 @@ describe('an import that fails after the vault was closed', { timeout: 30_000 },
       const arm = failures[failure]?.(files);
       await expect(
         vault.import(async (staged, signal) => {
-          const masterKey = await readVaultExport(file, PASSPHRASE, staged, signal);
+          const masterKey = await readVaultExport(file, PASSPHRASE, staged, signal, softwareKeyProvider);
           injected.fail = arm ?? null;
           return masterKey;
         }),

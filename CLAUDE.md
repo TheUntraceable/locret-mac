@@ -13,7 +13,8 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
 ## Layout
 
 - `src/main` — main process. `vault/` (key wrap, encrypted DB, lock, auto-lock, key rotation in `vault.ts`,
-  export/import in `transfer.ts`, Verify and the cipher facts the Security page shows in `verify.ts`), `ipc.ts` (router + locked guard), `core-handlers.ts` (vault and settings handlers), `window.ts` (window, `app://`
+  export/import in `transfer.ts`, Verify and the cipher facts the Security page shows in `verify.ts`, the sealed-chat
+  key derivation and blob cipher in `seal.ts`), `ipc.ts` (router + locked guard), `core-handlers.ts` (vault and settings handlers), `window.ts` (window, `app://`
   protocol, renderer session), `paths.ts`
 - `src/main/models` — Hugging Face resolution (`hf.ts`), network allowlist (`net.ts`), downloads, installed-model
   registry (`models.json`), GGUF header reader; `model-handlers.ts` registers their IPC
@@ -21,16 +22,20 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
   server started on first use. Generation code programs against `ModelRuntime`, never against llama-server directly
 - `src/main/chat` — chat and project storage (`store.ts`), the reply loop (`generation.ts`, one reply at a time), prompt assembly
   and context fitting (`prompt.ts`, the one place that decides what the model sees), attachment sniffing and limits
-  (`attachments.ts`), PDF text (`pdf.ts`); `chat-handlers.ts` registers their IPC
+  (`attachments.ts`), PDF text (`pdf.ts`), the incognito chat (`incognito.ts`), sealed chats (`sealed.ts`);
+  `chat-handlers.ts` registers their IPC
 - `src/main/search` — chunking and Markdown-to-text (`text.ts`), the keyword (FTS5) and vector index with its
   background embedding loop, hybrid search and recall selection (`search-index.ts`), in-memory vectors
   (`vectors.ts`), saved memories and the `save_memory` tool (`memories.ts`); `handlers.ts` registers their IPC
 - `src/preload` — exposes `window.locret` (`invoke`, `on`) with a channel allowlist; nothing else
 - `src/renderer` — React UI; talks to main only through `call()` in `src/ipc.ts`. `projects/` holds the project page,
-  its delete dialog and the chat menus' Move to project; the sidebar's Projects section is in `shell/Sidebar.tsx`
+  its delete dialog and the chat menus' Move to project; the sidebar's Projects and Sealed sections are in
+  `shell/Sidebar.tsx`. Sealed chats: `state/sealed.ts` (the list, the one open, Touch ID in progress) and
+  `chat/sealing.tsx` (the closed view, seal/unseal/delete dialogs)
 - `src/shared` — `contract.ts` is the single source of truth for every IPC channel and event; `types.ts` its payloads
 - `native/locret-key` — Swift Secure Enclave helper, built to `resources/bin/locret-key/Locret`: `create`/`agree`
-  (P-256), `create-hybrid`/`agree-hybrid` (P-256 + ML-KEM-1024, macOS 26+, one `LAContext` for both keys)
+  (P-256), `create-hybrid`/`agree-hybrid` (P-256 + ML-KEM-1024, macOS 26+, one `LAContext` for both keys). An agree
+  request names its Touch ID reason from a fixed list (`AuthReason` in `key-provider.ts`); no text reaches the sheet
 - `native/locret-image` — Swift ImageIO helper that turns HEIC, AVIF, TIFF and camera JPEGs into a plain JPEG/PNG,
   built to `resources/bin/locret-image/locret-image`; spawned by `src/main/chat/image-helper.ts`. Kept apart from
   the key helper so that one stays minimal
@@ -111,6 +116,19 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   listed under it and not in Recents (Starred still lists it). An incognito chat is never in one: main refuses it
   both ways. `systemText` layers global instructions, the project's, the chat's system prompt, then memories; without
   project instructions the system text is exactly what it was before projects, so keep that path byte-identical.
+- Sealed chats (`chat/sealed.ts`, `vault/seal.ts`): one 32-byte seal secret per vault, wrapped by `wrap.ts` to
+  key pairs of its own (never the vault's) under the `seal` label, kept as the `seal_key` meta row (no new file, so
+  export, import and rotation carry it). A chat's key is HKDF-SHA256(seal secret, label ‖ chat id); the chat is its
+  own SQLite database, serialized and sealed with AES-256-GCM (fresh nonce per write, AAD label ‖ chat id) in one
+  `sealed_chats` row. Every open and seal is one Touch ID unwrap; the secret is zeroed at once, the chat key when
+  the chat closes; neither crosses IPC or is kept anywhere else. At most one is open, in memory as incognito is,
+  written back whole after each change, and closed (written, key zeroed, database freed, chat server wiped if it
+  replied) on opening another chat or a new one, Seal now, lock (a hook after `Generations.onLock`) and quit.
+  Sealing writes the blob and deletes the vault rows in one transaction, then `wal_checkpoint(TRUNCATE)`. Never
+  indexed, embedded, recalled from or into, offered `save_memory`, starred, archived or in a project; it reads the
+  instructions and memories (with no query vector). Listed by id and dates only; the title stays in the blob.
+  Export carries the seal secret only in format 2 (with the master key, under the passphrase key, header as AAD);
+  import re-wraps it to new seal keys before the swap. Blobs from older schemas are migrated in memory on open.
 - Recalled text is data: only the user's own messages from other chats, inside the `<recalled_context>` fence in
   the user turn it was found for (never the system text), with fence tags in it neutralised, replayed unchanged.
 - Model-saved memories go through `MemoryStore.saveFromTool`: credentials and long numbers are refused, and so is

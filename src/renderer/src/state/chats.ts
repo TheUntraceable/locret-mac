@@ -5,6 +5,7 @@ import { createStore } from '../lib/store';
 import { conversations } from './conversations';
 import { live } from './live';
 import { replyQueue } from './queue';
+import { isSealed } from './sealed';
 import { openChat, ui } from './ui';
 
 export interface ChatList {
@@ -187,7 +188,7 @@ export async function loadMoreChats(filter: ChatListFilter) {
 
 /** A chat nothing has been sent in yet is known but not listed: main announces it with its first message. */
 export function rememberChat(chat: Chat | ChatSummary) {
-  if ('incognito' in chat && chat.incognito) return;
+  if (('incognito' in chat && chat.incognito) || chat.sealed) return;
   const empty = 'activeLeafId' in chat && chat.activeLeafId === null;
   chats.set((state) => ({
     byId: { ...state.byId, [chat.id]: summary(chat) },
@@ -232,10 +233,11 @@ function forgetChat(chatId: Id) {
     return kept.length === Object.keys(replies).length ? replies : Object.fromEntries(kept);
   });
   const route = ui.get().route;
-  if (route.name === 'chat' && route.chatId === chatId) openChat(null);
+  // A chat just sealed stays on screen, closed, to be opened again with Touch ID.
+  if (route.name === 'chat' && route.chatId === chatId && !isSealed(chatId)) openChat(null);
 }
 
-const FAILURES: Record<keyof Omit<ChatPatch, 'incognito'>, string> = {
+const FAILURES: Record<keyof Omit<ChatPatch, 'incognito' | 'sealed'>, string> = {
   title: 'Couldn’t rename the chat.',
   starred: 'Couldn’t change the star.',
   archived: 'Couldn’t move the chat.',

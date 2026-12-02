@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { basename } from 'node:path';
-import type { VaultStatus } from '../shared/types';
+import type { SealedInfo, VaultStatus } from '../shared/types';
 import { AppError } from './errors';
 import type { IpcRouter } from './ipc';
 import type { SettingsStore } from './settings';
@@ -15,11 +15,19 @@ export interface TransferDialogs {
   importPath(): Promise<string | null>;
 }
 
+/** What the vault handlers need of sealed chats (chat/sealed.ts). */
+export interface SealedVault {
+  info(): SealedInfo;
+  /** Null when nothing was ever sealed; else asks for Touch ID. The caller zeroes it. */
+  exportSecret(): Promise<Buffer | null>;
+}
+
 export function registerCoreHandlers(
   router: IpcRouter,
   vault: Vault,
   settings: SettingsStore,
   dialogs: TransferDialogs,
+  sealed: SealedVault,
 ): void {
   let launched = true;
   // Importing over an open vault, or rotating its key, locks it first, which reloads the page; the
@@ -65,6 +73,7 @@ export function registerCoreHandlers(
       keyRotatedAt: rotatedAt === undefined ? null : Number(rotatedAt),
       key: describeKeyFile(decodeKeyFile(readFileSync(vault.files.keyFile, 'utf8'))),
       database: databaseInfo(db),
+      sealed: sealed.info(),
     };
   });
   router.handle('vault:verify', () =>
@@ -89,7 +98,12 @@ export function registerCoreHandlers(
       const passphrase = passphraseOf(request, MIN_PASSPHRASE_CHARS);
       const path = await dialogs.exportPath(exportFileName(new Date()));
       if (!path) return { status: 'cancelled' };
-      await exportVault(vault, path, passphrase);
+      const sealSecret = await sealed.exportSecret();
+      try {
+        await exportVault(vault, path, passphrase, sealSecret);
+      } finally {
+        sealSecret?.fill(0);
+      }
       return { status: 'saved', fileName: basename(path) };
     }),
   );
@@ -99,7 +113,7 @@ export function registerCoreHandlers(
       const path = await dialogs.importPath();
       if (!path) return { status: 'cancelled' };
       const wasOpen = vault.state === 'unlocked';
-      await vault.import((staged, signal) => readVaultExport(path, passphrase, staged, signal));
+      await vault.import((staged, signal) => readVaultExport(path, passphrase, staged, signal, vault.provider));
       if (wasOpen) replaced = 'imported';
       return { status: 'imported' };
     }),

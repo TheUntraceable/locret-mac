@@ -3,6 +3,12 @@ import { AppError } from '../errors';
 
 export type KeyProviderKind = 'secure-enclave' | 'software';
 
+/**
+ * Which sentence the Touch ID sheet finishes "Locret is trying to …" with. The helper maps each name to
+ * fixed text of its own, so nothing the app writes ever reaches the sheet.
+ */
+export type AuthReason = 'unlock' | 'open-sealed' | 'seal' | 'export-sealed';
+
 export interface KeyPair {
   /** Opaque handle to the private key. For the Secure Enclave, only this Mac's enclave can use it. */
   keyBlob: Buffer;
@@ -26,7 +32,7 @@ export interface KeyAgreementProvider {
   readonly kind: KeyProviderKind;
   createKey(): Promise<KeyPair>;
   /** ECDH between the private key in `keyBlob` and `peerPublicKey`; returns the 32-byte shared secret. */
-  agree(keyBlob: Buffer, peerPublicKey: Buffer, signal?: AbortSignal): Promise<Buffer>;
+  agree(keyBlob: Buffer, peerPublicKey: Buffer, signal?: AbortSignal, reason?: AuthReason): Promise<Buffer>;
   /** Rejects with 'unavailable' where the enclave has no ML-KEM (before macOS 26). */
   createHybridKey(): Promise<HybridKeyPair>;
   /** `agree`, plus ML-KEM decapsulation of `kemCiphertext`, behind one authentication where the system allows. */
@@ -35,7 +41,18 @@ export interface KeyAgreementProvider {
     peerPublicKey: Buffer,
     kemCiphertext: Buffer,
     signal?: AbortSignal,
+    reason?: AuthReason,
   ): Promise<HybridSecrets>;
+}
+
+/** A hybrid pair where the enclave has ML-KEM, else P-256 alone (before macOS 26). Creating one asks nothing. */
+export async function newKeyPair(provider: KeyAgreementProvider): Promise<KeyPair | HybridKeyPair> {
+  try {
+    return await provider.createHybridKey();
+  } catch (error) {
+    if (error instanceof AppError && error.code === 'unavailable') return provider.createKey();
+    throw error;
+  }
 }
 
 const EXIT_CANCELLED = 2;
@@ -64,9 +81,18 @@ export class SecureEnclaveKeyProvider implements KeyAgreementProvider {
     return { keyBlob: Buffer.from(reply.keyBlob, 'base64'), publicKey: Buffer.from(reply.publicKey, 'base64') };
   }
 
-  async agree(keyBlob: Buffer, peerPublicKey: Buffer, signal?: AbortSignal): Promise<Buffer> {
+  async agree(
+    keyBlob: Buffer,
+    peerPublicKey: Buffer,
+    signal?: AbortSignal,
+    reason: AuthReason = 'unlock',
+  ): Promise<Buffer> {
     const request = Buffer.from(
-      JSON.stringify({ keyBlob: keyBlob.toString('base64'), peerPublicKey: peerPublicKey.toString('base64') }),
+      JSON.stringify({
+        keyBlob: keyBlob.toString('base64'),
+        peerPublicKey: peerPublicKey.toString('base64'),
+        reason,
+      }),
     );
     const reply = await this.run('agree', request, signal);
     if (!reply.sharedSecret) throw new AppError('internal', 'Key helper returned no shared secret');
@@ -91,6 +117,7 @@ export class SecureEnclaveKeyProvider implements KeyAgreementProvider {
     peerPublicKey: Buffer,
     kemCiphertext: Buffer,
     signal?: AbortSignal,
+    reason: AuthReason = 'unlock',
   ): Promise<HybridSecrets> {
     const request = Buffer.from(
       JSON.stringify({
@@ -98,6 +125,7 @@ export class SecureEnclaveKeyProvider implements KeyAgreementProvider {
         peerPublicKey: peerPublicKey.toString('base64'),
         kemKeyBlob: keys.kemKeyBlob.toString('base64'),
         kemCiphertext: kemCiphertext.toString('base64'),
+        reason,
       }),
     );
     const reply = await this.run('agree-hybrid', request, signal);

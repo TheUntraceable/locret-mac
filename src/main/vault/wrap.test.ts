@@ -170,6 +170,26 @@ describe('master key wrapping, version 2 (P-256 + ML-KEM-1024)', () => {
     );
     expect((error as AppError).code).toBe('cancelled');
   });
+
+  it('keeps a seal wrap and a vault wrap apart, at both versions, and passes the reason to the provider', async () => {
+    for (const keys of [await softwareKeyProvider.createHybridKey(), await softwareKeyProvider.createKey()]) {
+      const secret = generateMasterKey();
+      const seal = wrapMasterKey(secret, 'software', keys, 'seal');
+      const vault = wrapMasterKey(secret, 'software', keys);
+      await expect(unwrapMasterKey(seal, softwareKeyProvider)).rejects.toMatchObject({ code: 'corrupt' });
+      await expect(unwrapMasterKey(vault, softwareKeyProvider, undefined, 'seal')).rejects.toMatchObject({
+        code: 'corrupt',
+      });
+      const agree = vi.spyOn(softwareKeyProvider, 'kemPublicKey' in keys ? 'agreeHybrid' : 'agree');
+      expect((await unwrapMasterKey(seal, softwareKeyProvider, undefined, 'seal', 'open-sealed')).equals(secret)).toBe(
+        true,
+      );
+      expect(agree.mock.calls[0]?.at(-1)).toBe('open-sealed');
+      agree.mockRestore();
+      expect((await unwrapMasterKey(vault, softwareKeyProvider)).equals(secret)).toBe(true);
+      expect(describeKeyFile(seal, 'seal').fingerprint).not.toBe(describeKeyFile(vault).fingerprint);
+    }
+  });
 });
 
 describe('master key wrapping, version 1 (P-256)', () => {

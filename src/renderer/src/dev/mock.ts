@@ -122,6 +122,20 @@ export async function installMock(params: URLSearchParams): Promise<void> {
       if (chat) chats.set(chatId, { ...chat, projectId: id });
     }
   }
+  // `sealed=some` seals two seeded chats; `touch=hold` leaves Touch ID asking forever, a number is how long it takes.
+  if (params.get('sealed') === 'some') {
+    for (const id of ['chat-branches', 'chat-long']) {
+      const chat = chats.get(id);
+      if (chat) chats.set(id, { ...chat, sealed: true, starred: false, projectId: null });
+    }
+  }
+  const touchParam = params.get('touch');
+  const askTouchId = async () => {
+    if (touchParam === 'hold') await new Promise<never>(() => {});
+    await sleep(Number(touchParam ?? 500));
+  };
+  let openSealedId: Id | null = null;
+  const sealedOut = (chat: Chat) => ({ id: chat.id, createdAt: chat.createdAt, updatedAt: chat.updatedAt });
   let instructions =
     'Answer briefly, with the conclusion first. Use metric units and British spelling. When I ask for a recipe, give quantities for two.';
   let settings: Settings = {
@@ -194,7 +208,8 @@ export async function installMock(params: URLSearchParams): Promise<void> {
 
   function requireChat(chatId: Id): Chat {
     const chat = chats.get(chatId);
-    if (!chat) throw new MockError('not-found', 'That chat no longer exists.');
+    if (!chat || (chat.sealed && openSealedId !== chatId))
+      throw new MockError('not-found', 'That chat no longer exists.');
     return chat;
   }
 
@@ -204,6 +219,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
     const next = { ...chat, ...patch, updatedAt: Date.now() };
     chats.set(chat.id, next);
     if (!chat.incognito) emit('chats:changed', { chatId: chat.id, change: 'updated', chat: summary(next) });
+    if (chat.sealed) emit('sealed:changed', { chatId: chat.id, change: 'updated', chat: sealedOut(next) });
     return next;
   }
 
@@ -275,9 +291,13 @@ export async function installMock(params: URLSearchParams): Promise<void> {
     await ensureLoaded(model, chat.settings.contextLength);
     const started = performance.now();
 
-    if (!chat.incognito && chat.settings.recallEnabled && settings.recallEnabled && recallTurn++ % 2 === 0) {
+    const recalls = !chat.incognito && !chat.sealed && chat.settings.recallEnabled && settings.recallEnabled;
+    if (recalls && recallTurn++ % 2 === 0) {
       const sources = [...messages.values()]
-        .filter((m) => m.chatId !== chat.id && m.role === 'assistant' && m.content.length > 80)
+        .filter(
+          (m) =>
+            m.chatId !== chat.id && !chats.get(m.chatId)?.sealed && m.role === 'assistant' && m.content.length > 80,
+        )
         .slice(0, 3)
         .map((m) => ({
           chatId: m.chatId,
@@ -317,7 +337,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
       emitDelta(piece, '');
     }
 
-    if (lower.includes('remember') && !chat.incognito) {
+    if (lower.includes('remember') && !chat.incognito && !chat.sealed) {
       const item: MemoryItem = {
         id: newId('mem'),
         text: userText.replace(/^.*remember( that)?/i, '').trim() || userText,
@@ -594,7 +614,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
     return { snippet, highlights: highlights.sort((a, b) => a[0] - b[0]) };
   }
 
-  const visibleChats = () => [...chats.values()].filter((c) => !c.archived && !c.incognito);
+  const visibleChats = () => [...chats.values()].filter((c) => !c.archived && !c.incognito && !c.sealed);
 
   function projectOut(project: Omit<Project, 'chatCount'>): Project {
     const chatCount = [...chats.values()].filter((c) => c.projectId === project.id && c.activeLeafId !== null).length;
@@ -649,7 +669,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
     },
     'vault:info': () => ({
       createdAt: ago(122),
-      schemaVersion: 4,
+      schemaVersion: 5,
       keyRotatedAt: params.has('rotated') ? Date.now() : null,
       key: {
         version: keyParam === 'v1' ? 1 : 2,
@@ -668,6 +688,21 @@ export async function installMock(params: URLSearchParams): Promise<void> {
         pageSize: 4096,
         pageCount: 1843,
         library: 'SQLite3 Multiple Ciphers 2.7.1',
+      },
+      sealed: {
+        key: [...chats.values()].some((chat) => chat.sealed)
+          ? {
+              version: 2,
+              provider: keyParam === 'software' ? 'software' : 'secure-enclave',
+              agreement: ['ECDH P-256', 'ML-KEM-1024'],
+              derivation: 'HKDF-SHA256',
+              wrap: 'AES-256-GCM',
+              fingerprint: 'B71E 04C9 3A5D 8F20',
+            }
+          : null,
+        chatKey: 'HKDF-SHA256 from the seal secret and the chat’s id',
+        chatCipher: 'AES-256-GCM, a new nonce on every save',
+        count: [...chats.values()].filter((chat) => chat.sealed && chat.activeLeafId !== null).length,
       },
     }),
     'vault:verify': async () => {
@@ -804,14 +839,17 @@ export async function installMock(params: URLSearchParams): Promise<void> {
         archived: (c) => c.archived,
       };
       const all = [...chats.values()]
-        .filter((chat) => chat.activeLeafId !== null && !chat.incognito && matches[filter](chat))
+        .filter((chat) => chat.activeLeafId !== null && !chat.incognito && !chat.sealed && matches[filter](chat))
         .sort((a, b) => b.updatedAt - a.updatedAt);
       return listPage(all, cursor, limit);
     },
     'chats:get': ({ chatId }) => requireChat(chatId),
-    'chats:create': ({ settings: chatSettings, incognito, projectId }) => {
+    'chats:create': async ({ settings: chatSettings, incognito, sealed, projectId }) => {
       if (projectId && incognito) throw new MockError('invalid-request', 'An incognito chat can’t be in a project');
+      if (projectId && sealed) throw new MockError('invalid-request', 'A sealed chat can’t be in a project');
       if (projectId) requireProject(projectId);
+      openSealedId = null;
+      if (sealed) await askTouchId();
       // As main holds it: one incognito chat at a time, never listed or searched.
       if (incognito) for (const held of [...chats.values()]) if (held.incognito) chats.delete(held.id);
       const at = Date.now();
@@ -835,13 +873,31 @@ export async function installMock(params: URLSearchParams): Promise<void> {
         activeLeafId: null,
         projectId: projectId ?? null,
         ...(incognito ? { incognito: true } : {}),
+        ...(sealed ? { sealed: true } : {}),
       };
       // Announced with its first message; a chat nothing is sent in is never listed.
       chats.set(chat.id, chat);
+      if (sealed) openSealedId = chat.id;
       return chat;
     },
-    'chats:update': ({ chatId, patch }) => {
+    'chats:update': async ({ chatId, patch }) => {
       const chat = requireChat(chatId);
+      if (patch.sealed !== undefined && patch.sealed !== Boolean(chat.sealed)) {
+        if (chat.activeLeafId !== null) {
+          throw new MockError(
+            'invalid-request',
+            'Only a new chat can change to or from sealed. Use Seal chat instead.',
+          );
+        }
+        if (patch.sealed) await askTouchId();
+        const moved: Chat = { ...chat, incognito: undefined, sealed: patch.sealed || undefined };
+        chats.set(chatId, moved);
+        openSealedId = patch.sealed ? chatId : null;
+        return moved;
+      }
+      if (chat.sealed && (patch.starred || patch.archived || patch.projectId)) {
+        throw new MockError('invalid-request', 'A sealed chat can’t be starred, archived or in a project');
+      }
       if (patch.incognito !== undefined && patch.incognito !== Boolean(chat.incognito) && chat.activeLeafId !== null) {
         throw new MockError(
           'invalid-request',
@@ -868,11 +924,53 @@ export async function installMock(params: URLSearchParams): Promise<void> {
       return next;
     },
     'chats:delete': ({ chatId }) => {
-      const chat = requireChat(chatId);
+      const chat = chats.get(chatId);
+      if (!chat) throw new MockError('not-found', 'That chat no longer exists.');
       chats.delete(chatId);
       for (const message of [...messages.values()]) if (message.chatId === chatId) messages.delete(message.id);
-      if (!chat.incognito) emit('chats:changed', { chatId, change: 'deleted', chat: null });
+      if (chat.sealed) {
+        if (openSealedId === chatId) openSealedId = null;
+        emit('sealed:changed', { chatId, change: 'deleted', chat: null });
+      } else if (!chat.incognito) {
+        emit('chats:changed', { chatId, change: 'deleted', chat: null });
+      }
       return undefined;
+    },
+
+    'sealed:list': () =>
+      [...chats.values()]
+        .filter((chat) => chat.sealed && chat.activeLeafId !== null)
+        .sort((a, b) => b.updatedAt - a.updatedAt)
+        .map(sealedOut),
+    'sealed:open': async ({ chatId }) => {
+      openSealedId = null;
+      const chat = chats.get(chatId);
+      if (!chat?.sealed) throw new MockError('not-found', 'That chat no longer exists.');
+      await askTouchId();
+      openSealedId = chatId;
+      return chat;
+    },
+    'sealed:close': () => {
+      openSealedId = null;
+      return undefined;
+    },
+    'sealed:seal': async ({ chatId }) => {
+      const chat = requireChat(chatId);
+      await askTouchId();
+      const next: Chat = { ...chat, sealed: true, starred: false, archived: false, projectId: null };
+      chats.set(chatId, next);
+      emit('sealed:changed', { chatId, change: 'created', chat: sealedOut(next) });
+      emit('chats:changed', { chatId, change: 'deleted', chat: null });
+      return undefined;
+    },
+    'sealed:unseal': ({ chatId }) => {
+      const chat = requireChat(chatId);
+      const next: Chat = { ...chat, sealed: undefined };
+      chats.set(chatId, next);
+      openSealedId = null;
+      emit('sealed:changed', { chatId, change: 'deleted', chat: null });
+      emit('chats:changed', { chatId, change: 'created', chat: summary(next) });
+      return next;
     },
 
     'messages:path': ({ chatId, before, limit }) => page(chatId, before, limit),
@@ -895,6 +993,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
       chats.set(chatId, next);
       if (!chat.incognito)
         emit('chats:changed', { chatId, change: first ? 'created' : 'updated', chat: summary(next) });
+      if (chat.sealed) emit('sealed:changed', { chatId, change: first ? 'created' : 'updated', chat: sealedOut(next) });
       return {
         generationId: run.generationId,
         chatId,
@@ -986,7 +1085,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
       const hits = new Map<Id, ResponseOf<'search:query'>['messages'][number]>();
       for (const message of messages.values()) {
         const chat = chats.get(message.chatId);
-        if (!chat || chat.archived || chat.incognito) continue;
+        if (!chat || chat.archived || chat.incognito || chat.sealed) continue;
         const lower = message.content.toLowerCase();
         const at = lower.indexOf(words[0] ?? '');
         if (at !== -1 && words.every((w) => lower.includes(w))) {
@@ -1008,7 +1107,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
         );
         for (const message of messages.values()) {
           const chat = chats.get(message.chatId);
-          if (!chat || chat.archived || chat.incognito || message.role !== 'assistant') continue;
+          if (!chat || chat.archived || chat.incognito || chat.sealed || message.role !== 'assistant') continue;
           const lower = message.content.toLowerCase();
           const term = related.find((r) => lower.includes(r) || chat.title.toLowerCase().includes(r));
           if (!term) continue;
@@ -1119,7 +1218,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
     'projects:chats': ({ projectId, cursor, limit = 50 }) => {
       requireProject(projectId);
       const all = [...chats.values()]
-        .filter((chat) => chat.projectId === projectId && chat.activeLeafId !== null && !chat.archived)
+        .filter((chat) => chat.projectId === projectId && chat.activeLeafId !== null && !chat.archived && !chat.sealed)
         .sort((a, b) => b.updatedAt - a.updatedAt);
       return listPage(all, cursor, limit);
     },

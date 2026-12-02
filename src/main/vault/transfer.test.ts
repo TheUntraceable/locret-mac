@@ -71,7 +71,7 @@ function attachmentBytes(vault: Vault): string[] {
 }
 
 function importFrom(vault: Vault, file: string, passphrase = PASSPHRASE): Promise<void> {
-  return vault.import((staged, signal) => readVaultExport(file, passphrase, staged, signal));
+  return vault.import((staged, signal) => readVaultExport(file, passphrase, staged, signal, softwareKeyProvider));
 }
 
 async function exported(vault: Vault, dir = tempDir()): Promise<string> {
@@ -282,7 +282,7 @@ describe('vault import', { timeout: 30_000 }, () => {
   const AUTH = new RegExp(AUTH_FAILED);
   const tampering: [string, (bytes: Buffer) => Buffer, string, RegExp][] = [
     ['a byte of the magic', at(0), 'corrupt', NOT_EXPORT],
-    ['the version, bumped', setByte(9, 2), 'corrupt', /newer version of Locret/],
+    ['the version, bumped', setByte(9, 3), 'corrupt', /newer version of Locret/],
     ['the version, zeroed', setByte(9, 0), 'corrupt', DAMAGED],
     ['the KDF identifier', setByte(10, 2), 'corrupt', DAMAGED],
     ['scrypt N, lowered within bounds', setByte(11, 17), 'auth-failed', AUTH],
@@ -336,6 +336,7 @@ describe('vault import', { timeout: 30_000 }, () => {
       PASSPHRASE,
       join(tempDir(), 'staged.db'),
       new AbortController().signal,
+      softwareKeyProvider,
     )
       .then(() => null)
       .catch((caught: unknown) => caught);
@@ -465,7 +466,13 @@ describe('crash during the swap', { timeout: 30_000 }, () => {
       const vault = await vaultWith(OLD);
       const files = vault.files;
       vault.lock();
-      const masterKey = await readVaultExport(file, PASSPHRASE, files.importScratch, new AbortController().signal);
+      const masterKey = await readVaultExport(
+        file,
+        PASSPHRASE,
+        files.importScratch,
+        new AbortController().signal,
+        softwareKeyProvider,
+      );
       const keys = await softwareKeyProvider.createHybridKey();
       const steps = replacementSteps(files, encodeKeyFile(wrapMasterKey(masterKey, 'software', keys)));
       expect(steps).toHaveLength(7);
@@ -485,7 +492,13 @@ describe('crash during the swap', { timeout: 30_000 }, () => {
   it('a crash while staging leaves no vault when there was none', async () => {
     const file = await sharedExport();
     const files = vaultFiles(tempDir());
-    const masterKey = await readVaultExport(file, PASSPHRASE, files.importScratch, new AbortController().signal);
+    const masterKey = await readVaultExport(
+      file,
+      PASSPHRASE,
+      files.importScratch,
+      new AbortController().signal,
+      softwareKeyProvider,
+    );
     const keys = await softwareKeyProvider.createHybridKey();
     const steps = replacementSteps(files, encodeKeyFile(wrapMasterKey(masterKey, 'software', keys)));
     for (const step of steps.slice(0, 4)) step();

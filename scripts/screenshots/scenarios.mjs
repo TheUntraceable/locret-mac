@@ -2,6 +2,7 @@
 // the UI with real input. Sizes default to the run's --sizes.
 const row = (title) => ({ text: title, selector: 'aside button' });
 const scroller = 'main .overflow-y-auto';
+const sealedRow = { text: 'Sealed chat', selector: 'aside button', prefix: true };
 const openChat = (title) => async (page) => {
   await page.click(row(title));
   await page.wait(500);
@@ -722,6 +723,103 @@ export const scenarios = [
       await page.wait(6000);
       await page.click(row('Self assessment deadline'));
       await page.wait(400);
+    },
+  },
+  // Sealed chats: listed by date only, opened with Touch ID (500 ms in the mock), sealed from a menu.
+  { name: 'sealed-sidebar', query: 'sealed=some' },
+  {
+    name: 'sealed-waiting',
+    query: 'sealed=some&touch=hold',
+    steps: async (page) => {
+      await page.click(sealedRow);
+      await page.wait(400);
+    },
+  },
+  {
+    name: 'sealed-cancelled',
+    query: 'sealed=some',
+    steps: async (page) => {
+      await page.js(`window.__locretMock.failNext('sealed:open', 'cancelled', 'Touch ID was cancelled')`);
+      await page.click(sealedRow);
+      await page.wait(500);
+    },
+  },
+  {
+    name: 'sealed-open',
+    query: 'sealed=some',
+    steps: async (page) => {
+      await page.click(sealedRow);
+      await page.wait(1200);
+    },
+  },
+  {
+    name: 'sealed-open-menu',
+    query: 'sealed=some',
+    steps: async (page) => {
+      await page.click(sealedRow);
+      await page.wait(1200);
+      await page.click('main [aria-label="More"]');
+      await page.wait(300);
+    },
+  },
+  {
+    name: 'sealed-new',
+    steps: async (page) => {
+      await page.key('n', ['meta']);
+      await page.click('[aria-label="Seal this chat"]');
+      await page.wait(900);
+    },
+  },
+  {
+    name: 'sealed-new-chat',
+    steps: async (page) => {
+      await page.key('n', ['meta']);
+      await page.click('[aria-label="Seal this chat"]');
+      await page.wait(900);
+      await page.click('textarea[aria-label="Message"]');
+      await page.type('Help me draft a letter to my landlord about the deposit.');
+      await page.key('Enter');
+      await page.wait(6000);
+    },
+  },
+  {
+    name: 'seal-confirm',
+    query: 'projects=some',
+    steps: async (page) => {
+      await page.rightClick(row('Self assessment deadline'));
+      await page.click({ text: 'Seal chat…', selector: '[role=menuitem]' });
+      await page.wait(400);
+    },
+  },
+  {
+    // Sealing the chat on screen leaves it there, closed.
+    name: 'sealed-just-sealed',
+    steps: async (page) => {
+      await openChat('Self assessment deadline')(page);
+      await page.click('main [aria-label="More"]');
+      await page.click({ text: 'Seal chat…', selector: '[role=menuitem]' });
+      await page.click({ text: 'Seal chat', selector: '[role=alertdialog] button' });
+      await page.wait(1200);
+    },
+  },
+  {
+    name: 'sealed-security',
+    query: 'sealed=some',
+    steps: async (page) => {
+      await page.key(',', ['meta']);
+      await page.click({ text: 'Security', selector: '[role=tab]' });
+      await page.wait(300);
+      await page.js(`document.querySelector('[aria-label="Sealed chats"]').scrollIntoView({ block: 'center' })`);
+    },
+  },
+  {
+    name: 'sealed-export-dialog',
+    query: 'sealed=some',
+    steps: async (page) => {
+      await page.key(',', ['meta']);
+      await page.click({ text: 'Vault', selector: '[role=tab]' });
+      await page.click({ text: 'Export…', selector: 'button' });
+      await page.wait(300);
     },
   },
   {

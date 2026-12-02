@@ -2,6 +2,7 @@ import { join } from 'node:path';
 import { app, type BrowserWindow, dialog, ipcMain, nativeTheme, type OpenDialogOptions, powerMonitor } from 'electron';
 import { Generations } from './chat/generation';
 import { IncognitoChats } from './chat/incognito';
+import { SealedChats } from './chat/sealed';
 import { ChatStore } from './chat/store';
 import { registerChatHandlers } from './chat-handlers';
 import { registerCoreHandlers } from './core-handlers';
@@ -58,13 +59,6 @@ async function start(): Promise<void> {
     (frame) => isMainFrameOf(window, frame),
     () => (window && !window.isDestroyed() ? [window.webContents] : []),
   );
-  registerCoreHandlers(
-    router,
-    vault,
-    settings,
-    transferDialogs(() => window),
-  );
-
   const runDir = join(dataDir, 'run');
   cleanupStaleServers(runDir);
   const registry = new ModelRegistry(join(dataDir, 'models.json'), join(dataDir, 'models'));
@@ -91,6 +85,19 @@ async function start(): Promise<void> {
 
   const chats = new ChatStore(() => vault.database);
   const incognito = new IncognitoChats();
+  const sealed = new SealedChats({
+    vault,
+    runtime,
+    endReply: (chatId) => generations.endChat(chatId),
+    emit: (event, payload) => router.emit(event, payload),
+  });
+  registerCoreHandlers(
+    router,
+    vault,
+    settings,
+    transferDialogs(() => window),
+    sealed,
+  );
   const search = new SearchIndex({
     db: () => vault.database,
     embed: (texts, kind) => runtime.embed(texts, kind),
@@ -111,6 +118,7 @@ async function start(): Promise<void> {
   const generations = new Generations({
     store: chats,
     incognito,
+    sealed,
     runtime,
     models: registry,
     settings,
@@ -124,6 +132,7 @@ async function start(): Promise<void> {
   registerChatHandlers(router, {
     store: chats,
     incognito,
+    sealed,
     generations,
     registry,
     search,
@@ -134,9 +143,11 @@ async function start(): Promise<void> {
     },
     imageHelper: bundledBinary('locret-image', 'locret-image'),
   });
-  // Lock hooks run in order: the reply in progress is stored before the runtime kills the server under it.
+  // Lock hooks run in order: the reply in progress is stored before the open sealed chat is written and
+  // closed, and both before the runtime kills the server under them.
   vault.onLock(() => generations.onLock());
   vault.onLock(() => incognito.discard());
+  vault.onLock(() => sealed.onLock());
   vault.onLock(() => search.onLock());
   vault.onLock(() => runtime.wipeConversationState());
   // Children outlive their parent on macOS; whatever way the main process ends, the servers end with it.

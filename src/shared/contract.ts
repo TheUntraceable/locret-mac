@@ -28,6 +28,8 @@ import type {
   Project,
   ProjectChanged,
   ProjectPatch,
+  SealedChatChanged,
+  SealedChatSummary,
   SearchIndexStatus,
   SearchResults,
   Settings,
@@ -84,11 +86,29 @@ export interface RequestMap {
 
   'chats:list': Request<{ filter: ChatListFilter; cursor?: string; limit?: number }, Page<ChatSummary>>;
   'chats:get': Request<{ chatId: Id }, Chat>;
-  /** An incognito chat replaces any incognito chat main still holds, and cannot be made in a project. */
-  'chats:create': Request<{ settings?: Partial<ChatSettings>; incognito?: boolean; projectId?: Id }, Chat>;
+  /**
+   * An incognito chat replaces any incognito chat main still holds, and cannot be made in a project. A
+   * sealed one asks for Touch ID and is held open; it is stored once its first message is sent. Any new
+   * chat closes the sealed chat that was open.
+   */
+  'chats:create': Request<
+    { settings?: Partial<ChatSettings>; incognito?: boolean; sealed?: boolean; projectId?: Id },
+    Chat
+  >;
   'chats:update': Request<{ chatId: Id; patch: ChatPatch }, Chat>;
-  /** For an incognito chat, discards it and everything in it. */
+  /** For an incognito chat, discards it and everything in it. A sealed chat is deleted without opening it. */
   'chats:delete': Request<{ chatId: Id }, undefined>;
+
+  /** Every sealed chat, newest first, without titles. */
+  'sealed:list': Request<undefined, SealedChatSummary[]>;
+  /** Asks for Touch ID and holds the chat open (closing any other); then the chat and message calls serve it. */
+  'sealed:open': Request<{ chatId: Id }, Chat>;
+  /** Stores and closes the open sealed chat, if there is one. */
+  'sealed:close': Request<undefined, undefined>;
+  /** Asks for Touch ID and moves a chat out of the vault's tables into a sealed one, closed. */
+  'sealed:seal': Request<{ chatId: Id }, undefined>;
+  /** Moves the open sealed chat back into the vault's tables, ids kept. */
+  'sealed:unseal': Request<{ chatId: Id }, Chat>;
 
   /** The active path ending at the chat's active leaf, newest page first; `before` pages towards the root. */
   'messages:path': Request<{ chatId: Id; before?: Id; limit?: number }, MessagePathPage>;
@@ -144,6 +164,7 @@ export interface EventMap {
 
   'chats:changed': ChatChanged;
   'projects:changed': ProjectChanged;
+  'sealed:changed': SealedChatChanged;
 
   'generation:delta': GenerationDelta;
   'generation:recall': GenerationRecall;
@@ -189,6 +210,11 @@ export const REQUEST_CHANNELS = Object.keys({
   'chats:create': 1,
   'chats:update': 1,
   'chats:delete': 1,
+  'sealed:list': 1,
+  'sealed:open': 1,
+  'sealed:close': 1,
+  'sealed:seal': 1,
+  'sealed:unseal': 1,
   'messages:path': 1,
   'messages:select-branch': 1,
   'messages:send': 1,
@@ -224,6 +250,7 @@ export const EVENT_CHANNELS = Object.keys({
   'downloads:changed': 1,
   'chats:changed': 1,
   'projects:changed': 1,
+  'sealed:changed': 1,
   'generation:delta': 1,
   'generation:recall': 1,
   'generation:memory-saved': 1,

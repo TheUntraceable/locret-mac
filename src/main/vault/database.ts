@@ -157,6 +157,22 @@ export const MIGRATIONS: readonly ((db: VaultDatabase) => void)[] = [
       CREATE INDEX chats_project ON chats (project_id, archived, updated_at DESC, id DESC);
     `);
   },
+  // Sealed chats: each is its own database, serialized and sealed under a key that only the seal secret
+  // (wrapped to keys of its own on this Mac, in meta) derives; see chat/sealed.ts. Nothing else refers to
+  // them. The ciphertext comes last so listing never walks its overflow pages.
+  (db) => {
+    db.exec(`
+      CREATE TABLE sealed_chats (
+        id TEXT PRIMARY KEY,
+        format INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        nonce BLOB NOT NULL,
+        ciphertext BLOB NOT NULL
+      ) STRICT;
+      CREATE INDEX sealed_chats_list ON sealed_chats (updated_at DESC, id DESC);
+    `);
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;
@@ -256,11 +272,27 @@ export function rekeyDatabase(path: string, oldKey: Buffer, newKey: Buffer): voi
  * journal in memory, temp store in memory (this build's default too, TEMP_STORE=2). Closing it frees it.
  */
 export function openMemoryDatabase(): VaultDatabase {
-  const db = new Database(':memory:');
-  db.pragma('temp_store = MEMORY');
-  db.pragma('foreign_keys = ON');
-  migrate(db);
-  return db;
+  return inMemory(new Database(':memory:'));
+}
+
+/**
+ * The same, starting from bytes `serialize()` produced, migrated forward as any open is. SQLite takes its
+ * own copy of the bytes, so the caller may wipe them once this returns.
+ */
+export function openSerializedDatabase(bytes: Buffer): VaultDatabase {
+  return inMemory(new Database(bytes));
+}
+
+function inMemory(db: VaultDatabase): VaultDatabase {
+  try {
+    db.pragma('temp_store = MEMORY');
+    db.pragma('foreign_keys = ON');
+    migrate(db);
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
 }
 
 function migrate(db: VaultDatabase): void {

@@ -649,6 +649,7 @@ function Security() {
             />
             <Fact label="Library" value={info?.database.library ?? '…'} />
           </div>
+          {info && <SealedLayer info={info} />}
           <div className="mt-6">
             <Group>
               <VerifyRow />
@@ -666,6 +667,38 @@ function Security() {
         </>
       )}
     </>
+  );
+}
+
+/** The second layer, as the wrapped seal secret in the database describes it. */
+function SealedLayer({ info }: { info: VaultInfo }) {
+  const { key, count } = info.sealed;
+  const enclave = key?.provider === 'secure-enclave';
+  return (
+    <section className="mt-8" aria-label="Sealed chats">
+      <h3 className="font-medium text-fg text-sm">Sealed chats</h3>
+      <p className="mt-1 text-muted text-sm leading-5">
+        {key
+          ? `Each sealed chat is encrypted again, under a key of its own, derived from a seal secret that ${enclave ? 'this Mac’s Secure Enclave' : 'the development software key'} wraps apart from the vault’s key. Opening one asks for Touch ID every time; closed, it can’t be read even with the vault open.`
+          : 'No chat has been sealed yet. The first one makes a seal secret, wrapped by keys of its own on this Mac, apart from the vault’s key.'}
+      </p>
+      <div className="mt-3 rounded-card border border-border bg-surface px-4 py-1">
+        <Fact label="Sealed chats" value={formatCount(count)} />
+        {key && (
+          <>
+            <Fact
+              label="Seal key"
+              value={`Version ${key.version}, ${enclave ? 'Secure Enclave' : 'software (development)'}`}
+            />
+            <Fact label="Key agreement" value={key.agreement.join(' + ')} />
+            <Fact label="Wrapping" value={`${key.derivation}, ${key.wrap}, kept inside the vault`} />
+            <Fact label="Seal key fingerprint" value={key.fingerprint} mono />
+          </>
+        )}
+        <Fact label="Each chat’s key" value={info.sealed.chatKey} />
+        <Fact label="Each chat" value={info.sealed.chatCipher} />
+      </div>
+    </section>
   );
 }
 

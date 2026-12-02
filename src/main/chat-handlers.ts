@@ -4,7 +4,8 @@ import { ATTACHMENT_LIMITS, type ChatListFilter, type ChatSettings, type Id, PRO
 import { assertFileSize, prepareAttachment } from './chat/attachments';
 import type { Generations } from './chat/generation';
 import type { IncognitoChats } from './chat/incognito';
-import type { ChatStore, NewAttachment } from './chat/store';
+import type { SealedChats } from './chat/sealed';
+import type { ChatStore, NewAttachment, StoreKind } from './chat/store';
 import { AppError } from './errors';
 import type { IpcRouter } from './ipc';
 import type { ModelRegistry } from './models/registry';
@@ -13,9 +14,10 @@ import type { SearchIndex } from './search/search-index';
 export interface ChatServices {
   store: ChatStore;
   incognito: IncognitoChats;
+  sealed: SealedChats;
   generations: Generations;
   registry: Pick<ModelRegistry, 'get'>;
-  search: Pick<SearchIndex, 'forgetChat'>;
+  search: Pick<SearchIndex, 'forgetChat' | 'indexMessage'>;
   /** Shows the open dialog over the window; resolves to the chosen paths, empty when cancelled. */
   chooseFiles: () => Promise<string[]>;
   /** Path to the bundled native/locret-image helper. */
@@ -29,16 +31,30 @@ export const MAX_INSTRUCTIONS = PROJECT_LIMITS.instructionsChars;
 const MAX_ID = 100;
 const PAGE_LIMIT = 200;
 const INCOGNITO_PROJECT = 'An incognito chat can’t be in a project';
+const SEALED_PROJECT = 'A sealed chat can’t be in a project';
+const SEALED_LISTED = 'A sealed chat can’t be starred or archived';
+const BOTH = 'A chat can’t be both incognito and sealed';
 const FILTERS: readonly ChatListFilter[] = ['recents', 'starred', 'archived'];
 
 export function registerChatHandlers(router: IpcRouter, services: ChatServices): void {
-  const { store, incognito, generations, registry, search } = services;
-  const storeFor = (chatId: Id) => (incognito.hasChat(chatId) ? incognito.store : store);
-  const storeForAttachment = (attachmentId: Id) => (incognito.hasAttachment(attachmentId) ? incognito.store : store);
+  const { store, incognito, sealed, generations, registry, search } = services;
+  const storeFor = (chatId: Id) =>
+    incognito.hasChat(chatId) ? incognito.store : sealed.hasChat(chatId) ? sealed.store : store;
+  const storeForAttachment = (attachmentId: Id) =>
+    incognito.hasAttachment(attachmentId) ? incognito.store : sealed.hasAttachment(attachmentId) ? sealed.store : store;
   const discardIncognito = () => {
     const held = incognito.chatId;
     if (held) generations.cancelChat(held);
     incognito.discard();
+  };
+  const saved = <T>(target: ChatStore, value: T): T => {
+    if (target.sealed) sealed.save();
+    return value;
+  };
+  const refuseWhileReplying = (chatId: Id) => {
+    if (generations.active().some((running) => running.chatId === chatId)) {
+      throw new AppError('busy', 'A reply is still being written. Stop it or wait for it to finish.');
+    }
   };
 
   router.handle('chats:list', (request) => {
@@ -51,7 +67,7 @@ export function registerChatHandlers(router: IpcRouter, services: ChatServices):
     const chatId = id(request, 'chatId');
     return storeFor(chatId).getChat(chatId);
   });
-  router.handle('chats:create', (request) => {
+  router.handle('chats:create', async (request) => {
     const patch = chatSettings(field(request, 'settings') ?? {}, registry);
     const settings: ChatSettings = {
       modelId: null,
@@ -66,45 +82,70 @@ export function registerChatHandlers(router: IpcRouter, services: ChatServices):
       ...patch,
     };
     const projectId = optional(request, 'projectId', (value) => string(value, 'projectId', MAX_ID));
-    if (!optional(request, 'incognito', (value) => boolean(value, 'incognito'))) {
-      if (projectId !== undefined) store.getProject(projectId);
-      return store.createChat(settings, undefined, projectId ?? null);
+    const wantsIncognito = optional(request, 'incognito', (value) => boolean(value, 'incognito'));
+    const wantsSealed = optional(request, 'sealed', (value) => boolean(value, 'sealed'));
+    if (wantsIncognito && wantsSealed) throw invalid(BOTH);
+    if (projectId !== undefined && (wantsIncognito || wantsSealed)) {
+      throw invalid(wantsSealed ? SEALED_PROJECT : INCOGNITO_PROJECT);
     }
-    if (projectId !== undefined) throw invalid(INCOGNITO_PROJECT);
+    if (projectId !== undefined) store.getProject(projectId);
+    // Starting any new chat leaves the sealed one that was open.
+    sealed.close();
+    if (wantsSealed) return sealed.create(settings);
+    if (!wantsIncognito) return store.createChat(settings, undefined, projectId ?? null);
     discardIncognito();
     return incognito.create(settings);
   });
-  router.handle('chats:update', (request) => {
+  router.handle('chats:update', async (request) => {
     const chatId = id(request, 'chatId');
     const patch = field(request, 'patch');
     if (!isObject(patch)) throw invalid('patch must be an object');
-    const known = ['title', 'starred', 'archived', 'settings', 'incognito', 'projectId'];
+    const known = ['title', 'starred', 'archived', 'settings', 'incognito', 'sealed', 'projectId'];
     for (const key of Object.keys(patch)) if (!known.includes(key)) throw invalid(`Unknown chat field ${key}`);
     const title = optional(patch, 'title', (value) => string(value, 'title', MAX_TITLE, true));
-    const wanted = optional(patch, 'incognito', (value) => boolean(value, 'incognito'));
+    const wantsIncognito = optional(patch, 'incognito', (value) => boolean(value, 'incognito'));
+    const wantsSealed = optional(patch, 'sealed', (value) => boolean(value, 'sealed'));
+    const starred = optional(patch, 'starred', (value) => boolean(value, 'starred'));
+    const archived = optional(patch, 'archived', (value) => boolean(value, 'archived'));
     const projectId = optional(patch, 'projectId', (value) =>
       nullable(value, () => string(value, 'projectId', MAX_ID)),
     );
     const settings = patch.settings === undefined ? undefined : chatSettings(patch.settings, registry);
+    if (wantsIncognito && wantsSealed) throw invalid(BOTH);
     let target = storeFor(chatId);
     const before = target.getChat(chatId);
+    // Turning one off (incognito: false on an incognito chat) moves the chat into the vault.
+    const kind: StoreKind = wantsSealed
+      ? 'sealed'
+      : wantsIncognito
+        ? 'incognito'
+        : (wantsSealed === false && target.sealed) || (wantsIncognito === false && target.incognito)
+          ? 'vault'
+          : target.kind;
     const inProject = projectId === undefined ? Boolean(before.projectId) : projectId !== null;
-    if ((wanted ?? target.incognito) && inProject) throw invalid(INCOGNITO_PROJECT);
+    if (kind === 'incognito' && inProject) throw invalid(INCOGNITO_PROJECT);
+    if (kind === 'sealed' && inProject) throw invalid(SEALED_PROJECT);
+    if (kind === 'sealed' && (starred || archived)) throw invalid(SEALED_LISTED);
     if (projectId) store.getProject(projectId);
-    if (wanted !== undefined && wanted !== target.incognito) {
+    if (kind !== target.kind) {
       if (before.activeLeafId !== null) {
-        throw invalid('Only a new chat can change to or from incognito, before its first message is sent');
+        throw invalid(
+          kind === 'sealed' || target.sealed
+            ? 'Only a new chat can change to or from sealed, before its first message is sent. Use Seal chat instead.'
+            : 'Only a new chat can change to or from incognito, before its first message is sent',
+        );
       }
-      target = moveNewChat(target, chatId, wanted);
+      target = await moveNewChat(target, chatId, kind);
     }
     const chat = target.updateChat(chatId, {
       // A blank name hands the title back to the first message.
       ...(title !== undefined ? { title: title.trim() ? title.trim() : null } : {}),
-      starred: optional(patch, 'starred', (value) => boolean(value, 'starred')),
-      archived: optional(patch, 'archived', (value) => boolean(value, 'archived')),
+      starred,
+      archived,
       settings,
       projectId,
     });
+    saved(target, chat);
     if (before.activeLeafId !== null && !target.incognito) {
       const { settings: _settings, activeLeafId: _leaf, ...summary } = chat;
       router.emit('chats:changed', { chatId, change: 'updated', chat: summary });
@@ -113,6 +154,11 @@ export function registerChatHandlers(router: IpcRouter, services: ChatServices):
   });
   router.handle('chats:delete', (request) => {
     const chatId = id(request, 'chatId');
+    if (sealed.isSealed(chatId)) {
+      generations.cancelChat(chatId);
+      sealed.delete(chatId);
+      return undefined;
+    }
     if (storeFor(chatId).getChat(chatId).incognito) {
       discardIncognito();
       return undefined;
@@ -122,6 +168,34 @@ export function registerChatHandlers(router: IpcRouter, services: ChatServices):
     store.deleteChat(chatId);
     router.emit('chats:changed', { chatId, change: 'deleted', chat: null });
     return undefined;
+  });
+
+  router.handle('sealed:list', () => sealed.list());
+  router.handle('sealed:open', (request) => sealed.open(id(request, 'chatId')));
+  router.handle('sealed:close', () => {
+    sealed.close();
+    return undefined;
+  });
+  router.handle('sealed:seal', async (request) => {
+    const chatId = id(request, 'chatId');
+    if (incognito.hasChat(chatId)) throw invalid('An incognito chat can’t be sealed');
+    if (sealed.isSealed(chatId)) throw invalid('That chat is sealed already');
+    refuseWhileReplying(chatId);
+    await sealed.seal(chatId, () => {
+      refuseWhileReplying(chatId);
+      search.forgetChat(chatId);
+    });
+    router.emit('chats:changed', { chatId, change: 'deleted', chat: null });
+    return undefined;
+  });
+  router.handle('sealed:unseal', (request) => {
+    const chatId = id(request, 'chatId');
+    refuseWhileReplying(chatId);
+    for (const messageId of sealed.unseal(chatId)) search.indexMessage(messageId);
+    const chat = store.getChat(chatId);
+    const { settings: _settings, activeLeafId: _leaf, ...summary } = chat;
+    if (chat.activeLeafId !== null) router.emit('chats:changed', { chatId, change: 'created', chat: summary });
+    return chat;
   });
 
   router.handle('messages:path', (request) => {
@@ -139,6 +213,7 @@ export function registerChatHandlers(router: IpcRouter, services: ChatServices):
       target.setActiveLeaf(chatId, leaf);
       return target.refreshTitle(chatId);
     });
+    saved(target, null);
     if (retitled && !target.incognito) {
       router.emit('chats:changed', { chatId, change: 'updated', chat: target.summary(chatId) });
     }
@@ -180,7 +255,10 @@ export function registerChatHandlers(router: IpcRouter, services: ChatServices):
     // Looked up again: the chat may have been left (or the vault locked) while the files were read.
     const target = storeFor(chatId);
     target.getChat(chatId);
-    return target.transaction(() => prepared.map((attachment) => target.addAttachment(chatId, attachment)));
+    return saved(
+      target,
+      target.transaction(() => prepared.map((attachment) => target.addAttachment(chatId, attachment))),
+    );
   });
   router.handle('attachments:add', async (request) => {
     const chatId = id(request, 'chatId');
@@ -195,7 +273,7 @@ export function registerChatHandlers(router: IpcRouter, services: ChatServices):
     );
     const target = storeFor(chatId);
     target.getChat(chatId);
-    return target.addAttachment(chatId, attachment);
+    return saved(target, target.addAttachment(chatId, attachment));
   });
   router.handle('attachments:get', (request) => {
     const attachmentId = id(request, 'attachmentId');
@@ -203,8 +281,9 @@ export function registerChatHandlers(router: IpcRouter, services: ChatServices):
   });
   router.handle('attachments:remove', (request) => {
     const attachmentId = id(request, 'attachmentId');
-    storeForAttachment(attachmentId).removeUnsentAttachment(attachmentId);
-    return undefined;
+    const target = storeForAttachment(attachmentId);
+    target.removeUnsentAttachment(attachmentId);
+    return saved(target, undefined);
   });
 
   router.handle('instructions:get', () => ({ text: store.instructions() }));
@@ -269,24 +348,35 @@ export function registerChatHandlers(router: IpcRouter, services: ChatServices):
   });
 
   /**
-   * A chat nothing has been sent in yet moves between the vault and incognito with its settings and the
-   * files already added to it, ids kept, so the draft showing them still holds. Returns its new store.
+   * A chat nothing has been sent in yet moves between the vault, incognito and sealed with its settings and
+   * the files already added to it, ids kept, so the draft showing them still holds. Returns its new store.
    */
-  function moveNewChat(from: ChatStore, chatId: Id, toIncognito: boolean): ChatStore {
+  async function moveNewChat(from: ChatStore, chatId: Id, kind: StoreKind): Promise<ChatStore> {
     const chat = from.getChat(chatId);
     const files = from.unsentAttachments(chatId);
-    if (toIncognito) {
+    let to: ChatStore;
+    if (kind === 'sealed') {
+      await sealed.create(chat.settings, chatId);
+      // Touch ID took a while; the chat may have been sent in or left meanwhile.
+      if (from.findChat(chatId)?.activeLeafId !== null) {
+        sealed.discard(chatId);
+        throw new AppError('busy', 'That chat changed while Touch ID was being asked for');
+      }
+      to = sealed.store;
+    } else if (kind === 'incognito') {
       discardIncognito();
       incognito.create(chat.settings, chatId);
+      to = incognito.store;
     } else {
       store.createChat(chat.settings, chatId);
+      to = store;
     }
-    const to = toIncognito ? incognito.store : store;
     to.transaction(() => {
       for (const file of files) to.addAttachment(chatId, file, file.id);
     });
-    if (toIncognito) store.deleteChat(chatId);
-    else incognito.discard();
+    if (from.sealed) sealed.discard(chatId);
+    else if (from.incognito) incognito.discard();
+    else store.deleteChat(chatId);
     return to;
   }
 }

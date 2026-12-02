@@ -1,4 +1,4 @@
-import { type FormEvent, useId, useState } from 'react';
+import { type FormEvent, useEffect, useId, useState } from 'react';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/controls';
 import { Dialog, DialogActions } from '../components/ui/dialog';
@@ -44,7 +44,15 @@ function ExportForm() {
   const [submitted, setSubmitted] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
+  const [sealedKey, setSealedKey] = useState(false);
   const id = useId();
+
+  useEffect(() => {
+    call('vault:info').then(
+      (info) => setSealedKey(info.sealed.key !== null),
+      () => {},
+    );
+  }, []);
 
   const tooShort = passphrase.length < MIN_PASSPHRASE;
   const mismatch = confirm !== passphrase;
@@ -73,6 +81,12 @@ function ExportForm() {
       <p className="mt-4 rounded-control border border-warning/35 px-3 py-2.5 text-sm text-warning leading-5">
         Nobody can recover this passphrase, Locret included. If you forget it, the export can’t be opened.
       </p>
+      {sealedKey && (
+        <p className="mt-3 text-muted text-sm leading-5">
+          Your sealed chats go in too. After you choose where to save, Touch ID is asked for once more to include them;
+          they open on another Mac with this passphrase.
+        </p>
+      )}
       <Labelled
         label="Passphrase"
         id={`${id}-p`}

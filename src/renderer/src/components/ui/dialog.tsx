@@ -45,7 +45,7 @@ export function DialogActions({ children }: { children: ReactNode }) {
   return <div className="mt-5 flex justify-end gap-2">{children}</div>;
 }
 
-/** A destructive confirmation; the action may be async, and the dialog stays until it settles. */
+/** A confirmation, destructive unless `tone` says otherwise; the action may be async, and the dialog stays until it settles. */
 export function ConfirmDialog({
   open,
   onOpenChange,
@@ -53,6 +53,7 @@ export function ConfirmDialog({
   description,
   confirmLabel,
   onConfirm,
+  tone = 'danger',
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -60,6 +61,7 @@ export function ConfirmDialog({
   description: ReactNode;
   confirmLabel: string;
   onConfirm: () => void | Promise<void>;
+  tone?: 'danger' | 'primary';
 }) {
   const [busy, setBusy] = useState(false);
   const confirm = async () => {
@@ -82,7 +84,7 @@ export function ConfirmDialog({
           </AlertDialog.Description>
           <DialogActions>
             <AlertDialog.Close render={<Button variant="secondary" size="sm" />}>Cancel</AlertDialog.Close>
-            <Button variant="danger" size="sm" disabled={busy} onClick={() => void confirm()}>
+            <Button variant={tone} size="sm" disabled={busy} onClick={() => void confirm()}>
               {confirmLabel}
             </Button>
           </DialogActions>

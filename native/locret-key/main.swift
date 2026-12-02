@@ -105,10 +105,20 @@ func peerKey(_ request: [String: Any]) -> P256.KeyAgreement.PublicKey {
     return peer
 }
 
-func authenticationContext() -> LAContext {
+// The system sheet reads "<process name> is trying to <reason>.", hence the binary is named Locret. A request
+// names one of these and never supplies text, so the sheet can only ever say what is written here.
+let reasons = [
+    "unlock": "unlock your chats",
+    "open-sealed": "open a sealed chat",
+    "seal": "seal a chat",
+    "export-sealed": "export your sealed chats",
+]
+
+func authenticationContext(_ request: [String: Any]) -> LAContext {
+    let name = request["reason"] as? String ?? "unlock"
+    guard let reason = reasons[name] else { fail(.badInput, "Unknown reason") }
     let context = LAContext()
-    // The system sheet reads "<process name> is trying to <reason>.", hence the binary is named Locret.
-    context.localizedReason = "unlock your chats"
+    context.localizedReason = reason
     return context
 }
 
@@ -123,7 +133,7 @@ func agree() -> Never {
     let peer = peerKey(request)
     do {
         let key = try SecureEnclave.P256.KeyAgreement.PrivateKey(
-            dataRepresentation: blob, authenticationContext: authenticationContext()
+            dataRepresentation: blob, authenticationContext: authenticationContext(request)
         )
         respond(["ok": true, "sharedSecret": encoded(try key.sharedSecretFromKeyAgreement(with: peer))], exitCode: 0)
     } catch {
@@ -159,7 +169,7 @@ func agreeHybrid() -> Never {
     let peer = peerKey(request)
     let kemBlob = bytes(request, "kemKeyBlob")
     let ciphertext = bytes(request, "kemCiphertext")
-    let context = authenticationContext()
+    let context = authenticationContext(request)
     do {
         let key = try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: blob, authenticationContext: context)
         let kem = try SecureEnclave.MLKEM1024.PrivateKey(dataRepresentation: kemBlob, authenticationContext: context)

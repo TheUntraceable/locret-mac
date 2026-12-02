@@ -5,6 +5,7 @@ import type { RequestChannel, RequestOf, ResponseOf } from '../../shared/contrac
 import type { Id, ModelRuntimeState } from '../../shared/types';
 import { Generations } from '../chat/generation';
 import { IncognitoChats } from '../chat/incognito';
+import { SealedChats } from '../chat/sealed';
 import { ChatStore } from '../chat/store';
 import { registerChatHandlers } from '../chat-handlers';
 import { AppError } from '../errors';
@@ -364,6 +365,15 @@ export async function chatHarness(
   );
   const store = new ChatStore(() => vault.database);
   const incognito = new IncognitoChats();
+  const sealed = new SealedChats({
+    vault,
+    runtime,
+    endReply: (chatId) => generations.endChat(chatId),
+    emit: (event, payload) => {
+      emitted.push([event, payload]);
+      router.emit(event, payload);
+    },
+  });
   const embedder = { model: 'test/embedder@1' as string | null };
   const search = new SearchIndex({
     db: () => vault.database,
@@ -390,6 +400,7 @@ export async function chatHarness(
   const generations = new Generations({
     store,
     incognito,
+    sealed,
     runtime,
     models: registry,
     settings,
@@ -409,6 +420,7 @@ export async function chatHarness(
   registerChatHandlers(router, {
     store,
     incognito,
+    sealed,
     generations,
     registry,
     search,
@@ -418,6 +430,7 @@ export async function chatHarness(
   registerSearchHandlers(router, { search, memories });
   vault.onLock(() => generations.onLock());
   vault.onLock(() => incognito.discard());
+  vault.onLock(() => sealed.onLock());
   vault.onLock(() => search.onLock());
   vault.onLock(() => runtime.wipeConversationState());
   vault.onStateChange((state) => {
@@ -508,6 +521,7 @@ export async function chatHarness(
     installed,
     store,
     incognito,
+    sealed,
     search,
     memories,
     embedder,

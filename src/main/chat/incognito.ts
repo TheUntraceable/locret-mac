@@ -18,7 +18,7 @@ export class IncognitoChats {
   readonly store = new ChatStore(() => {
     if (!this.#db) throw new AppError('not-found', 'That chat no longer exists');
     return this.#db;
-  }, true);
+  }, 'incognito');
 
   /** Whether an incognito chat is held, and with it a database in memory. */
   get held(): boolean {

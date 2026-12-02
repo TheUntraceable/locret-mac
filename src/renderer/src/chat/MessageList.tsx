@@ -4,6 +4,7 @@ import { ICON_SM } from '../components/ui/icon';
 import { anchoredScrollTop, createScrollFollow, type ScrollMetrics } from '../lib/scroll-follow';
 import { type Conversation, loadOlder } from '../state/conversations';
 import { MessageView } from './Message';
+import { SEALED_NOTE } from './sealing';
 
 const LOAD_OLDER_WITHIN = 600;
 
@@ -89,6 +90,7 @@ export function MessageList({ conversation }: { conversation: Conversation }) {
           {conversation.chat?.incognito && (
             <p className="text-center text-faint text-xs">Incognito. {INCOGNITO_NOTE}</p>
           )}
+          {conversation.chat?.sealed && <p className="text-center text-faint text-xs">Sealed. {SEALED_NOTE}</p>}
           {conversation.loadingOlder && (
             <p className="text-center text-faint text-xs" aria-live="polite">
               Loading earlier messages…

@@ -5,7 +5,7 @@ import type { VaultState } from '../../shared/types';
 import { AppError } from '../errors';
 import { ensurePrivateDir, writePrivateFile } from '../private-files';
 import { openVaultDatabase, rekeyDatabase, snapshotDatabase, type VaultDatabase } from './database';
-import type { HybridKeyPair, KeyAgreementProvider, KeyPair } from './key-provider';
+import { type KeyAgreementProvider, newKeyPair } from './key-provider';
 import { decodeKeyFile, encodeKeyFile, generateMasterKey, type KeyFile, unwrapMasterKey, wrapMasterKey } from './wrap';
 
 export interface VaultFiles {
@@ -161,23 +161,13 @@ export class Vault {
 
   // A new key on this Mac, proven to unwrap (the one Touch ID prompt) before anything is written.
   async #keyFileFor(masterKey: Buffer, signal: AbortSignal): Promise<KeyFile> {
-    const keyFile = wrapMasterKey(masterKey, this.provider.kind, await this.#newKeys());
+    const keyFile = wrapMasterKey(masterKey, this.provider.kind, await newKeyPair(this.provider));
     const check = await unwrapMasterKey(keyFile, this.provider, signal);
     const matches = timingSafeEqual(check, masterKey);
     check.fill(0);
     if (!matches) throw new AppError('internal', 'The new vault key did not round-trip');
     if (signal.aborted) throw new AppError('cancelled', 'The vault was locked before the new key was saved');
     return keyFile;
-  }
-
-  async #newKeys(): Promise<KeyPair | HybridKeyPair> {
-    try {
-      return await this.provider.createHybridKey();
-    } catch (error) {
-      // Before macOS 26 the enclave has no ML-KEM; such a Mac keeps a P-256-only (version 1) key file.
-      if (error instanceof AppError && error.code === 'unavailable') return this.provider.createKey();
-      throw error;
-    }
   }
 
   async #create(signal: AbortSignal): Promise<void> {

@@ -100,6 +100,10 @@ function ChatSettingsForm({ chat }: { chat: Chat | null }) {
         />
         {ghost ? (
           <p className="text-faint text-xs">An incognito chat recalls nothing from other chats and sees no memories.</p>
+        ) : chat?.sealed ? (
+          <p className="text-faint text-xs">
+            A sealed chat recalls nothing from other chats and can’t save memories, but it sees the ones you have.
+          </p>
         ) : (
           <div className="flex items-center justify-between gap-4">
             <div>

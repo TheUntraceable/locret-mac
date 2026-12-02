@@ -16,6 +16,7 @@ import {
 } from './models';
 import { applyProjectChanged, loadProjects } from './projects';
 import { replyQueue } from './queue';
+import { applySealedChanged, loadSealed } from './sealed';
 import { loadSettings, setSettings } from './settings';
 import { openChat, ui } from './ui';
 
@@ -28,6 +29,7 @@ export function subscribeToMain(): () => void {
     on('downloads:changed', applyDownloadChanged),
     on('chats:changed', applyChatChanged),
     on('projects:changed', applyProjectChanged),
+    on('sealed:changed', applySealedChanged),
     on('generation:delta', pushDelta),
     on('generation:recall', applyRecall),
     on('generation:memory-saved', applyMemorySaved),
@@ -67,6 +69,7 @@ export async function loadSession({ land = true } = {}) {
     loadChatList('starred'),
     loadChatList('recents'),
     loadProjects(),
+    loadSealed(),
     loadInstalled(),
     loadRuntime(),
     loadDownloads(),

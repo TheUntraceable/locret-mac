@@ -2,6 +2,7 @@ import type { Id } from '../../../shared/types';
 import { call } from '../ipc';
 import { createStore } from '../lib/store';
 import { holdNavigation } from './incognito';
+import { leaveSealed } from './sealed';
 
 export type SettingsSection = 'general' | 'instructions' | 'memory' | 'search' | 'vault' | 'security' | 'about';
 
@@ -42,6 +43,7 @@ export const ui = createStore<UiState>({
 
 export function navigate(route: Route) {
   if (holdNavigation(route)) return;
+  leaveSealed(route);
   ui.set((state) => ({
     ...state,
     route,

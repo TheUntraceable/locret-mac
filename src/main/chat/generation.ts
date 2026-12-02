@@ -19,12 +19,14 @@ import { MEMORY_BUDGET_CHARS, type MemoryStore, SAVE_MEMORY_TOOL } from '../sear
 import type { SearchIndex } from '../search/search-index';
 import type { IncognitoChats } from './incognito';
 import { buildPrompt, type Prompt } from './prompt';
+import type { SealedChats } from './sealed';
 import type { ChatStore, NewRecall } from './store';
 
 export interface GenerationOptions {
   /** The vault's chats, and the global instructions every chat gets. */
   store: ChatStore;
   incognito: Pick<IncognitoChats, 'store' | 'hasChat' | 'hasMessage'>;
+  sealed: Pick<SealedChats, 'store' | 'hasChat' | 'hasMessage' | 'save'>;
   runtime: ModelRuntime;
   models: { get(modelId: Id): ModelRecord | null; records(): ModelRecord[] };
   settings: { get(): Settings };
@@ -47,7 +49,7 @@ export interface GenerationOptions {
 
 interface Running {
   id: Id;
-  /** The vault's, or the incognito chat's: everything about this reply is read from and written to it. */
+  /** The vault's, the incognito chat's or the open sealed chat's: everything about this reply is read from and written to it. */
   store: ChatStore;
   chatId: Id;
   messageId: Id;
@@ -138,7 +140,12 @@ export class Generations {
   }
 
   send(chatId: Id, content: string, attachmentIds: Id[]): StartedGeneration {
-    const store = this.options.incognito.hasChat(chatId) ? this.options.incognito.store : this.options.store;
+    const { incognito, sealed } = this.options;
+    const store = incognito.hasChat(chatId)
+      ? incognito.store
+      : sealed.hasChat(chatId)
+        ? sealed.store
+        : this.options.store;
     const chat = store.getChat(chatId);
     const model = this.#prepare(chat, null);
     const files = store.attachmentsFor(chatId, attachmentIds, null);
@@ -174,7 +181,9 @@ export class Generations {
   }
 
   #storeOf(messageId: Id): ChatStore {
-    return this.options.incognito.hasMessage(messageId) ? this.options.incognito.store : this.options.store;
+    const { incognito, sealed } = this.options;
+    if (incognito.hasMessage(messageId)) return incognito.store;
+    return sealed.hasMessage(messageId) ? sealed.store : this.options.store;
   }
 
   /** Stopping a reply that already ended is not an error: the click and the end can cross. */
@@ -200,7 +209,17 @@ export class Generations {
    */
   onLock(): void {
     const running = this.#running;
-    if (!running || running.closed) return;
+    if (running) this.#endNow(running);
+  }
+
+  /** The same for one chat, as a sealed chat closes: its reply is stored, as far as it got, before it is written. */
+  endChat(chatId: Id): void {
+    const running = this.#running;
+    if (running?.chatId === chatId) this.#endNow(running);
+  }
+
+  #endNow(running: Running): void {
+    if (running.closed) return;
     running.closed = true;
     running.abort.abort();
     try {
@@ -282,7 +301,8 @@ export class Generations {
       return { userMessageId, assistantId, promptLeafId: parentId };
     });
 
-    if (userMessageId && !store.incognito) this.options.search.indexMessage(userMessageId);
+    if (userMessageId && store.kind === 'vault') this.options.search.indexMessage(userMessageId);
+    if (store.sealed) this.#saveSealed();
     const now = performance.now();
     const releaseLock = this.options.autoLock.hold();
     const releaseIndex = this.options.search.hold();
@@ -324,7 +344,7 @@ export class Generations {
     this.#running = running;
 
     // A chat appears in the sidebar with its first message; until then it was never announced. An
-    // incognito chat never is.
+    // incognito chat never is; a sealed one is announced only to the view showing it (`sealed` is set).
     if (!store.incognito) {
       this.options.emit('chats:changed', {
         chatId: chat.id,
@@ -362,6 +382,7 @@ export class Generations {
       }
       const { vector, recall } = await context;
       if (this.#over(running)) return;
+      // A sealed chat reads them but has no query vector: its text never reaches the embedding model.
       const memories = store.incognito
         ? { texts: [], partial: false }
         : this.options.memories.forPrompt(Math.min(MEMORY_BUDGET_CHARS, capabilities.contextLength), (text) =>
@@ -412,7 +433,7 @@ export class Generations {
       }
 
       running.requestAt = performance.now();
-      await this.#converse(running, prompt.messages, capabilities.tools && !store.incognito);
+      await this.#converse(running, prompt.messages, capabilities.tools && store.kind === 'vault');
       if (this.#over(running)) return;
       const stopReason = running.stats?.stopReason;
       if (!stopReason) throw new AppError('unavailable', 'The model server ended the reply without finishing it');
@@ -446,8 +467,8 @@ export class Generations {
   async #context(running: Running): Promise<{ vector: Float32Array | null; recall: NewRecall[] }> {
     const { search, settings, memories } = this.options;
     const { store } = running;
-    // An incognito chat recalls nothing and is given no memories, so its text never reaches the embedding model.
-    if (store.incognito) return { vector: null, recall: [] };
+    // An incognito or sealed chat recalls nothing, so its text never reaches the embedding model.
+    if (store.kind !== 'vault') return { vector: null, recall: [] };
     try {
       const recallOn = settings.get().recallEnabled && running.settings.recallEnabled;
       if (!recallOn && memories.totalChars() <= MEMORY_BUDGET_CHARS) return { vector: null, recall: [] };
@@ -665,8 +686,9 @@ export class Generations {
     });
     if (!store.findChat(running.chatId)) return;
     store.touch(running.chatId);
+    if (store.kind === 'vault') this.options.search.indexMessage(running.messageId);
+    if (store.sealed) this.#saveSealed();
     if (!store.incognito) {
-      this.options.search.indexMessage(running.messageId);
       emit('chats:changed', { chatId: running.chatId, change: 'updated', chat: store.summary(running.chatId) });
     }
     const message = store.findMessage(running.messageId);
@@ -714,6 +736,15 @@ export class Generations {
             : 'error',
       omittedMessages: running.omitted,
     };
+  }
+
+  // The reply goes on in memory either way; the next save, or the close, writes it.
+  #saveSealed(): void {
+    try {
+      this.options.sealed.save();
+    } catch (error) {
+      console.error('Could not store the sealed chat', error instanceof Error ? error.message : error);
+    }
   }
 
   #over(running: Running): boolean {

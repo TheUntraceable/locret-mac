@@ -8,6 +8,7 @@ import {
   Folder,
   FolderOpen,
   Lock,
+  LockOpen,
   type LucideIcon,
   PanelLeft,
   Pencil,
@@ -20,7 +21,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
-import { type ChatSummary, type Id, PROJECT_LIMITS, type Project } from '../../../shared/types';
+import { type ChatSummary, type Id, PROJECT_LIMITS, type Project, type SealedChatSummary } from '../../../shared/types';
+import { DeleteSealedDialog, SealDialog } from '../chat/sealing';
 import { IconButton } from '../components/ui/button';
 import { ConfirmDialog } from '../components/ui/dialog';
 import { ICON, ICON_SM } from '../components/ui/icon';
@@ -34,6 +36,7 @@ import {
   MenuSeparator,
   MenuTrigger,
 } from '../components/ui/menu';
+import { formatDate } from '../lib/format';
 import { useStore } from '../lib/store';
 import { DeleteProjectDialog } from '../projects/DeleteProjectDialog';
 import { MoveToProject } from '../projects/MoveToProject';
@@ -52,6 +55,7 @@ import { conversations } from '../state/conversations';
 import { useGenerating } from '../state/live';
 import { models } from '../state/models';
 import { createProject, loadProjects, projects, updateProject } from '../state/projects';
+import { openSealed, sealed } from '../state/sealed';
 import {
   expandProject,
   navigate,
@@ -196,6 +200,7 @@ function ChatSections() {
             </Section>
           )}
           <ProjectsSection />
+          <SealedSection />
           {recents.length > 0 && (
             <Section label="Recents">
               {recents.map((chat) => (
@@ -497,11 +502,100 @@ function ProjectChats({ projectId }: { projectId: Id }) {
   );
 }
 
+/** Listed by date alone: the title is inside the sealed part, and opening one asks for Touch ID. */
+function SealedSection() {
+  const items = useStore(sealed, (state) => state.items);
+  if (items.length === 0) return null;
+  return (
+    <Section label="Sealed">
+      {items.map((item) => (
+        <SealedRow key={item.id} item={item} />
+      ))}
+    </Section>
+  );
+}
+
+function SealedRow({ item }: { item: SealedChatSummary }) {
+  const current = useStore(ui, (state) => state.route.name === 'chat' && state.route.chatId === item.id);
+  const open = useStore(sealed, (state) => state.openId === item.id);
+  const generating = useGenerating(item.id);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const show = () => {
+    openChat(item.id);
+    // Leaving an incognito chat with something in it waits for a confirmation first.
+    const { route } = ui.get();
+    if (route.name === 'chat' && route.chatId === item.id) void openSealed(item.id);
+  };
+
+  const items = (
+    <>
+      <MenuItem onClick={show}>
+        <LockOpen {...ICON} />
+        Open
+      </MenuItem>
+      <MenuSeparator />
+      <MenuItem tone="danger" onClick={() => setConfirmingDelete(true)}>
+        <Trash2 {...ICON} />
+        Delete…
+      </MenuItem>
+    </>
+  );
+
+  return (
+    <ContextMenuRoot>
+      <ContextMenuTrigger className="group relative data-popup-open:[&>button]:bg-raised data-popup-open:[&>button]:text-fg">
+        <button
+          type="button"
+          onClick={show}
+          aria-current={current ? 'page' : undefined}
+          aria-label={`Sealed chat, last changed ${formatDate(item.updatedAt)}${open ? ', open' : ''}`}
+          className={`flex h-8 w-full items-center gap-2 rounded-control pr-9 pl-2 text-left text-sm transition-colors duration-(--duration-fast) ${current ? 'bg-surface text-fg' : 'text-fg-2 hover:bg-raised hover:text-fg'}`}
+        >
+          {open ? (
+            <LockOpen {...ICON_SM} className="shrink-0 text-muted" />
+          ) : (
+            <Lock {...ICON_SM} className="shrink-0 text-muted" />
+          )}
+          <span className="truncate">Sealed chat</span>
+          <span className="ml-auto shrink-0 text-faint text-xs tabular-nums">{formatDate(item.updatedAt)}</span>
+        </button>
+        <div className="absolute top-0.5 right-0.5 flex size-7 items-center justify-center">
+          {generating && (
+            <span
+              className="live-mark group-focus-within:hidden group-hover:hidden"
+              role="img"
+              aria-label="Writing a reply"
+            />
+          )}
+          <MenuRoot>
+            <MenuTrigger
+              render={
+                <IconButton
+                  label="Actions for this sealed chat"
+                  size="sm"
+                  tooltip={false}
+                  className={`absolute inset-0 opacity-0 focus-visible:opacity-100 group-hover:opacity-100 data-popup-open:opacity-100 ${current ? 'hover:bg-surface-3' : ''}`}
+                >
+                  <Ellipsis {...ICON} />
+                </IconButton>
+              }
+            />
+            <MenuContent>{items}</MenuContent>
+          </MenuRoot>
+        </div>
+      </ContextMenuTrigger>
+      <ContextMenuContent>{items}</ContextMenuContent>
+      <DeleteSealedDialog chatId={item.id} open={confirmingDelete} onOpenChange={setConfirmingDelete} />
+    </ContextMenuRoot>
+  );
+}
+
 function ChatRow({ chat, indent = false }: { chat: ChatSummary; indent?: boolean }) {
   const current = useStore(ui, (state) => state.route.name === 'chat' && state.route.chatId === chat.id);
   const generating = useGenerating(chat.id);
   const [renaming, setRenaming] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [confirmingSeal, setConfirmingSeal] = useState(false);
   // Choosing Rename moves focus into the field, so the menu must not hand it back to its trigger.
   const renameChosen = useRef(false);
 
@@ -524,6 +618,10 @@ function ChatRow({ chat, indent = false }: { chat: ChatSummary; indent?: boolean
       <MenuItem onClick={() => void archiveChat(chat.id, !chat.archived)}>
         {chat.archived ? <ArchiveRestore {...ICON} /> : <Archive {...ICON} />}
         {chat.archived ? 'Unarchive' : 'Archive'}
+      </MenuItem>
+      <MenuItem onClick={() => setConfirmingSeal(true)}>
+        <Lock {...ICON} />
+        Seal chat…
       </MenuItem>
       <MenuSeparator />
       <MenuItem tone="danger" onClick={() => setConfirmingDelete(true)}>
@@ -596,6 +694,7 @@ function ChatRow({ chat, indent = false }: { chat: ChatSummary; indent?: boolean
         confirmLabel="Delete chat"
         onConfirm={() => deleteChat(chat.id)}
       />
+      <SealDialog chat={chat} open={confirmingSeal} onOpenChange={setConfirmingSeal} />
     </ContextMenuRoot>
   );
 }

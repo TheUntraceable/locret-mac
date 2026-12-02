@@ -60,6 +60,17 @@ export interface VaultInfo {
   keyRotatedAt: Timestamp | null;
   key: VaultKeyInfo;
   database: VaultDatabaseInfo;
+  sealed: SealedInfo;
+}
+
+/** The second layer: read from the wrapped seal secret in the database, which has no secret part. */
+export interface SealedInfo {
+  /** Null until the first chat is sealed. */
+  key: VaultKeyInfo | null;
+  /** The per-chat key's derivation and the cipher each sealed chat is stored under. */
+  chatKey: string;
+  chatCipher: string;
+  count: number;
 }
 
 export interface VaultVerifyResult {
@@ -192,6 +203,11 @@ export interface ChatSummary {
   updatedAt: Timestamp;
   /** The project it is filed in; null or absent for none. Listed under the project instead of Recents. */
   projectId?: Id | null;
+  /**
+   * The open sealed chat: its title and settings are for the view showing it only. It is never listed by
+   * title; the Sealed section lists it as a SealedChatSummary. Absent for every other chat.
+   */
+  sealed?: boolean;
 }
 
 /** Null fields fall back to the model's or the app's defaults. */
@@ -224,8 +240,10 @@ export interface ChatPatch {
   settings?: Partial<ChatSettings>;
   /** Moves a chat nothing has been sent in yet into or out of incognito; refused after the first message. */
   incognito?: boolean;
-  /** Moves the chat into a project, or out of any with null. An incognito chat is never in one. */
+  /** Moves the chat into a project, or out of any with null. An incognito or sealed chat is never in one. */
   projectId?: Id | null;
+  /** Moves a chat nothing has been sent in yet into or out of sealed; sealing asks for Touch ID. */
+  sealed?: boolean;
 }
 
 // Projects: related chats kept together, with instructions every chat in them gets.
@@ -366,6 +384,23 @@ export interface GenerationFinished {
   chatId: Id;
   /** The final stored message, including stats. */
   message: Message;
+}
+
+/**
+ * A chat held encrypted under its own key even while the vault is open; only Touch ID opens it. Listed
+ * with no title, which is inside the sealed part.
+ */
+export interface SealedChatSummary {
+  id: Id;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface SealedChatChanged {
+  chatId: Id;
+  change: 'created' | 'updated' | 'deleted';
+  /** Present for created/updated. */
+  chat: SealedChatSummary | null;
 }
 
 export interface ChatChanged {

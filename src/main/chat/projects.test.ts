@@ -69,7 +69,9 @@ describe('migration to projects', () => {
     raw.pragma("cipher = 'sqlcipher'");
     raw.pragma('legacy = 4');
     raw.key(Buffer.concat([Buffer.from('raw:bin:'), key]));
-    raw.exec('DROP INDEX chats_project; ALTER TABLE chats DROP COLUMN project_id; DROP TABLE projects;');
+    raw.exec(
+      'DROP TABLE sealed_chats; DROP INDEX chats_project; ALTER TABLE chats DROP COLUMN project_id; DROP TABLE projects;',
+    );
     raw.pragma('user_version = 3');
     const shipped = new Database(':memory:');
     for (const step of MIGRATIONS.slice(0, 3)) step(shipped);
@@ -88,7 +90,7 @@ describe('migration to projects', () => {
 
     await h.vault.unlock();
     const db = h.vault.database;
-    expect(db.pragma('user_version', { simple: true })).toBe(4);
+    expect(db.pragma('user_version', { simple: true })).toBe(5);
     const after = dump(db);
     expect(after.chats).toEqual((before.chats as object[]).map((chat) => ({ ...chat, project_id: null })));
     for (const table of tables.filter((name) => name !== 'chats')) expect(after[table]).toEqual(before[table]);

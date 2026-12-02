@@ -146,17 +146,29 @@ export interface MessageOutcome {
   stats: MessageStats | null;
 }
 
+/** Where a store's chats live: vault.db, or the in-memory database of the incognito or the open sealed chat. */
+export type StoreKind = 'vault' | 'incognito' | 'sealed';
+
 /**
  * All chat storage. Reads the database through `db()` on every call, so nothing outlives a lock.
- * Writes that belong together run in one transaction. The incognito chat has a store of its own.
+ * Writes that belong together run in one transaction. The incognito chat and the open sealed chat each
+ * have a store of their own.
  */
 export class ChatStore {
   #lastStamp = 0;
 
   constructor(
     private readonly db: () => VaultDatabase,
-    readonly incognito = false,
+    readonly kind: StoreKind = 'vault',
   ) {}
+
+  get incognito(): boolean {
+    return this.kind === 'incognito';
+  }
+
+  get sealed(): boolean {
+    return this.kind === 'sealed';
+  }
 
   /** Milliseconds, strictly increasing within a run, so ordering by time never ties. */
   stamp(): number {
@@ -202,7 +214,8 @@ export class ChatStore {
   findChat(chatId: Id): Chat | null {
     const row = this.db().prepare('SELECT * FROM chats WHERE id = ?').get(chatId) as ChatRow | undefined;
     if (!row) return null;
-    return this.incognito ? { ...toChat(row), incognito: true } : toChat(row);
+    if (this.incognito) return { ...toChat(row), incognito: true };
+    return this.sealed ? { ...toChat(row), sealed: true } : toChat(row);
   }
 
   getChat(chatId: Id): Chat {
@@ -293,7 +306,7 @@ export class ChatStore {
   summary(chatId: Id): ChatSummary {
     const row = this.db().prepare('SELECT * FROM chats WHERE id = ?').get(chatId) as ChatRow | undefined;
     if (!row) throw new AppError('not-found', 'That chat no longer exists');
-    return toSummary(row);
+    return this.sealed ? { ...toSummary(row), sealed: true } : toSummary(row);
   }
 
   /**

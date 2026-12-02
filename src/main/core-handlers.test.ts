@@ -3,10 +3,13 @@ import { join } from 'node:path';
 import type { WebFrameMain } from 'electron';
 import { describe, expect, it, vi } from 'vitest';
 import type { RequestChannel, RequestOf } from '../shared/contract';
+import { SealedChats } from './chat/sealed';
 import { registerCoreHandlers } from './core-handlers';
+import { AppError } from './errors';
 import { IpcRouter } from './ipc';
 import { SettingsStore } from './settings';
 import { tempDirs } from './test/helpers';
+import type { KeyAgreementProvider } from './vault/key-provider';
 import { softwareKeyProvider } from './vault/software-key';
 import { Vault, vaultFiles } from './vault/vault';
 
@@ -14,8 +17,8 @@ const trustedFrame = {} as WebFrameMain;
 const PASSPHRASE = 'correct horse battery';
 const tempDir = tempDirs();
 
-function setup(dir = tempDir()) {
-  const vault = new Vault(vaultFiles(dir), softwareKeyProvider);
+function setup(dir = tempDir(), provider: KeyAgreementProvider = softwareKeyProvider) {
+  const vault = new Vault(vaultFiles(dir), provider);
   const router = new IpcRouter(
     vault,
     (frame) => frame === trustedFrame,
@@ -25,10 +28,16 @@ function setup(dir = tempDir()) {
     exportPath: vi.fn(async (_defaultName: string): Promise<string | null> => null),
     importPath: vi.fn(async (): Promise<string | null> => null),
   };
-  registerCoreHandlers(router, vault, new SettingsStore(join(dir, 'settings.json')), dialogs);
+  const sealed = new SealedChats({
+    vault,
+    runtime: { wipeConversationState: () => {} },
+    endReply: () => {},
+    emit: () => {},
+  });
+  registerCoreHandlers(router, vault, new SettingsStore(join(dir, 'settings.json')), dialogs, sealed);
   const call = <C extends RequestChannel>(channel: C, request?: RequestOf<C>) =>
     router.dispatch(channel, trustedFrame, request);
-  return { dir, vault, dialogs, call };
+  return { dir, vault, sealed, dialogs, call };
 }
 
 describe('vault export and import handlers', { timeout: 30_000 }, () => {
@@ -125,6 +134,46 @@ describe('vault export and import handlers', { timeout: 30_000 }, () => {
     expect(await source.call('vault:status')).toMatchObject({ ok: true, value: { imported: false } });
   });
 
+  it('export asks once more for the sealed chats’ key, and writes nothing when that is cancelled', async () => {
+    const reasons: (string | undefined)[] = [];
+    const refusing: KeyAgreementProvider = {
+      ...softwareKeyProvider,
+      agreeHybrid: async (keys, peer, ciphertext, signal, reason) => {
+        reasons.push(reason);
+        if (reason === 'export-sealed') throw new AppError('cancelled', 'Touch ID was cancelled');
+        return softwareKeyProvider.agreeHybrid(keys, peer, ciphertext, signal, reason);
+      },
+    };
+    const { vault, sealed, dialogs, call } = setup(tempDir(), refusing);
+    await vault.create();
+    const outDir = tempDir();
+    dialogs.exportPath.mockResolvedValue(join(outDir, 'Backup.locretvault'));
+    // Nothing sealed yet: no prompt, and the file is written.
+    expect(await call('vault:export', { passphrase: PASSPHRASE })).toMatchObject({ ok: true });
+    expect(reasons).not.toContain('export-sealed');
+
+    await sealed.create({
+      modelId: null,
+      systemPrompt: null,
+      temperature: null,
+      maxTokens: null,
+      contextLength: null,
+      recallEnabled: true,
+    });
+    expect((await call('vault:info')) as unknown).toMatchObject({
+      ok: true,
+      value: { sealed: { key: expect.objectContaining({ version: 2, provider: 'software' }), count: 0 } },
+    });
+    const second = join(outDir, 'Second.locretvault');
+    dialogs.exportPath.mockResolvedValue(second);
+    expect(await call('vault:export', { passphrase: PASSPHRASE })).toMatchObject({
+      ok: false,
+      error: { code: 'cancelled', message: expect.stringMatching(/Nothing was saved.*sealed chats/) },
+    });
+    expect(reasons.at(-1)).toBe('export-sealed');
+    expect(readdirSync(outDir)).toEqual(['Backup.locretvault']);
+  });
+
   it('run one export or import at a time', async () => {
     const { vault, dialogs, call } = setup();
     await vault.create();
@@ -157,6 +206,7 @@ describe('vault security handlers', { timeout: 30_000 }, () => {
         keyRotatedAt: null,
         key: expect.objectContaining({ version: 2, provider: 'software', agreement: ['ECDH P-256', 'ML-KEM-1024'] }),
         database: expect.objectContaining({ format: 'SQLCipher 4', pageMac: 'HMAC-SHA-512' }),
+        sealed: expect.objectContaining({ key: null, count: 0 }),
       },
     });
   });
