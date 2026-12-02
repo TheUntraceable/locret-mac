@@ -1,21 +1,37 @@
 import { timingSafeEqual } from 'node:crypto';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { VaultState } from '../../shared/types';
 import { AppError } from '../errors';
 import { ensurePrivateDir, writePrivateFile } from '../private-files';
 import { openVaultDatabase, type VaultDatabase } from './database';
 import type { KeyAgreementProvider } from './key-provider';
-import { decodeKeyFile, encodeKeyFile, generateMasterKey, unwrapMasterKey, wrapMasterKey } from './wrap';
+import { decodeKeyFile, encodeKeyFile, generateMasterKey, type KeyFile, unwrapMasterKey, wrapMasterKey } from './wrap';
 
 export interface VaultFiles {
   dir: string;
   keyFile: string;
   database: string;
+  /** Encrypted snapshot an export copies from; exists only while an export runs. */
+  exportScratch: string;
+  /** An imported database while it is checked, before it is staged as `newDatabase`. */
+  importScratch: string;
+  newDatabase: string;
+  newKeyFile: string;
 }
 
 export function vaultFiles(dir: string): VaultFiles {
-  return { dir, keyFile: join(dir, 'vault.key'), database: join(dir, 'vault.db') };
+  const keyFile = join(dir, 'vault.key');
+  const database = join(dir, 'vault.db');
+  return {
+    dir,
+    keyFile,
+    database,
+    exportScratch: `${database}.export`,
+    importScratch: `${database}.import`,
+    newDatabase: `${database}.new`,
+    newKeyFile: `${keyFile}.new`,
+  };
 }
 
 export class Vault {
@@ -32,6 +48,8 @@ export class Vault {
     readonly files: VaultFiles,
     readonly provider: KeyAgreementProvider,
   ) {
+    finishInterruptedImport(files);
+    removeDatabaseFiles(files.exportScratch);
     this.#state = existsSync(files.keyFile) ? 'locked' : 'no-vault';
   }
 
@@ -70,15 +88,29 @@ export class Vault {
   }
 
   create(): Promise<void> {
-    return this.#exclusive('no-vault', (signal) => this.#create(signal));
+    return this.#exclusive(['no-vault'], (signal) => this.#create(signal));
   }
 
   unlock(): Promise<void> {
-    return this.#exclusive('locked', (signal) => this.#unlock(signal));
+    return this.#exclusive(['locked'], (signal) => this.#unlock(signal));
+  }
+
+  /**
+   * Replaces the vault, if there is one, with the database `stage` writes to `files.importScratch`,
+   * and ends unlocked on it. `stage` returns the master key only once that database has opened with it.
+   */
+  import(stage: (database: string, signal: AbortSignal) => Promise<Buffer>): Promise<void> {
+    // Joining a pending create or unlock would report its outcome as this import's.
+    if (this.#pending) return Promise.reject(new AppError('busy', 'The vault is busy'));
+    return this.#exclusive(['no-vault', 'unlocked'], (signal) => this.#import(stage, signal));
   }
 
   lock(): void {
     this.#abort?.abort();
+    this.#close();
+  }
+
+  #close(): void {
     if (this.#state !== 'unlocked') return;
     for (const hook of this.#lockHooks) {
       try {
@@ -98,9 +130,9 @@ export class Vault {
   }
 
   // A second create/unlock while one is waiting on Touch ID joins it rather than raising another prompt.
-  #exclusive(from: VaultState, task: (signal: AbortSignal) => Promise<void>): Promise<void> {
+  #exclusive(from: readonly VaultState[], task: (signal: AbortSignal) => Promise<void>): Promise<void> {
     if (this.#pending) return this.#pending;
-    if (this.#state !== from) return Promise.reject(new AppError('busy', `The vault is ${this.#state}`));
+    if (!from.includes(this.#state)) return Promise.reject(new AppError('busy', `The vault is ${this.#state}`));
     const abort = new AbortController();
     this.#abort = abort;
     this.#pending = task(abort.signal).finally(() => {
@@ -110,19 +142,28 @@ export class Vault {
     return this.#pending;
   }
 
-  async #create(signal: AbortSignal): Promise<void> {
+  // A new key on this Mac, proven to unwrap (the one Touch ID prompt) before anything is written.
+  async #keyFileFor(masterKey: Buffer, signal: AbortSignal): Promise<KeyFile> {
     const { keyBlob, publicKey } = await this.provider.createKey();
+    const keyFile = wrapMasterKey(masterKey, this.provider.kind, keyBlob, publicKey);
+    const check = await unwrapMasterKey(keyFile, this.provider, signal);
+    const matches = timingSafeEqual(check, masterKey);
+    check.fill(0);
+    if (!matches) throw new AppError('internal', 'The new vault key did not round-trip');
+    if (signal.aborted) throw new AppError('cancelled', 'The vault was locked before the new key was saved');
+    return keyFile;
+  }
+
+  async #create(signal: AbortSignal): Promise<void> {
+    // Whatever the state says, a key file on disk is a vault, and creating would destroy it.
+    if (existsSync(this.files.keyFile)) {
+      this.#settleFromDisk();
+      throw new AppError('busy', 'A vault already exists. Unlock it instead.');
+    }
     const masterKey = generateMasterKey();
     let db: VaultDatabase | null = null;
     try {
-      const keyFile = wrapMasterKey(masterKey, this.provider.kind, keyBlob, publicKey);
-      // Prove the new key unwraps (the one Touch ID prompt at creation) before anything is written.
-      const check = await unwrapMasterKey(keyFile, this.provider, signal);
-      const matches = timingSafeEqual(check, masterKey);
-      check.fill(0);
-      if (!matches) throw new AppError('internal', 'The new vault key did not round-trip');
-      if (signal.aborted) throw new AppError('cancelled', 'Vault creation was interrupted');
-
+      const keyFile = await this.#keyFileFor(masterKey, signal);
       ensurePrivateDir(this.files.dir);
       removeDatabaseFiles(this.files.database);
       // SQLite creates files 0644 and gives -wal/-shm the main file's mode, so the file is made 0600 first.
@@ -157,6 +198,36 @@ export class Vault {
     }
   }
 
+  async #import(stage: (database: string, signal: AbortSignal) => Promise<Buffer>, signal: AbortSignal): Promise<void> {
+    ensurePrivateDir(this.files.dir);
+    let masterKey: Buffer | null = null;
+    let db: VaultDatabase;
+    try {
+      masterKey = await stage(this.files.importScratch, signal);
+      const keyText = encodeKeyFile(await this.#keyFileFor(masterKey, signal));
+      this.#close();
+      for (const step of replacementSteps(this.files, keyText)) step();
+      db = openVaultDatabase(this.files.database, masterKey, { create: false });
+    } catch (error) {
+      masterKey?.fill(0);
+      try {
+        finishInterruptedImport(this.files);
+      } finally {
+        // Past the commit the imported vault is on disk while the state may still say no-vault, and
+        // create would then overwrite it.
+        this.#settleFromDisk();
+      }
+      throw error;
+    }
+    this.#opened(db, masterKey);
+  }
+
+  #settleFromDisk(): void {
+    if (this.#state === 'unlocked') return;
+    const state = existsSync(this.files.keyFile) ? 'locked' : 'no-vault';
+    if (state !== this.#state) this.#transition(state);
+  }
+
   #opened(db: VaultDatabase, masterKey: Buffer): void {
     this.#db = db;
     this.#masterKey = masterKey;
@@ -170,6 +241,67 @@ export class Vault {
   }
 }
 
-function removeDatabaseFiles(database: string): void {
-  for (const suffix of ['', '-wal', '-shm', '-journal']) rmSync(`${database}${suffix}`, { force: true });
+/**
+ * Moves an imported vault in, once its database is checked and closed at `importScratch` and its key is
+ * wrapped to this Mac. vault.key and vault.db cannot be renamed together, so renaming vault.key.new is
+ * the commit point and finishInterruptedImport (at startup, and after a failure) settles a crash:
+ *
+ *   after step                          on disk                          after a crash, startup
+ *   (none)                              vault.db.import                  removes it: old vault
+ *   1 write vault.key.new, fsync        + vault.key.new                  removes the new files: old vault
+ *   2 vault.db.import → vault.db.new    vault.key.new, vault.db.new      removes the new files: old vault
+ *   3 remove the old -wal and -shm      unchanged (closing the old vault checkpointed and removed them)
+ *   4 sync the directory                makes 1-3 durable before the commit
+ *   5 vault.key.new → vault.key         new key, old db, vault.db.new    no key.new means committed:
+ *                                                                        moves vault.db.new in: new vault
+ *   6 sync the directory                makes the commit durable before step 7
+ *   7 vault.db.new → vault.db           new key, new db                  nothing to do: new vault
+ *
+ * vault.key.new exists only before the commit, and vault.db.new is only created once vault.key.new
+ * exists, so vault.db.new without vault.key.new means exactly "committed, database not yet moved".
+ * Step 3 matters because SQLite would replay a stale WAL from the old vault into the new database.
+ */
+export function replacementSteps(files: VaultFiles, keyText: string): (() => void)[] {
+  return [
+    () => {
+      const fd = openSync(files.newKeyFile, 'wx', 0o600);
+      try {
+        writeFileSync(fd, keyText);
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+    },
+    () => renameSync(files.importScratch, files.newDatabase),
+    () => removeDatabaseFiles(files.database, ['-wal', '-shm', '-journal']),
+    () => syncDirectory(files.dir),
+    () => renameSync(files.newKeyFile, files.keyFile),
+    () => syncDirectory(files.dir),
+    () => renameSync(files.newDatabase, files.database),
+  ];
+}
+
+export function finishInterruptedImport(files: VaultFiles): void {
+  if (existsSync(files.newKeyFile)) {
+    // vault.key.new goes last: removed first, a crash would leave vault.db.new looking committed.
+    removeDatabaseFiles(files.newDatabase);
+    rmSync(files.newKeyFile, { force: true });
+  } else if (existsSync(files.newDatabase)) {
+    removeDatabaseFiles(files.database);
+    renameSync(files.newDatabase, files.database);
+  }
+  removeDatabaseFiles(files.importScratch);
+}
+
+function syncDirectory(dir: string): void {
+  const fd = openSync(dir, 'r');
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export function removeDatabaseFiles(database: string, suffixes = ['', '-wal', '-shm', '-journal']): void {
+  for (const suffix of suffixes) rmSync(`${database}${suffix}`, { force: true });
 }

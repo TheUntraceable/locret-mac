@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { AppError } from '../errors';
 import { cancellingEnclave, tempDirs } from '../test/helpers';
@@ -95,6 +95,24 @@ describe('vault lifecycle', () => {
     const enclave = new Vault(vault.files, cancellingEnclave);
     await expect(enclave.unlock()).rejects.toMatchObject({ code: 'corrupt' });
     expect(enclave.state).toBe('locked');
+  });
+
+  it('refuses to create over a key file it did not know about, and shows the vault as locked', async () => {
+    const existing = await createdVault();
+    existing.lock();
+    const keyText = readFileSync(existing.files.keyFile, 'utf8');
+    const files = vaultFiles(tempDir());
+    const vault = new Vault(files, softwareKeyProvider);
+    expect(vault.state).toBe('no-vault');
+    copyFileSync(existing.files.keyFile, files.keyFile);
+    copyFileSync(existing.files.database, files.database);
+
+    await expect(vault.create()).rejects.toMatchObject({ code: 'busy' });
+    expect(vault.state).toBe('locked');
+    expect(readFileSync(files.keyFile, 'utf8')).toBe(keyText);
+    await vault.unlock();
+    expect(vault.state).toBe('unlocked');
+    vault.lock();
   });
 
   it('writes nothing when creation is cancelled', async () => {

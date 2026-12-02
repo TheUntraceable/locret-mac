@@ -1,9 +1,23 @@
+import { basename } from 'node:path';
 import type { VaultStatus } from '../shared/types';
+import { AppError } from './errors';
 import type { IpcRouter } from './ipc';
 import type { SettingsStore } from './settings';
+import { exportFileName, exportVault, MIN_PASSPHRASE_CHARS, passphraseOf, readVaultExport } from './vault/transfer';
 import type { Vault } from './vault/vault';
 
-export function registerCoreHandlers(router: IpcRouter, vault: Vault, settings: SettingsStore): void {
+/** Main picks the files; the renderer never sees or supplies a path. Null means the user cancelled. */
+export interface TransferDialogs {
+  exportPath(defaultName: string): Promise<string | null>;
+  importPath(): Promise<string | null>;
+}
+
+export function registerCoreHandlers(
+  router: IpcRouter,
+  vault: Vault,
+  settings: SettingsStore,
+  dialogs: TransferDialogs,
+): void {
   let launched = true;
   const status = (): VaultStatus => ({
     state: vault.state,
@@ -33,6 +47,37 @@ export function registerCoreHandlers(router: IpcRouter, vault: Vault, settings: 
     const row = db.prepare("SELECT value FROM meta WHERE key = 'created_at'").get() as { value: string };
     return { createdAt: Number(row.value), schemaVersion: db.pragma('user_version', { simple: true }) as number };
   });
+
+  // One at a time: two exports would share the scratch snapshot, and an import locks under an export.
+  let transferring = false;
+  async function transfer<T>(work: () => Promise<T>): Promise<T> {
+    if (transferring) throw new AppError('busy', 'An export or import is already running');
+    transferring = true;
+    try {
+      return await work();
+    } finally {
+      transferring = false;
+    }
+  }
+
+  router.handle('vault:export', (request) =>
+    transfer(async () => {
+      const passphrase = passphraseOf(request, MIN_PASSPHRASE_CHARS);
+      const path = await dialogs.exportPath(exportFileName(new Date()));
+      if (!path) return { status: 'cancelled' };
+      await exportVault(vault, path, passphrase);
+      return { status: 'saved', fileName: basename(path) };
+    }),
+  );
+  router.handle('vault:import', (request) =>
+    transfer(async () => {
+      const passphrase = passphraseOf(request, 1);
+      const path = await dialogs.importPath();
+      if (!path) return { status: 'cancelled' };
+      await vault.import((staged, signal) => readVaultExport(path, passphrase, staged, signal));
+      return { status: 'imported' };
+    }),
+  );
 
   router.handle('settings:get', () => settings.get());
   router.handle('settings:update', (patch) => settings.update(patch));

@@ -1,0 +1,141 @@
+import { readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import type { WebFrameMain } from 'electron';
+import { describe, expect, it, vi } from 'vitest';
+import type { RequestChannel, RequestOf } from '../shared/contract';
+import { registerCoreHandlers } from './core-handlers';
+import { IpcRouter } from './ipc';
+import { SettingsStore } from './settings';
+import { tempDirs } from './test/helpers';
+import { softwareKeyProvider } from './vault/software-key';
+import { Vault, vaultFiles } from './vault/vault';
+
+const trustedFrame = {} as WebFrameMain;
+const PASSPHRASE = 'correct horse battery';
+const tempDir = tempDirs();
+
+function setup(dir = tempDir()) {
+  const vault = new Vault(vaultFiles(dir), softwareKeyProvider);
+  const router = new IpcRouter(
+    vault,
+    (frame) => frame === trustedFrame,
+    () => [],
+  );
+  const dialogs = {
+    exportPath: vi.fn(async (_defaultName: string): Promise<string | null> => null),
+    importPath: vi.fn(async (): Promise<string | null> => null),
+  };
+  registerCoreHandlers(router, vault, new SettingsStore(join(dir, 'settings.json')), dialogs);
+  const call = <C extends RequestChannel>(channel: C, request?: RequestOf<C>) =>
+    router.dispatch(channel, trustedFrame, request);
+  return { dir, vault, dialogs, call };
+}
+
+describe('vault export and import handlers', { timeout: 30_000 }, () => {
+  it('refuse export while locked and import while a locked vault exists, before any dialog', async () => {
+    const { vault, dialogs, call } = setup();
+    await vault.create();
+    vault.lock();
+    expect(await call('vault:export', { passphrase: PASSPHRASE })).toMatchObject({
+      ok: false,
+      error: { code: 'locked' },
+    });
+    expect(await call('vault:import', { passphrase: PASSPHRASE })).toMatchObject({
+      ok: false,
+      error: { code: 'locked' },
+    });
+    expect(dialogs.exportPath).not.toHaveBeenCalled();
+    expect(dialogs.importPath).not.toHaveBeenCalled();
+  });
+
+  it('refuse export with no vault', async () => {
+    const { dialogs, call } = setup();
+    expect(await call('vault:export', { passphrase: PASSPHRASE })).toMatchObject({
+      ok: false,
+      error: { code: 'locked' },
+    });
+    expect(dialogs.exportPath).not.toHaveBeenCalled();
+  });
+
+  it('check the passphrase before showing a dialog', async () => {
+    const { vault, dialogs, call } = setup();
+    await vault.create();
+    for (const request of [{ passphrase: 'seven77' }, { passphrase: 42 }, {}, null]) {
+      expect(await call('vault:export', request as never)).toMatchObject({
+        ok: false,
+        error: { code: 'invalid-request' },
+      });
+    }
+    expect(await call('vault:import', { passphrase: '' })).toMatchObject({
+      ok: false,
+      error: { code: 'invalid-request' },
+    });
+    expect(dialogs.exportPath).not.toHaveBeenCalled();
+    expect(dialogs.importPath).not.toHaveBeenCalled();
+  });
+
+  it('write nothing when the dialog is cancelled', async () => {
+    const { dir, vault, dialogs, call } = setup();
+    await vault.create();
+    const before = readdirSync(dir).sort();
+    expect(await call('vault:export', { passphrase: PASSPHRASE })).toEqual({
+      ok: true,
+      value: { status: 'cancelled' },
+    });
+    expect(await call('vault:import', { passphrase: PASSPHRASE })).toEqual({
+      ok: true,
+      value: { status: 'cancelled' },
+    });
+    expect(dialogs.exportPath).toHaveBeenCalledTimes(1);
+    expect(readdirSync(dir).sort()).toEqual(before);
+    expect(vault.state).toBe('unlocked');
+  });
+
+  it('export to the chosen file and import it, with no vault and over an unlocked one', async () => {
+    const source = setup();
+    await source.vault.create();
+    const outDir = tempDir();
+    const file = join(outDir, 'Backup.locretvault');
+    source.dialogs.exportPath.mockResolvedValue(file);
+    expect(await source.call('vault:export', { passphrase: PASSPHRASE })).toEqual({
+      ok: true,
+      value: { status: 'saved', fileName: 'Backup.locretvault' },
+    });
+    expect(source.dialogs.exportPath.mock.calls[0]?.[0]).toMatch(/^Locret vault \d{4}-\d{2}-\d{2}\.locretvault$/);
+    expect(readdirSync(outDir)).toEqual(['Backup.locretvault']);
+
+    const empty = setup();
+    empty.dialogs.importPath.mockResolvedValue(file);
+    expect(await empty.call('vault:import', { passphrase: PASSPHRASE })).toEqual({
+      ok: true,
+      value: { status: 'imported' },
+    });
+    expect(empty.vault.state).toBe('unlocked');
+
+    // The session changes under this request; its reply must still arrive.
+    source.dialogs.importPath.mockResolvedValue(file);
+    expect(await source.call('vault:import', { passphrase: PASSPHRASE })).toEqual({
+      ok: true,
+      value: { status: 'imported' },
+    });
+    expect(await source.call('vault:status')).toMatchObject({ ok: true, value: { state: 'unlocked' } });
+  });
+
+  it('run one export or import at a time', async () => {
+    const { vault, dialogs, call } = setup();
+    await vault.create();
+    let answer!: (path: string | null) => void;
+    dialogs.exportPath.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    const first = call('vault:export', { passphrase: PASSPHRASE });
+    expect(await call('vault:import', { passphrase: PASSPHRASE })).toMatchObject({
+      ok: false,
+      error: { code: 'busy' },
+    });
+    answer(null);
+    expect(await first).toEqual({ ok: true, value: { status: 'cancelled' } });
+  });
+});
