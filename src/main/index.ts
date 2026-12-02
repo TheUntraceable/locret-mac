@@ -3,8 +3,14 @@ import { app, type BrowserWindow, ipcMain, nativeTheme, powerMonitor } from 'ele
 import { registerCoreHandlers } from './core-handlers';
 import { IpcRouter } from './ipc';
 import { installMenu } from './menu';
+import { freeDiskBytes, registerModelHandlers } from './model-handlers';
+import { DownloadManager } from './models/downloads';
+import { HUGGING_FACE_ONLY } from './models/net';
+import { ModelRegistry } from './models/registry';
 import { bundledBinary, dataDirectory, INSECURE_DEV_KEY } from './paths';
 import { ensurePrivateDir } from './private-files';
+import { LlamaRuntime } from './runtime/llama-runtime';
+import { cleanupStaleServers } from './runtime/server-process';
 import { SettingsStore } from './settings';
 import { AutoLock } from './vault/auto-lock';
 import { type KeyAgreementProvider, SecureEnclaveKeyProvider } from './vault/key-provider';
@@ -45,6 +51,27 @@ async function start(): Promise<void> {
     () => (window && !window.isDestroyed() ? [window.webContents] : []),
   );
   registerCoreHandlers(router, vault, settings);
+
+  const runDir = join(dataDir, 'run');
+  cleanupStaleServers(runDir);
+  const registry = new ModelRegistry(join(dataDir, 'models.json'), join(dataDir, 'models'));
+  const downloads = new DownloadManager({
+    stateFile: join(dataDir, 'downloads.json'),
+    partialRoot: join(dataDir, 'downloads'),
+    registry,
+    policy: HUGGING_FACE_ONLY,
+    freeDiskBytes: () => freeDiskBytes(dataDir),
+    onChanged: (download) => router.emit('downloads:changed', download),
+    onProgress: (progress) => router.emit('downloads:progress', progress),
+  });
+  const runtime = new LlamaRuntime({ binary: bundledBinary('llama-server', 'llama-server'), runDir, registry });
+  registerModelHandlers(router, { registry, downloads, runtime, policy: HUGGING_FACE_ONLY, dataDir });
+  registry.onChange((models) => router.emit('models:changed', models));
+  runtime.onState((state) => router.emit('models:runtime', state));
+  vault.onLock(() => runtime.wipeConversationState());
+  // Children outlive their parent on macOS; whatever way the main process ends, the servers end with it.
+  process.once('exit', () => runtime.shutdown());
+
   router.attach(ipcMain);
   settings.onChange((next) => router.emit('settings:changed', next));
 
@@ -65,9 +92,15 @@ async function start(): Promise<void> {
   powerMonitor.on('suspend', () => vault.lock());
   app.on('before-quit', () => {
     quitting = true;
+    // Before the lock, so the lock hook does not start the chat model again on the way out.
+    runtime.shutdown();
+    void downloads.shutdown();
     vault.lock();
   });
-  installMenu(() => vault.lock());
+  installMenu(
+    () => vault.lock(),
+    (command) => router.emit('app:command', command),
+  );
 
   app.on('second-instance', () => {
     if (window?.isMinimized()) window.restore();

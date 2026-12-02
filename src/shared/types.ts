@@ -65,7 +65,18 @@ export interface HfRepoListing {
   /** Vision projector files (mmproj) found in the repo; one is downloaded alongside a chat model to enable images. */
   projectors: HfGgufFile[];
   recommendedPath: string | null;
+  /** The file the pasted link pointed at (a /blob/ or /resolve/ link), so the UI can preselect it. */
+  linkedPath?: string | null;
 }
+
+/** The embedding model search and memory use; install it with `downloads:start` and `kind: 'embedding'`. */
+export const DEFAULT_EMBEDDING_MODEL = {
+  repoId: 'ggml-org/embeddinggemma-2-GGUF',
+  revision: '6ea3e3a309d12a4779cfda98b8c19800d2d5da71',
+  filePath: 'embeddinggemma-2-Q8_0.gguf',
+  sizeBytes: 309_855_456,
+  dimensions: 768,
+} as const;
 
 export interface InstalledModel {
   id: Id;

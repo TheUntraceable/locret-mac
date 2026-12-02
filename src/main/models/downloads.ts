@@ -1,0 +1,493 @@
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  createReadStream,
+  createWriteStream,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import type { Download, DownloadProgress, DownloadStatus, Id, ModelKind } from '../../shared/types';
+import { AppError } from '../errors';
+import { ensurePrivateDir, writePrivateFile } from '../private-files';
+import { readGgufSummary, templateSupportsReasoning } from './gguf';
+import { fetchRepoTree, HF_ORIGIN, isProjector, isRepoId, parseQuantization, quoteRepo, shardPaths } from './hf';
+import { type NetworkPolicy, networkError, openUrl } from './net';
+import type { ModelRegistry } from './registry';
+
+export interface DownloadRequest {
+  kind: ModelKind;
+  repoId: string;
+  revision: string;
+  filePath: string;
+  projectorPath: string | null;
+}
+
+interface DownloadFile {
+  /** Path inside the repo. */
+  path: string;
+  size: number;
+  sha256: string;
+  projector: boolean;
+}
+
+interface DownloadRecord {
+  id: Id;
+  kind: ModelKind;
+  repoId: string;
+  /** The commit hash, so a resumed download cannot mix bytes from two pushes. */
+  revision: string;
+  filePath: string;
+  projectorPath: string | null;
+  files: DownloadFile[];
+  status: DownloadStatus;
+  error: string | null;
+  startedAt: number;
+}
+
+export interface DownloadManagerOptions {
+  /** downloads.json */
+  stateFile: string;
+  /** Partial files live here, one directory per download, on the same volume as the models for a cheap rename. */
+  partialRoot: string;
+  registry: ModelRegistry;
+  policy: NetworkPolicy;
+  origin?: string;
+  freeDiskBytes: () => number;
+  onChanged: (download: Download) => void;
+  onProgress: (progress: DownloadProgress) => void;
+  progressIntervalMs?: number;
+}
+
+// Left free after the download so the Mac does not run out of room for swap and the vault.
+const DISK_MARGIN = 2 * 1024 ** 3;
+const HASH_MISMATCH =
+  'The downloaded file did not match the checksum Hugging Face publishes, so it was deleted. Try downloading it again.';
+
+/**
+ * One download runs at a time; others wait as queued. A download is the model (all shards) plus its
+ * projector, fetched in order. Downloads are not secret and carry on while the vault is locked;
+ * the renderer resyncs from list() after unlock because events are dropped while locked.
+ */
+export class DownloadManager {
+  #records: DownloadRecord[];
+  #active: { id: Id; abort: AbortController; done: Promise<void> } | null = null;
+  readonly #received = new Map<Id, number>();
+  readonly #speed = new Map<Id, number | null>();
+
+  constructor(private readonly options: DownloadManagerOptions) {
+    ensurePrivateDir(options.partialRoot);
+    // After a restart nothing is running: interrupted downloads wait for the user to resume them,
+    // so launching the app never starts network traffic on its own.
+    this.#records = load(options.stateFile).map((record) =>
+      ['downloading', 'queued', 'verifying'].includes(record.status) ? { ...record, status: 'paused' } : record,
+    );
+    for (const record of this.#records) this.#received.set(record.id, this.#partialBytes(record));
+    this.#save();
+  }
+
+  list(): Download[] {
+    return this.#records.map((record) => this.#view(record));
+  }
+
+  /** For search: is a download of this repo/file in progress (anything not failed counts). */
+  isDownloading(repoId: string, filePath: string): boolean {
+    return this.#records.some(
+      (record) => record.repoId === repoId && record.filePath === filePath && record.status !== 'failed',
+    );
+  }
+
+  async start(request: DownloadRequest): Promise<Download> {
+    // The repo id becomes a directory name under the models root, so it must be exactly owner/name.
+    if (!isRepoId(request.repoId)) throw new AppError('invalid-request', 'That is not a Hugging Face repository');
+    const existing = this.#records.find(
+      (record) => record.repoId === request.repoId && record.filePath === request.filePath,
+    );
+    if (existing) {
+      if (existing.status === 'paused' || existing.status === 'failed') return this.resume(existing.id);
+      return this.#view(existing);
+    }
+    if (this.options.registry.find(request.repoId, request.filePath)) {
+      throw new AppError('invalid-request', 'This model is already installed');
+    }
+
+    const tree = await fetchRepoTree(request.repoId, request.revision, this.options.policy, this.options.origin);
+    const byPath = new Map(tree.files.map((file) => [file.path, file]));
+    const describe = (path: string, projector: boolean): DownloadFile => {
+      const file = byPath.get(path);
+      if (!file) throw new AppError('not-found', `${path} is not in ${request.repoId}`);
+      if (!file.sha256) throw new AppError('unavailable', `Hugging Face publishes no checksum for ${path}`);
+      return { path, size: file.size, sha256: file.sha256, projector };
+    };
+    const first = byPath.get(request.filePath);
+    if (!first || !/\.gguf$/i.test(request.filePath) || isProjector(request.filePath)) {
+      throw new AppError('not-found', `${request.filePath} is not a GGUF model in ${request.repoId}`);
+    }
+    const shardCount = Number(request.filePath.match(/-\d{5}-of-(\d{5})\.gguf$/i)?.[1] ?? 1);
+    const files = shardPaths(request.filePath, shardCount).map((path) => describe(path, false));
+    if (request.projectorPath) {
+      if (request.kind !== 'chat' || !isProjector(request.projectorPath)) {
+        throw new AppError('invalid-request', 'A projector can only be added to a chat model');
+      }
+      files.push(describe(request.projectorPath, true));
+    }
+
+    const total = files.reduce((sum, file) => sum + file.size, 0);
+    const free = this.options.freeDiskBytes();
+    if (total + DISK_MARGIN > free) {
+      throw new AppError(
+        'unavailable',
+        `Not enough free disk space: this download needs ${formatGB(total)} plus ${formatGB(DISK_MARGIN)} to spare, and ${formatGB(free)} is free.`,
+      );
+    }
+
+    const record: DownloadRecord = {
+      id: randomUUID(),
+      kind: request.kind,
+      repoId: request.repoId,
+      revision: tree.commit,
+      filePath: request.filePath,
+      projectorPath: request.projectorPath,
+      files,
+      status: 'queued',
+      error: null,
+      startedAt: Date.now(),
+    };
+    this.#records.push(record);
+    this.#received.set(record.id, 0);
+    this.#changed(record);
+    this.#pump();
+    return this.#view(record);
+  }
+
+  async pause(id: Id): Promise<Download> {
+    const record = this.#get(id);
+    if (record.status === 'queued' || record.status === 'downloading') {
+      this.#set(record, 'paused');
+      if (this.#active?.id === id) await this.#stopActive();
+    }
+    return this.#view(record);
+  }
+
+  resume(id: Id): Download {
+    const record = this.#get(id);
+    if (record.status === 'paused' || record.status === 'failed') {
+      record.error = null;
+      this.#set(record, 'queued');
+      this.#pump();
+    }
+    return this.#view(record);
+  }
+
+  async cancel(id: Id): Promise<void> {
+    const record = this.#get(id);
+    this.#records = this.#records.filter((other) => other.id !== id);
+    if (this.#active?.id === id) await this.#stopActive();
+    rmSync(this.#partialDir(id), { recursive: true, force: true });
+    record.status = 'cancelled';
+    this.#save();
+    this.options.onChanged(this.#view(record));
+    this.#received.delete(id);
+    this.#pump();
+  }
+
+  /** Stops the running transfer without changing its saved status, so it shows as paused next launch. */
+  async shutdown(): Promise<void> {
+    await this.#stopActive();
+  }
+
+  #get(id: Id): DownloadRecord {
+    const record = this.#records.find((candidate) => candidate.id === id);
+    if (!record) throw new AppError('not-found', 'That download no longer exists');
+    return record;
+  }
+
+  async #stopActive(): Promise<void> {
+    const active = this.#active;
+    if (!active) return;
+    active.abort.abort();
+    await active.done;
+  }
+
+  #pump(): void {
+    if (this.#active) return;
+    const next = this.#records.find((record) => record.status === 'queued');
+    if (!next) return;
+    const abort = new AbortController();
+    const done = this.#run(next, abort.signal).finally(() => {
+      if (this.#active?.id === next.id) this.#active = null;
+      this.#pump();
+    });
+    this.#active = { id: next.id, abort, done };
+  }
+
+  async #run(record: DownloadRecord, signal: AbortSignal): Promise<void> {
+    this.#set(record, 'downloading');
+    const dir = this.#partialDir(record.id);
+    ensurePrivateDir(dir);
+    const meter = new Meter();
+    const progress = setInterval(() => {
+      this.#speed.set(record.id, meter.rate());
+      this.options.onProgress(this.#progress(record));
+    }, this.options.progressIntervalMs ?? 500);
+    try {
+      for (const [index, file] of record.files.entries()) {
+        await this.#fetchFile(record, file, join(dir, `${index}.part`), meter, signal);
+      }
+      clearInterval(progress);
+      this.#speed.set(record.id, null);
+      this.#set(record, 'verifying');
+      for (const [index, file] of record.files.entries()) {
+        const part = join(dir, `${index}.part`);
+        if ((await sha256File(part, signal)) !== file.sha256) {
+          rmSync(part, { force: true });
+          this.#received.set(record.id, this.#partialBytes(record));
+          throw new AppError('corrupt', HASH_MISMATCH);
+        }
+      }
+      this.#install(record, dir);
+    } catch (error) {
+      if (signal.aborted) return;
+      record.error =
+        error instanceof AppError
+          ? error.message
+          : `The download stopped: ${(error as Error).message ?? 'unknown error'}`;
+      if ((error as NodeJS.ErrnoException).code === 'ENOSPC') record.error = 'The disk is full; the download stopped.';
+      this.#set(record, 'failed');
+    } finally {
+      clearInterval(progress);
+      this.#speed.set(record.id, null);
+    }
+  }
+
+  async #fetchFile(record: DownloadRecord, file: DownloadFile, part: string, meter: Meter, signal: AbortSignal) {
+    let have = existsSync(part) ? statSync(part).size : 0;
+    if (have > file.size) {
+      rmSync(part);
+      have = 0;
+    }
+    if (have === file.size) return;
+
+    const url = `${this.options.origin ?? HF_ORIGIN}/${quoteRepo(record.repoId)}/resolve/${record.revision}/${file.path
+      .split('/')
+      .map(encodeURIComponent)
+      .join('/')}`;
+    let response: Awaited<ReturnType<typeof openUrl>>;
+    try {
+      response = await openUrl(url, {
+        policy: this.options.policy,
+        signal,
+        headers: have > 0 ? { range: `bytes=${have}-` } : {},
+      });
+    } catch (error) {
+      throw networkError(error as NodeJS.ErrnoException, signal);
+    }
+    const status = response.statusCode ?? 0;
+    if (status === 401 || status === 403) {
+      response.resume();
+      throw new AppError(
+        'unavailable',
+        'Hugging Face refused the download; the model may have become gated or private.',
+      );
+    }
+    if (status === 206) {
+      const start = Number(response.headers['content-range']?.match(/^bytes (\d+)-/)?.[1] ?? Number.NaN);
+      if (start !== have) {
+        response.resume();
+        throw new AppError('unavailable', 'Hugging Face resumed the download at the wrong place. Try again.');
+      }
+    } else if (status === 200) {
+      // The server ignored the range: start this file over rather than append a second copy.
+      have = 0;
+    } else if (status === 416 && have > 0) {
+      response.resume();
+      rmSync(part, { force: true });
+      throw new AppError('unavailable', 'The partial download could not be resumed and was discarded. Try again.');
+    } else {
+      response.resume();
+      throw new AppError('unavailable', `Hugging Face answered with an error (${status}). Try again later.`);
+    }
+    const expected = file.size - have;
+    const length = Number(response.headers['content-length'] ?? expected);
+    if (length !== expected) {
+      response.destroy();
+      throw new AppError('unavailable', 'Hugging Face sent a file of an unexpected size');
+    }
+
+    const before = this.#partialBytes(record) - (existsSync(part) ? statSync(part).size : 0);
+    let written = have;
+    response.on('data', (chunk: Buffer) => {
+      written += chunk.length;
+      meter.add(chunk.length);
+      this.#received.set(record.id, before + written);
+    });
+    try {
+      await pipeline(response, createWriteStream(part, { flags: have > 0 ? 'a' : 'w', mode: 0o600 }), { signal });
+    } catch (error) {
+      throw networkError(error as NodeJS.ErrnoException, signal);
+    }
+    if (statSync(part).size !== file.size) {
+      throw new AppError(
+        'unavailable',
+        'The connection closed before the file finished downloading. Resume to continue.',
+      );
+    }
+  }
+
+  #install(record: DownloadRecord, dir: string): void {
+    const registry = this.options.registry;
+    const modelDir = record.repoId.replace('/', '__');
+    const target = join(registry.modelsRoot, modelDir);
+    ensurePrivateDir(registry.modelsRoot);
+    mkdirSync(target, { recursive: true, mode: 0o755 });
+    const names = record.files.map((file) => file.path.split('/').pop() ?? file.path);
+    for (const [index, name] of names.entries()) renameSync(join(dir, `${index}.part`), join(target, name));
+    rmSync(dir, { recursive: true, force: true });
+
+    const modelFiles = names.filter((_, index) => !record.files[index]?.projector);
+    const projector = names.find((_, index) => record.files[index]?.projector) ?? null;
+    let summary: ReturnType<typeof readGgufSummary>;
+    try {
+      summary = readGgufSummary(join(target, modelFiles[0] ?? ''));
+    } catch {
+      for (const name of names) rmSync(join(target, name), { force: true });
+      throw new AppError('corrupt', 'The downloaded file is not a readable GGUF model');
+    }
+    const kind: ModelKind = summary.isEmbedding ? 'embedding' : record.kind;
+    registry.add({
+      id: randomUUID(),
+      kind,
+      repoId: record.repoId,
+      revision: record.revision,
+      dir: modelDir,
+      files: modelFiles,
+      projector: kind === 'chat' ? projector : null,
+      sizeBytes: record.files.reduce((sum, file) => sum + file.size, 0),
+      quantization: parseQuantization(record.filePath),
+      displayName: summary.name ?? modelFiles[0]?.replace(/\.gguf$/i, '') ?? record.repoId,
+      architecture: summary.architecture,
+      maxContextLength: summary.contextLength,
+      reasoning: templateSupportsReasoning(summary.chatTemplate),
+      installedAt: Date.now(),
+    });
+    this.#records = this.#records.filter((other) => other.id !== record.id);
+    record.status = 'completed';
+    this.#save();
+    this.options.onChanged(this.#view(record));
+    this.#received.delete(record.id);
+  }
+
+  #partialDir(id: Id): string {
+    return join(this.options.partialRoot, id);
+  }
+
+  #partialBytes(record: DownloadRecord): number {
+    return record.files.reduce((sum, _file, index) => {
+      const part = join(this.#partialDir(record.id), `${index}.part`);
+      return sum + (existsSync(part) ? statSync(part).size : 0);
+    }, 0);
+  }
+
+  #set(record: DownloadRecord, status: DownloadStatus): void {
+    record.status = status;
+    this.#changed(record);
+  }
+
+  #changed(record: DownloadRecord): void {
+    this.#save();
+    this.options.onChanged(this.#view(record));
+  }
+
+  #progress(record: DownloadRecord): DownloadProgress {
+    const view = this.#view(record);
+    return {
+      id: view.id,
+      status: view.status,
+      receivedBytes: view.receivedBytes,
+      totalBytes: view.totalBytes,
+      bytesPerSecond: view.bytesPerSecond,
+    };
+  }
+
+  #view(record: DownloadRecord): Download {
+    return {
+      id: record.id,
+      kind: record.kind,
+      repoId: record.repoId,
+      filePath: record.filePath,
+      projectorPath: record.projectorPath,
+      status: record.status,
+      receivedBytes: record.status === 'completed' ? this.#total(record) : (this.#received.get(record.id) ?? 0),
+      totalBytes: this.#total(record),
+      bytesPerSecond: record.status === 'downloading' ? (this.#speed.get(record.id) ?? null) : null,
+      error: record.error,
+      startedAt: record.startedAt,
+    };
+  }
+
+  #total(record: DownloadRecord): number {
+    return record.files.reduce((sum, file) => sum + file.size, 0);
+  }
+
+  #save(): void {
+    writePrivateFile(this.options.stateFile, `${JSON.stringify(this.#records, null, 2)}\n`);
+  }
+}
+
+/** Bytes per second over roughly the last five seconds, so the figure is steady but still responsive. */
+class Meter {
+  readonly #samples: [number, number][] = [];
+
+  add(bytes: number): void {
+    const now = Date.now();
+    this.#samples.push([now, bytes]);
+    while (this.#samples.length > 0 && now - (this.#samples[0]?.[0] ?? now) > 5000) this.#samples.shift();
+  }
+
+  rate(): number | null {
+    const first = this.#samples[0];
+    if (!first) return null;
+    const span = Math.max(Date.now() - first[0], 1000) / 1000;
+    return Math.round(this.#samples.reduce((sum, [, bytes]) => sum + bytes, 0) / span);
+  }
+}
+
+async function sha256File(path: string, signal: AbortSignal): Promise<string> {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(path, { highWaterMark: 4 * 1024 * 1024, signal })) {
+    hash.update(chunk as Buffer);
+  }
+  return hash.digest('hex');
+}
+
+function formatGB(bytes: number): string {
+  return `${(bytes / 1e9).toFixed(1)} GB`;
+}
+
+function load(file: string): DownloadRecord[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(file, 'utf8'));
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) return [];
+  return parsed.filter(
+    (entry): entry is DownloadRecord =>
+      typeof entry === 'object' &&
+      entry !== null &&
+      typeof entry.id === 'string' &&
+      /^[0-9a-f-]{36}$/.test(entry.id) &&
+      typeof entry.repoId === 'string' &&
+      typeof entry.revision === 'string' &&
+      Array.isArray(entry.files) &&
+      entry.files.every(
+        (file: DownloadFile) =>
+          typeof file?.path === 'string' && typeof file.size === 'number' && /^[0-9a-f]{64}$/.test(file.sha256),
+      ),
+  );
+}

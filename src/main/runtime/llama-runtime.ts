@@ -1,0 +1,590 @@
+import type { Id, ModelRuntimeState } from '../../shared/types';
+import { AppError } from '../errors';
+import { templateSupportsReasoning } from '../models/gguf';
+import type { ModelRecord, ModelRegistry } from '../models/registry';
+import { LlamaServer, readText, ServerExitedError, serverError } from './server-process';
+import type {
+  ChatCapabilities,
+  ChatEvent,
+  ChatMessage,
+  ChatRequest,
+  EmbeddingKind,
+  EmbeddingStatus,
+  ModelRuntime,
+  StopReason,
+  TokenCount,
+  ToolCall,
+} from './types';
+
+/**
+ * 16K tokens holds a long conversation with a pasted document or two, and its KV cache stays small next
+ * to the weights on a 48 GB Mac (about 2 GB for an 8B model, 4 GB for a 32B one). Defaulting to a model's
+ * full trained context (often 128K-256K) would reserve tens of GB up front for every load.
+ */
+export const DEFAULT_CONTEXT_LENGTH = 16_384;
+const MIN_CONTEXT_LENGTH = 512;
+/** One text per request is at most this many tokens; search chunks are far shorter. */
+const EMBEDDING_CONTEXT = 2048;
+const EMBEDDING_BATCH = 32;
+const EMBEDDING_IDLE_MS = 10 * 60_000;
+// Vision encoders turn one image into a few hundred to about a thousand tokens; this errs high so history
+// trimming leaves room rather than overflowing.
+const IMAGE_TOKEN_ESTIMATE = 1024;
+
+/** Prompt formats an embedding model was trained with, by repo; models not listed get the text as is. */
+export const EMBEDDING_PREFIXES: Record<string, Record<EmbeddingKind, string>> = {
+  'ggml-org/embeddinggemma-2-GGUF': { query: 'task: search result | query: ', document: 'title: none | text: ' },
+  'ggml-org/embeddinggemma-300M-GGUF': { query: 'task: search result | query: ', document: 'title: none | text: ' },
+};
+
+const UNLOADED: ModelRuntimeState = { status: 'unloaded', modelId: null, contextLength: null, error: null };
+
+interface ChatServer {
+  server: LlamaServer;
+  record: ModelRecord;
+  contextLength: number;
+  capabilities: ChatCapabilities;
+  /** Set once conversation text has been sent; a clean server need not be restarted on lock. */
+  dirty: boolean;
+  /** Why the server died on its own; a reply cut short by this is an error, not a stop the user asked for. */
+  crashed: string | null;
+}
+
+interface EmbeddingServer {
+  server: LlamaServer;
+  record: ModelRecord;
+  idle: NodeJS.Timeout | null;
+}
+
+export interface LlamaRuntimeOptions {
+  binary: string;
+  runDir: string;
+  registry: ModelRegistry;
+  readyTimeoutMs?: number;
+}
+
+export class LlamaRuntime implements ModelRuntime {
+  #state: ModelRuntimeState = UNLOADED;
+  #chat: ChatServer | null = null;
+  #generation = 0;
+  readonly #inflight = new Set<AbortController>();
+  readonly #listeners = new Set<(state: ModelRuntimeState) => void>();
+  #embedding: EmbeddingServer | null = null;
+  #embeddingStart: Promise<EmbeddingServer> | null = null;
+  #embeddingError: string | null = null;
+  #embeddingGeneration = 0;
+
+  constructor(private readonly options: LlamaRuntimeOptions) {}
+
+  state(): ModelRuntimeState {
+    return { ...this.#state };
+  }
+
+  onState(listener: (state: ModelRuntimeState) => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  capabilities(): ChatCapabilities | null {
+    return this.#chat ? { ...this.#chat.capabilities } : null;
+  }
+
+  async load(modelId: Id, contextLength?: number): Promise<ModelRuntimeState> {
+    const record = this.options.registry.get(modelId);
+    if (!record) throw new AppError('not-found', 'That model is not installed, or its file is missing');
+    if (record.kind !== 'chat') throw new AppError('invalid-request', 'Embedding models cannot be loaded for chat');
+    const trained = record.maxContextLength;
+    const context = contextLength ?? Math.min(DEFAULT_CONTEXT_LENGTH, trained ?? DEFAULT_CONTEXT_LENGTH);
+    if (!Number.isInteger(context) || context < MIN_CONTEXT_LENGTH || (trained !== null && context > trained)) {
+      throw new AppError(
+        'invalid-request',
+        `Context length must be a whole number from ${MIN_CONTEXT_LENGTH}${trained ? ` to ${trained}` : ''}`,
+      );
+    }
+
+    // A newer load or an unload supersedes this one; its result is then discarded.
+    const generation = ++this.#generation;
+    this.#stopChat();
+    this.#set({ status: 'loading', modelId, contextLength: context, error: null });
+
+    const registry = this.options.registry;
+    const args = [
+      '--model',
+      registry.pathOf(record, record.files[0] ?? ''),
+      ...(record.projector ? ['--mmproj', registry.pathOf(record, record.projector)] : []),
+      '--ctx-size',
+      String(context),
+      '--gpu-layers',
+      'all',
+      '--parallel',
+      '1',
+      '--jinja',
+      '--reasoning-format',
+      'deepseek',
+    ];
+    let server: LlamaServer;
+    try {
+      server = await LlamaServer.start({
+        binary: this.options.binary,
+        runDir: this.options.runDir,
+        name: 'chat',
+        args,
+        readyTimeoutMs: this.options.readyTimeoutMs,
+      });
+    } catch (error) {
+      if (generation !== this.#generation) return this.state();
+      const message = error instanceof AppError ? error.message : 'The model server could not be started';
+      this.#set({ status: 'error', modelId, contextLength: context, error: message });
+      return this.state();
+    }
+    if (generation !== this.#generation) {
+      server.kill();
+      return this.state();
+    }
+
+    let capabilities: ChatCapabilities;
+    try {
+      capabilities = await readCapabilities(server, context, record);
+    } catch (error) {
+      server.kill();
+      if (generation !== this.#generation) return this.state();
+      const message = error instanceof AppError ? error.message : 'The model server did not describe the model';
+      this.#set({ status: 'error', modelId, contextLength: context, error: message });
+      return this.state();
+    }
+    if (generation !== this.#generation) {
+      server.kill();
+      return this.state();
+    }
+
+    const chat: ChatServer = { server, record, contextLength: context, capabilities, dirty: false, crashed: null };
+    this.#chat = chat;
+    server.onExit((reason) => {
+      if (this.#chat !== chat) return;
+      this.#chat = null;
+      chat.crashed = reason;
+      this.#abortInflight();
+      this.#set({
+        status: 'error',
+        modelId,
+        contextLength: context,
+        error: `The model stopped unexpectedly (${reason}). Load it again to continue.`,
+      });
+    });
+    this.#set({ status: 'loaded', modelId, contextLength: context, error: null });
+    return this.state();
+  }
+
+  async unload(): Promise<ModelRuntimeState> {
+    this.#generation++;
+    this.#stopChat();
+    this.#set(UNLOADED);
+    return this.state();
+  }
+
+  async *chat(request: ChatRequest): AsyncGenerator<ChatEvent, void, undefined> {
+    const chat = this.#requireChat();
+    const abort = new AbortController();
+    const forward = () => abort.abort();
+    request.signal?.addEventListener('abort', forward, { once: true });
+    if (request.signal?.aborted) abort.abort();
+    this.#inflight.add(abort);
+
+    const started = performance.now();
+    let firstTokenAt: number | null = null;
+    let chunks = 0;
+    let promptTokens = 0;
+    let cachedPromptTokens = 0;
+    let completionTokens: number | null = null;
+    let tokensPerSecond: number | null = null;
+    let finish: string | null = null;
+    const calls = new Map<number, ToolCall>();
+
+    try {
+      chat.dirty = true;
+      const body = {
+        messages: request.messages.map(toWireMessage),
+        stream: true,
+        stream_options: { include_usage: true },
+        return_progress: true,
+        ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
+        ...(request.maxTokens !== undefined ? { max_tokens: request.maxTokens } : {}),
+        ...(request.tools?.length
+          ? {
+              tools: request.tools.map((tool) => ({
+                type: 'function',
+                function: { name: tool.name, description: tool.description, parameters: tool.parameters },
+              })),
+            }
+          : {}),
+        chat_template_kwargs: { enable_thinking: request.reasoning ?? true },
+      };
+      const response = await chat.server.request('POST', '/v1/chat/completions', body, abort.signal);
+      if ((response.statusCode ?? 500) >= 400) {
+        const text = await readText(response);
+        throw serverError(safeJson(text), response.statusCode ?? 500);
+      }
+
+      for await (const event of sseEvents(response)) {
+        if (event.error) throw serverError(event, 500);
+        const progress = event.prompt_progress as { total?: number; cache?: number } | undefined;
+        if (typeof progress?.total === 'number') {
+          promptTokens = progress.total;
+          cachedPromptTokens = progress.cache ?? 0;
+        }
+        const choice = (event.choices as Record<string, unknown>[] | undefined)?.[0];
+        const delta = choice?.delta as Record<string, unknown> | undefined;
+        if (delta) {
+          const reasoning = typeof delta.reasoning_content === 'string' ? delta.reasoning_content : '';
+          const content = typeof delta.content === 'string' ? delta.content : '';
+          const toolDeltas = Array.isArray(delta.tool_calls) ? (delta.tool_calls as Record<string, unknown>[]) : [];
+          if (reasoning || content || toolDeltas.length > 0) {
+            chunks++;
+            firstTokenAt ??= performance.now();
+          }
+          if (reasoning) yield { type: 'reasoning', text: reasoning };
+          if (content) yield { type: 'content', text: content };
+          for (const part of toolDeltas) mergeToolCall(calls, part);
+        }
+        if (typeof choice?.finish_reason === 'string') finish = choice.finish_reason;
+        const usage = event.usage as { prompt_tokens?: number; completion_tokens?: number } | undefined;
+        if (usage) {
+          promptTokens = usage.prompt_tokens ?? promptTokens;
+          completionTokens = usage.completion_tokens ?? completionTokens;
+        }
+        const timings = event.timings as { predicted_per_second?: number; cache_n?: number } | undefined;
+        if (timings) {
+          tokensPerSecond = timings.predicted_per_second ?? tokensPerSecond;
+          cachedPromptTokens = timings.cache_n ?? cachedPromptTokens;
+        }
+      }
+    } catch (error) {
+      if (!abort.signal.aborted) throw error;
+    } finally {
+      this.#inflight.delete(abort);
+      request.signal?.removeEventListener('abort', forward);
+    }
+    if (chat.crashed && !request.signal?.aborted) {
+      throw new ServerExitedError(`The model stopped unexpectedly (${chat.crashed}). Load it again to continue.`);
+    }
+
+    const ended = performance.now();
+    const stopped = abort.signal.aborted;
+    const generated = completionTokens ?? chunks;
+    const generatingMs = firstTokenAt === null ? 0 : ended - firstTokenAt;
+    const stopReason: StopReason = stopped
+      ? 'stopped'
+      : finish === 'length'
+        ? 'max-tokens'
+        : finish === 'tool_calls' || calls.size > 0
+          ? 'tool-calls'
+          : 'end';
+    yield {
+      type: 'done',
+      stats: {
+        stopReason,
+        toolCalls:
+          stopReason === 'tool-calls' ? [...calls.entries()].sort(([a], [b]) => a - b).map(([, call]) => call) : [],
+        promptTokens,
+        cachedPromptTokens,
+        completionTokens: generated,
+        timeToFirstTokenMs: firstTokenAt === null ? null : Math.round(firstTokenAt - started),
+        tokensPerSecond: tokensPerSecond ?? (generatingMs > 0 ? (generated / generatingMs) * 1000 : 0),
+        durationMs: Math.round(ended - started),
+      },
+    };
+  }
+
+  async countTokens(messages: ChatMessage[]): Promise<TokenCount> {
+    const chat = this.#requireChat();
+    chat.dirty = true;
+    let images = 0;
+    const textOnly = messages.map((message) => {
+      if (message.role !== 'user' || typeof message.content === 'string') return toWireMessage(message);
+      images += message.content.filter((part) => part.type === 'image').length;
+      return {
+        role: 'user',
+        content: message.content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n'),
+      };
+    });
+    const abort = new AbortController();
+    this.#inflight.add(abort);
+    try {
+      const applied = (await chat.server.json('POST', '/apply-template', { messages: textOnly }, abort.signal)) as {
+        prompt?: unknown;
+      };
+      if (typeof applied.prompt !== 'string')
+        throw new AppError('unavailable', 'The model server did not apply its template');
+      const tokenized = (await chat.server.json(
+        'POST',
+        '/tokenize',
+        { content: applied.prompt, add_special: false, parse_special: true },
+        abort.signal,
+      )) as { tokens?: unknown[] };
+      return { tokens: (tokenized.tokens?.length ?? 0) + images * IMAGE_TOKEN_ESTIMATE, exact: images === 0 };
+    } finally {
+      this.#inflight.delete(abort);
+    }
+  }
+
+  embeddingStatus(): EmbeddingStatus {
+    if (this.#embedding?.server.alive) return 'ready';
+    if (this.#embeddingStart) return 'loading';
+    if (!this.#embeddingRecord()) return 'missing';
+    return this.#embeddingError ? 'error' : 'stopped';
+  }
+
+  async embed(texts: string[], kind: EmbeddingKind): Promise<Float32Array[]> {
+    if (texts.length === 0) return [];
+    const embedding = await this.#embeddingServer();
+    if (embedding.idle) clearTimeout(embedding.idle);
+    const prefix = EMBEDDING_PREFIXES[embedding.record.repoId]?.[kind] ?? '';
+    const abort = new AbortController();
+    this.#inflight.add(abort);
+    const vectors: Float32Array[] = [];
+    try {
+      for (let start = 0; start < texts.length; start += EMBEDDING_BATCH) {
+        const input = texts.slice(start, start + EMBEDDING_BATCH).map((text) => prefix + text);
+        const reply = (await embedding.server.json('POST', '/v1/embeddings', { input }, abort.signal)) as {
+          data?: { index: number; embedding: number[] }[];
+        };
+        const data = [...(reply.data ?? [])].sort((a, b) => a.index - b.index);
+        if (data.length !== input.length)
+          throw new AppError('unavailable', 'The embedding model returned the wrong number of vectors');
+        for (const item of data) vectors.push(Float32Array.from(item.embedding));
+      }
+    } finally {
+      this.#inflight.delete(abort);
+      if (this.#embedding === embedding) {
+        embedding.idle = setTimeout(() => this.#stopEmbedding(), EMBEDDING_IDLE_MS);
+        embedding.idle.unref();
+      }
+    }
+    return vectors;
+  }
+
+  /**
+   * llama-server's slot "erase" clears the KV cache but keeps the last request (prompt and reply text)
+   * for its debug view, and needs --slot-save-path to be callable at all. So a server that has seen
+   * conversation text is killed instead, and the same model is started again in the background: the
+   * weights are memory-mapped and still in the page cache, so the reload is quick.
+   */
+  wipeConversationState(): void {
+    this.#abortInflight();
+    this.#stopEmbedding();
+    const chat = this.#chat;
+    if (!chat?.dirty) return;
+    this.#generation++;
+    this.#stopChat();
+    this.#set({ status: 'loading', modelId: chat.record.id, contextLength: chat.contextLength, error: null });
+    void this.load(chat.record.id, chat.contextLength).catch(() => {
+      this.#set({
+        status: 'error',
+        modelId: chat.record.id,
+        contextLength: chat.contextLength,
+        error: 'The model could not be reloaded',
+      });
+    });
+  }
+
+  shutdown(): void {
+    this.#generation++;
+    this.#abortInflight();
+    this.#stopChat();
+    this.#stopEmbedding();
+  }
+
+  /** Stops the embedding server if it runs this model; the next embed starts it again. */
+  releaseModel(modelId: Id): void {
+    if (this.#embedding?.record.id === modelId) this.#stopEmbedding();
+  }
+
+  #requireChat(): ChatServer {
+    if (!this.#chat || this.#state.status !== 'loaded') throw new AppError('unavailable', 'No model is loaded');
+    return this.#chat;
+  }
+
+  #stopChat(): void {
+    const chat = this.#chat;
+    this.#chat = null;
+    this.#abortInflight();
+    chat?.server.kill();
+  }
+
+  #abortInflight(): void {
+    for (const abort of this.#inflight) abort.abort();
+    this.#inflight.clear();
+  }
+
+  #embeddingRecord(): ModelRecord | null {
+    return this.options.registry.records().find((record) => record.kind === 'embedding') ?? null;
+  }
+
+  #embeddingServer(): Promise<EmbeddingServer> {
+    if (this.#embedding?.server.alive) return Promise.resolve(this.#embedding);
+    if (this.#embeddingStart) return this.#embeddingStart;
+    const record = this.#embeddingRecord();
+    if (!record) return Promise.reject(new AppError('unavailable', 'The embedding model is not installed'));
+    const generation = this.#embeddingGeneration;
+    const start = LlamaServer.start({
+      binary: this.options.binary,
+      runDir: this.options.runDir,
+      name: 'embedding',
+      args: [
+        '--model',
+        this.options.registry.pathOf(record, record.files[0] ?? ''),
+        '--embedding',
+        '--ctx-size',
+        String(EMBEDDING_CONTEXT),
+        // Non-causal models embed a whole input in one micro-batch.
+        '--batch-size',
+        String(EMBEDDING_CONTEXT),
+        '--ubatch-size',
+        String(EMBEDDING_CONTEXT),
+        '--gpu-layers',
+        'all',
+        '--parallel',
+        '1',
+      ],
+      readyTimeoutMs: this.options.readyTimeoutMs,
+    }).then(
+      (server) => {
+        if (generation !== this.#embeddingGeneration) {
+          server.kill();
+          throw new AppError('cancelled', 'The vault locked while the embedding model was starting');
+        }
+        const embedding: EmbeddingServer = { server, record, idle: null };
+        this.#embedding = embedding;
+        this.#embeddingError = null;
+        server.onExit(() => {
+          if (this.#embedding === embedding) this.#embedding = null;
+        });
+        return embedding;
+      },
+      (error: unknown) => {
+        if (generation !== this.#embeddingGeneration) throw error;
+        this.#embeddingError = error instanceof AppError ? error.message : 'The embedding model could not be started';
+        throw error;
+      },
+    );
+    this.#embeddingStart = start;
+    const clear = () => {
+      if (this.#embeddingStart === start) this.#embeddingStart = null;
+    };
+    start.then(clear, clear);
+    return start;
+  }
+
+  #stopEmbedding(): void {
+    this.#embeddingGeneration++;
+    this.#embeddingStart = null;
+    const embedding = this.#embedding;
+    this.#embedding = null;
+    if (embedding?.idle) clearTimeout(embedding.idle);
+    embedding?.server.kill();
+  }
+
+  #set(state: ModelRuntimeState): void {
+    this.#state = { ...state };
+    for (const listener of this.#listeners) listener(this.state());
+  }
+}
+
+async function readCapabilities(
+  server: LlamaServer,
+  contextLength: number,
+  record: ModelRecord,
+): Promise<ChatCapabilities> {
+  const props = (await server.json('GET', '/props')) as {
+    modalities?: { vision?: boolean };
+    chat_template?: string;
+    chat_template_caps?: { supports_tools?: boolean };
+  };
+  const models = (await server.json('GET', '/v1/models')) as { data?: { meta?: { n_ctx_train?: number } }[] };
+  const trained = models.data?.[0]?.meta?.n_ctx_train;
+  return {
+    vision: props.modalities?.vision === true,
+    // The server works out whether a template can think but does not report it; the template text says.
+    reasoning: templateSupportsReasoning(props.chat_template ?? null),
+    tools: props.chat_template_caps?.supports_tools === true,
+    trainedContextLength: typeof trained === 'number' && trained > 0 ? trained : record.maxContextLength,
+    contextLength,
+  };
+}
+
+function toWireMessage(message: ChatMessage): Record<string, unknown> {
+  switch (message.role) {
+    case 'system':
+      return { role: 'system', content: message.content };
+    case 'user':
+      return {
+        role: 'user',
+        content:
+          typeof message.content === 'string'
+            ? message.content
+            : message.content.map((part) =>
+                part.type === 'text'
+                  ? { type: 'text', text: part.text }
+                  : // Only inline data: URLs, so the server never fetches anything from the network.
+                    {
+                      type: 'image_url',
+                      image_url: { url: `data:${part.mimeType};base64,${Buffer.from(part.bytes).toString('base64')}` },
+                    },
+              ),
+      };
+    case 'assistant':
+      return {
+        role: 'assistant',
+        content: message.content,
+        ...(message.reasoning ? { reasoning_content: message.reasoning } : {}),
+        ...(message.toolCalls?.length
+          ? {
+              tool_calls: message.toolCalls.map((call) => ({
+                id: call.id,
+                type: 'function',
+                function: { name: call.name, arguments: call.arguments },
+              })),
+            }
+          : {}),
+      };
+    case 'tool':
+      return { role: 'tool', tool_call_id: message.toolCallId, content: message.content };
+  }
+}
+
+function mergeToolCall(calls: Map<number, ToolCall>, part: Record<string, unknown>): void {
+  const index = typeof part.index === 'number' ? part.index : calls.size;
+  const fn = (part.function ?? {}) as { name?: unknown; arguments?: unknown };
+  const current = calls.get(index) ?? { id: '', name: '', arguments: '' };
+  if (typeof part.id === 'string' && part.id) current.id = part.id;
+  if (typeof fn.name === 'string') current.name += fn.name;
+  if (typeof fn.arguments === 'string') current.arguments += fn.arguments;
+  calls.set(index, current);
+}
+
+async function* sseEvents(stream: AsyncIterable<unknown>): AsyncGenerator<Record<string, unknown>> {
+  let buffer = '';
+  const decoder = new TextDecoder();
+  for await (const chunk of stream) {
+    buffer += decoder.decode(chunk as Buffer, { stream: true });
+    let newline = buffer.indexOf('\n');
+    while (newline !== -1) {
+      const line = buffer.slice(0, newline).trim();
+      buffer = buffer.slice(newline + 1);
+      newline = buffer.indexOf('\n');
+      if (!line.startsWith('data:')) continue;
+      const data = line.slice(5).trim();
+      if (data === '[DONE]') return;
+      const parsed = safeJson(data);
+      if (parsed && typeof parsed === 'object') yield parsed as Record<string, unknown>;
+    }
+  }
+}
+
+function safeJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}

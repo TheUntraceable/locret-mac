@@ -1,0 +1,266 @@
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { Download } from '../../shared/types';
+import { type FakeHf, type FakeRepo, ggufBytes, LOCAL_ONLY, startFakeHf } from '../test/fake-hf';
+import { tempDirs } from '../test/helpers';
+import { DownloadManager } from './downloads';
+import { ModelRegistry } from './registry';
+
+const tempDir = tempDirs();
+const MODEL = ggufBytes(
+  { 'general.architecture': 'qwen35', 'general.name': 'Tiny', 'qwen35.context_length': 4096 },
+  1024 * 1024,
+);
+const PROJECTOR = ggufBytes({ 'general.architecture': 'clip' }, 200 * 1024);
+const SHARD_1 = ggufBytes({ 'general.architecture': 'llama', 'general.name': 'Split' }, 300 * 1024);
+const SHARD_2 = Buffer.alloc(300 * 1024, 3);
+const EMBEDDER = ggufBytes({ 'general.architecture': 'bert', 'bert.pooling_type': { u32: 1 } }, 64 * 1024);
+
+const REPOS: FakeRepo[] = [
+  {
+    repoId: 'u/r',
+    files: [
+      { path: 'Tiny-Q4_0.gguf', bytes: MODEL },
+      { path: 'mmproj-Tiny-Q8_0.gguf', bytes: PROJECTOR },
+      { path: 'split/S-Q8_0-00001-of-00002.gguf', bytes: SHARD_1 },
+      { path: 'split/S-Q8_0-00002-of-00002.gguf', bytes: SHARD_2 },
+      { path: 'Bad-Q4_0.gguf', bytes: MODEL, sha256: 'f'.repeat(64) },
+      { path: 'Embed-Q8_0.gguf', bytes: EMBEDDER },
+    ],
+  },
+];
+
+let hf: FakeHf | null = null;
+const managers: DownloadManager[] = [];
+afterEach(async () => {
+  await Promise.all(managers.splice(0).map((manager) => manager.shutdown()));
+  await hf?.close();
+  hf = null;
+});
+
+async function setup(options: { dir?: string; freeDisk?: number } = {}) {
+  hf ??= await startFakeHf(REPOS);
+  const dir = options.dir ?? tempDir();
+  const events: Download[] = [];
+  const registry = new ModelRegistry(join(dir, 'models.json'), join(dir, 'models'));
+  const manager = new DownloadManager({
+    stateFile: join(dir, 'downloads.json'),
+    partialRoot: join(dir, 'downloads'),
+    registry,
+    policy: LOCAL_ONLY,
+    origin: hf.origin,
+    freeDiskBytes: () => options.freeDisk ?? 1e12,
+    onChanged: (download) => events.push(download),
+    onProgress: () => {},
+    progressIntervalMs: 20,
+  });
+  managers.push(manager);
+  const settled = (id: string) =>
+    new Promise<Download>((resolve) => {
+      const check = setInterval(() => {
+        const last = [...events].reverse().find((event) => event.id === id);
+        if (last && ['completed', 'failed', 'cancelled', 'paused'].includes(last.status)) {
+          clearInterval(check);
+          resolve(last);
+        }
+      }, 5);
+    });
+  return { dir, hf, registry, manager, events, settled };
+}
+
+function partials(dir: string): string[] {
+  const root = join(dir, 'downloads');
+  return existsSync(root) ? readdirSync(root, { recursive: true, encoding: 'utf8' }) : [];
+}
+
+describe('DownloadManager', () => {
+  it('downloads a model with its projector, verifies both and installs them', async () => {
+    const { dir, registry, manager, settled, events } = await setup();
+    const started = await manager.start({
+      kind: 'chat',
+      repoId: 'u/r',
+      revision: 'main',
+      filePath: 'Tiny-Q4_0.gguf',
+      projectorPath: 'mmproj-Tiny-Q8_0.gguf',
+    });
+    expect(started).toMatchObject({ status: 'downloading', totalBytes: MODEL.length + PROJECTOR.length });
+    expect(await settled(started.id)).toMatchObject({ status: 'completed', receivedBytes: started.totalBytes });
+    expect(events.map((event) => event.status)).toEqual(['queued', 'downloading', 'verifying', 'completed']);
+
+    const [installed] = registry.list();
+    expect(installed).toMatchObject({ kind: 'chat', displayName: 'Tiny', vision: true, maxContextLength: 4096 });
+    expect(readFileSync(join(dir, 'models', 'u__r', 'Tiny-Q4_0.gguf')).equals(MODEL)).toBe(true);
+    expect(manager.list()).toEqual([]);
+    expect(partials(dir)).toEqual([]);
+  });
+
+  it('downloads every shard of a split model and records an embedding model by its metadata', async () => {
+    const { registry, manager, settled } = await setup();
+    const split = await manager.start({
+      kind: 'chat',
+      repoId: 'u/r',
+      revision: 'main',
+      filePath: 'split/S-Q8_0-00001-of-00002.gguf',
+      projectorPath: null,
+    });
+    expect(split.totalBytes).toBe(SHARD_1.length + SHARD_2.length);
+    expect(await settled(split.id)).toMatchObject({ status: 'completed' });
+    const embed = await manager.start({
+      kind: 'embedding',
+      repoId: 'u/r',
+      revision: 'main',
+      filePath: 'Embed-Q8_0.gguf',
+      projectorPath: null,
+    });
+    expect(await settled(embed.id)).toMatchObject({ status: 'completed' });
+    expect(registry.records().map((record) => [record.files, record.kind])).toEqual([
+      [['S-Q8_0-00001-of-00002.gguf', 'S-Q8_0-00002-of-00002.gguf'], 'chat'],
+      [['Embed-Q8_0.gguf'], 'embedding'],
+    ]);
+  });
+
+  it('pauses mid-file and resumes with a Range request from where it stopped', async () => {
+    const { hf, manager, settled } = await setup();
+    hf.chunkDelayMs = 5;
+    const started = await manager.start({
+      kind: 'chat',
+      repoId: 'u/r',
+      revision: 'main',
+      filePath: 'Tiny-Q4_0.gguf',
+      projectorPath: null,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const paused = await manager.pause(started.id);
+    expect(paused.status).toBe('paused');
+    expect(paused.receivedBytes).toBeGreaterThan(0);
+    expect(paused.receivedBytes).toBeLessThan(MODEL.length);
+
+    hf.chunkDelayMs = 0;
+    manager.resume(started.id);
+    expect(await settled(started.id)).toMatchObject({ status: 'completed' });
+    const ranges = hf.requests.filter((request) => request.path.startsWith('/cdn/')).map((request) => request.range);
+    expect(ranges[0]).toBeUndefined();
+    expect(ranges.at(-1)).toMatch(/^bytes=\d+-$/);
+    expect(Number(ranges.at(-1)?.slice(6, -1))).toBeGreaterThanOrEqual(paused.receivedBytes);
+  });
+
+  it('resumes after an app restart from the partial file left on disk', async () => {
+    const first = await setup();
+    first.hf.cutAfter = 256 * 1024;
+    const started = await first.manager.start({
+      kind: 'chat',
+      repoId: 'u/r',
+      revision: 'main',
+      filePath: 'Tiny-Q4_0.gguf',
+      projectorPath: null,
+    });
+    const failed = await first.settled(started.id);
+    expect(failed.status).toBe('failed');
+    expect(failed.receivedBytes).toBeGreaterThan(200 * 1024);
+    expect(failed.receivedBytes).toBeLessThan(MODEL.length);
+    expect(failed.error).toMatch(/Resume|stopped|reach/);
+
+    const second = await setup({ dir: first.dir });
+    const [restored] = second.manager.list();
+    expect(restored).toMatchObject({ id: started.id, status: 'failed', receivedBytes: failed.receivedBytes });
+    second.manager.resume(started.id);
+    expect(await second.settled(started.id)).toMatchObject({ status: 'completed' });
+    expect(second.hf.requests.filter((r) => r.path.startsWith('/cdn/')).at(-1)?.range).toBe(
+      `bytes=${failed.receivedBytes}-`,
+    );
+    expect(second.registry.list()).toHaveLength(1);
+  });
+
+  it('shows a download interrupted by quitting as paused on the next launch', async () => {
+    const first = await setup();
+    first.hf.chunkDelayMs = 5;
+    const started = await first.manager.start({
+      kind: 'chat',
+      repoId: 'u/r',
+      revision: 'main',
+      filePath: 'Tiny-Q4_0.gguf',
+      projectorPath: null,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    await first.manager.shutdown();
+    const second = await setup({ dir: first.dir });
+    expect(second.manager.list()).toEqual([expect.objectContaining({ id: started.id, status: 'paused' })]);
+  });
+
+  it('cancel stops the transfer and removes the partial files', async () => {
+    const { dir, hf, manager, events } = await setup();
+    hf.chunkDelayMs = 5;
+    const started = await manager.start({
+      kind: 'chat',
+      repoId: 'u/r',
+      revision: 'main',
+      filePath: 'Tiny-Q4_0.gguf',
+      projectorPath: null,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(partials(dir).length).toBeGreaterThan(0);
+    await manager.cancel(started.id);
+    expect(events.at(-1)).toMatchObject({ id: started.id, status: 'cancelled' });
+    expect(manager.list()).toEqual([]);
+    expect(partials(dir)).toEqual([]);
+  });
+
+  it('fails and deletes the file when its hash does not match the published one', async () => {
+    const { dir, registry, manager, settled } = await setup();
+    const started = await manager.start({
+      kind: 'chat',
+      repoId: 'u/r',
+      revision: 'main',
+      filePath: 'Bad-Q4_0.gguf',
+      projectorPath: null,
+    });
+    expect(await settled(started.id)).toMatchObject({ status: 'failed', error: expect.stringContaining('checksum') });
+    expect(registry.list()).toEqual([]);
+    expect(existsSync(join(dir, 'models', 'u__r', 'Bad-Q4_0.gguf'))).toBe(false);
+    expect(partials(dir).filter((file) => file.endsWith('.part'))).toEqual([]);
+  });
+
+  it('refuses a download redirected to a host outside the allowlist', async () => {
+    const { hf, manager, settled } = await setup();
+    hf.cdnOrigin = hf.origin.replace('127.0.0.1', 'localhost');
+    const started = await manager.start({
+      kind: 'chat',
+      repoId: 'u/r',
+      revision: 'main',
+      filePath: 'Tiny-Q4_0.gguf',
+      projectorPath: null,
+    });
+    expect(await settled(started.id)).toMatchObject({ status: 'failed', error: expect.stringContaining('refused') });
+    expect(hf.requests.some((request) => request.path.startsWith('/cdn/'))).toBe(false);
+  });
+
+  it('checks free disk space before starting', async () => {
+    const { manager, dir } = await setup({ freeDisk: MODEL.length });
+    await expect(
+      manager.start({ kind: 'chat', repoId: 'u/r', revision: 'main', filePath: 'Tiny-Q4_0.gguf', projectorPath: null }),
+    ).rejects.toMatchObject({ message: expect.stringContaining('Not enough free disk space') });
+    expect(manager.list()).toEqual([]);
+    expect(existsSync(join(dir, 'downloads.json')) && statSync(join(dir, 'downloads.json')).size).toBeLessThan(10);
+  });
+
+  it('rejects files that are not in the repo and projectors given as models', async () => {
+    const { manager } = await setup();
+    const start = (filePath: string, projectorPath: string | null = null) =>
+      manager.start({ kind: 'chat', repoId: 'u/r', revision: 'main', filePath, projectorPath });
+    await expect(start('missing.gguf')).rejects.toMatchObject({ code: 'not-found' });
+    await expect(start('mmproj-Tiny-Q8_0.gguf')).rejects.toMatchObject({ code: 'not-found' });
+    await expect(start('Tiny-Q4_0.gguf', 'Embed-Q8_0.gguf')).rejects.toMatchObject({ code: 'invalid-request' });
+  });
+
+  it('rejects a repo id that is not exactly owner/name before any request is made', async () => {
+    const { manager, hf } = await setup();
+    const before = hf.requests.length;
+    for (const repoId of ['u/r/../../x', '../r', 'u', 'u/r/extra', 'u/..']) {
+      await expect(
+        manager.start({ kind: 'chat', repoId, revision: 'main', filePath: 'Tiny-Q4_0.gguf', projectorPath: null }),
+      ).rejects.toMatchObject({ code: 'invalid-request' });
+    }
+    expect(hf.requests.length).toBe(before);
+  });
+});
