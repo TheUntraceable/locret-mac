@@ -4,6 +4,7 @@ import { call, errorMessage } from '../ipc';
 import { createStore } from '../lib/store';
 import { conversations } from './conversations';
 import { live } from './live';
+import { replyQueue } from './queue';
 import { openChat, ui } from './ui';
 
 export interface ChatList {
@@ -106,6 +107,7 @@ export async function loadMoreChats(filter: ChatListFilter) {
 
 /** A chat nothing has been sent in yet is known but not listed: main announces it with its first message. */
 export function rememberChat(chat: Chat | ChatSummary) {
+  if ('incognito' in chat && chat.incognito) return;
   const empty = 'activeLeafId' in chat && chat.activeLeafId === null;
   chats.set((state) => ({
     byId: { ...state.byId, [chat.id]: summary(chat) },
@@ -138,6 +140,7 @@ function forgetChat(chatId: Id) {
     delete next[chatId];
     return next;
   });
+  replyQueue.clear(chatId);
   // Deleting a chat ends its reply without a finished event.
   live.set((replies) => {
     const kept = Object.entries(replies).filter(([, reply]) => reply.chatId !== chatId);
@@ -147,7 +150,7 @@ function forgetChat(chatId: Id) {
   if (route.name === 'chat' && route.chatId === chatId) openChat(null);
 }
 
-const FAILURES: Record<keyof Omit<ChatPatch, 'settings'> | 'settings', string> = {
+const FAILURES: Record<keyof Omit<ChatPatch, 'incognito'>, string> = {
   title: 'Couldn’t rename the chat.',
   starred: 'Couldn’t change the star.',
   archived: 'Couldn’t move the chat.',

@@ -17,11 +17,14 @@ import { DEFAULT_CONTEXT_LENGTH } from '../runtime/llama-runtime';
 import type { ChatMessage, ChatStats, ModelRuntime, ToolCall } from '../runtime/types';
 import { MEMORY_BUDGET_CHARS, type MemoryStore, SAVE_MEMORY_TOOL } from '../search/memories';
 import type { SearchIndex } from '../search/search-index';
+import type { IncognitoChats } from './incognito';
 import { buildPrompt, type Prompt } from './prompt';
 import type { ChatStore, NewRecall } from './store';
 
 export interface GenerationOptions {
+  /** The vault's chats, and the global instructions every chat gets. */
   store: ChatStore;
+  incognito: Pick<IncognitoChats, 'store' | 'hasChat' | 'hasMessage'>;
   runtime: ModelRuntime;
   models: { get(modelId: Id): ModelRecord | null; records(): ModelRecord[] };
   settings: { get(): Settings };
@@ -44,6 +47,8 @@ export interface GenerationOptions {
 
 interface Running {
   id: Id;
+  /** The vault's, or the incognito chat's: everything about this reply is read from and written to it. */
+  store: ChatStore;
   chatId: Id;
   messageId: Id;
   /** The user message being answered: the end of the path the model sees. */
@@ -133,27 +138,28 @@ export class Generations {
   }
 
   send(chatId: Id, content: string, attachmentIds: Id[]): StartedGeneration {
-    const { store } = this.options;
+    const store = this.options.incognito.hasChat(chatId) ? this.options.incognito.store : this.options.store;
     const chat = store.getChat(chatId);
     const model = this.#prepare(chat, null);
     const files = store.attachmentsFor(chatId, attachmentIds, null);
     this.#refuseImages(model, [...store.imagesOnPath(chat.activeLeafId), ...imageNames(files)]);
-    return this.#start(chat, model, { parentId: chat.activeLeafId, content, attachmentIds }, null, null);
+    return this.#start(store, chat, model, { parentId: chat.activeLeafId, content, attachmentIds }, null, null);
   }
 
   edit(messageId: Id, content: string, attachmentIds: Id[]): StartedGeneration {
-    const { store } = this.options;
+    const store = this.#storeOf(messageId);
     const original = store.getMessage(messageId);
     if (original.role !== 'user') throw new AppError('invalid-request', 'Only your own messages can be edited');
     const chat = store.getChat(original.chatId);
     const model = this.#prepare(chat, null);
     const files = store.attachmentsFor(chat.id, attachmentIds, original.id);
     this.#refuseImages(model, [...store.imagesOnPath(original.parentId), ...imageNames(files)]);
-    return this.#start(chat, model, { parentId: original.parentId, content, attachmentIds }, null, null);
+    return this.#start(store, chat, model, { parentId: original.parentId, content, attachmentIds }, null, null);
   }
 
   retry(messageId: Id, modelId: Id | null): StartedGeneration {
-    const { store, models } = this.options;
+    const { models } = this.options;
+    const store = this.#storeOf(messageId);
     const original = store.getMessage(messageId);
     if (original.role !== 'assistant' || original.parentId === null) {
       throw new AppError('invalid-request', 'Only replies can be retried');
@@ -164,7 +170,11 @@ export class Generations {
     const chat = store.getChat(original.chatId);
     const model = this.#prepare(chat, modelId);
     this.#refuseImages(model, store.imagesOnPath(original.parentId));
-    return this.#start(chat, model, null, original.parentId, modelId);
+    return this.#start(store, chat, model, null, original.parentId, modelId);
+  }
+
+  #storeOf(messageId: Id): ChatStore {
+    return this.options.incognito.hasMessage(messageId) ? this.options.incognito.store : this.options.store;
   }
 
   /** Stopping a reply that already ended is not an error: the click and the end can cross. */
@@ -194,7 +204,7 @@ export class Generations {
     running.closed = true;
     running.abort.abort();
     try {
-      this.options.store.finishMessage(running.messageId, {
+      running.store.finishMessage(running.messageId, {
         content: running.content,
         reasoning: running.reasoning,
         status: 'stopped',
@@ -236,13 +246,13 @@ export class Generations {
   }
 
   #start(
+    store: ChatStore,
     chat: Chat,
     model: ModelRecord,
     user: UserTurn | null,
     replyParent: Id | null,
     newModelId: Id | null,
   ): StartedGeneration {
-    const { store } = this.options;
     const { userMessageId, assistantId, promptLeafId } = store.transaction(() => {
       if (newModelId) store.setChatModel(chat.id, newModelId);
       let parentId = replyParent;
@@ -272,12 +282,13 @@ export class Generations {
       return { userMessageId, assistantId, promptLeafId: parentId };
     });
 
-    if (userMessageId) this.options.search.indexMessage(userMessageId);
+    if (userMessageId && !store.incognito) this.options.search.indexMessage(userMessageId);
     const now = performance.now();
     const releaseLock = this.options.autoLock.hold();
     const releaseIndex = this.options.search.hold();
     const running: Running = {
       id: randomUUID(),
+      store,
       chatId: chat.id,
       messageId: assistantId,
       promptLeafId,
@@ -312,12 +323,15 @@ export class Generations {
     };
     this.#running = running;
 
-    // A chat appears in the sidebar with its first message; until then it was never announced.
-    this.options.emit('chats:changed', {
-      chatId: chat.id,
-      change: chat.activeLeafId === null ? 'created' : 'updated',
-      chat: store.summary(chat.id),
-    });
+    // A chat appears in the sidebar with its first message; until then it was never announced. An
+    // incognito chat never is.
+    if (!store.incognito) {
+      this.options.emit('chats:changed', {
+        chatId: chat.id,
+        change: chat.activeLeafId === null ? 'created' : 'updated',
+        chat: store.summary(chat.id),
+      });
+    }
     const started: StartedGeneration = {
       generationId: running.id,
       chatId: chat.id,
@@ -329,7 +343,8 @@ export class Generations {
   }
 
   async #run(running: Running): Promise<void> {
-    const { runtime, store, emit } = this.options;
+    const { runtime, emit } = this.options;
+    const { store } = running;
     // Started before the model loads, so the query embedding usually costs no time at all.
     const context = this.#context(running);
     try {
@@ -347,14 +362,15 @@ export class Generations {
       }
       const { vector, recall } = await context;
       if (this.#over(running)) return;
-      const memories = this.options.memories.forPrompt(
-        Math.min(MEMORY_BUDGET_CHARS, capabilities.contextLength),
-        (text) => (vector ? this.options.search.memoryRelevance(vector, text) : null),
-      );
+      const memories = store.incognito
+        ? { texts: [], partial: false }
+        : this.options.memories.forPrompt(Math.min(MEMORY_BUDGET_CHARS, capabilities.contextLength), (text) =>
+            vector ? this.options.search.memoryRelevance(vector, text) : null,
+          );
       const build = (withRecall: NewRecall[]) =>
         buildPrompt(
           {
-            instructions: store.instructions(),
+            instructions: this.options.store.instructions(),
             systemPrompt: running.settings.systemPrompt,
             memories,
             turns,
@@ -395,7 +411,7 @@ export class Generations {
       }
 
       running.requestAt = performance.now();
-      await this.#converse(running, prompt.messages, capabilities.tools);
+      await this.#converse(running, prompt.messages, capabilities.tools && !store.incognito);
       if (this.#over(running)) return;
       const stopReason = running.stats?.stopReason;
       if (!stopReason) throw new AppError('unavailable', 'The model server ended the reply without finishing it');
@@ -427,7 +443,10 @@ export class Generations {
    * ahead without recall rather than fail or stall for it.
    */
   async #context(running: Running): Promise<{ vector: Float32Array | null; recall: NewRecall[] }> {
-    const { store, search, settings, memories } = this.options;
+    const { search, settings, memories } = this.options;
+    const { store } = running;
+    // An incognito chat recalls nothing and is given no memories, so its text never reaches the embedding model.
+    if (store.incognito) return { vector: null, recall: [] };
     try {
       const recallOn = settings.get().recallEnabled && running.settings.recallEnabled;
       if (!recallOn && memories.totalChars() <= MEMORY_BUDGET_CHARS) return { vector: null, recall: [] };
@@ -531,7 +550,7 @@ export class Generations {
     const outcome = this.options.memories.saveFromTool(
       call.arguments,
       { chatId: running.chatId, messageId: running.messageId },
-      this.options.store.getMessage(running.promptLeafId).content,
+      running.store.getMessage(running.promptLeafId).content,
     );
     if (outcome.saved) {
       this.options.emit('generation:memory-saved', {
@@ -626,13 +645,14 @@ export class Generations {
     const now = performance.now();
     running.lastFlushAt = now;
     if (now - running.lastSaveAt >= this.#saveIntervalMs) {
-      this.options.store.savePartial(running.messageId, running.content, running.reasoning);
+      running.store.savePartial(running.messageId, running.content, running.reasoning);
       running.lastSaveAt = now;
     }
   }
 
   #finish(running: Running, status: MessageStatus, error: string | null): void {
-    const { store, emit } = this.options;
+    const { emit } = this.options;
+    const { store } = running;
     this.#flush(running);
     running.closed = true;
     store.finishMessage(running.messageId, {
@@ -643,9 +663,11 @@ export class Generations {
       stats: this.#stats(running, status),
     });
     if (!store.findChat(running.chatId)) return;
-    this.options.search.indexMessage(running.messageId);
     store.touch(running.chatId);
-    emit('chats:changed', { chatId: running.chatId, change: 'updated', chat: store.summary(running.chatId) });
+    if (!store.incognito) {
+      this.options.search.indexMessage(running.messageId);
+      emit('chats:changed', { chatId: running.chatId, change: 'updated', chat: store.summary(running.chatId) });
+    }
     const message = store.findMessage(running.messageId);
     if (message) emit('generation:finished', { generationId: running.id, chatId: running.chatId, message });
   }

@@ -86,6 +86,10 @@ export async function installMock(params: URLSearchParams): Promise<void> {
   const streamMode = params.get('stream') ?? 'normal';
   const loadMs = Number(params.get('load') ?? 1_200);
   const failParam = new Set((params.get('fail') ?? '').split(',').filter(Boolean));
+  // `unlock=hold` leaves Touch ID asking forever; a number is how long it takes.
+  const unlockParam = params.get('unlock');
+  // As main grants it: only the first status read after launch may prompt by itself.
+  let autoPrompt = params.has('autoprompt');
   const failOnce = new Map<RequestChannel, { code: IpcErrorCode; message: string }>();
 
   const chats = new Map(seed.chats.map((chat) => [chat.id, chat]));
@@ -175,7 +179,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
   function touch(chat: Chat, patch: Partial<Chat> = {}) {
     const next = { ...chat, ...patch, updatedAt: Date.now() };
     chats.set(chat.id, next);
-    emit('chats:changed', { chatId: chat.id, change: 'updated', chat: summary(next) });
+    if (!chat.incognito) emit('chats:changed', { chatId: chat.id, change: 'updated', chat: summary(next) });
     return next;
   }
 
@@ -247,7 +251,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
     await ensureLoaded(model, chat.settings.contextLength);
     const started = performance.now();
 
-    if (chat.settings.recallEnabled && settings.recallEnabled && recallTurn++ % 2 === 0) {
+    if (!chat.incognito && chat.settings.recallEnabled && settings.recallEnabled && recallTurn++ % 2 === 0) {
       const sources = [...messages.values()]
         .filter((m) => m.chatId !== chat.id && m.role === 'assistant' && m.content.length > 80)
         .slice(0, 3)
@@ -289,7 +293,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
       emitDelta(piece, '');
     }
 
-    if (lower.includes('remember')) {
+    if (lower.includes('remember') && !chat.incognito) {
       const item: MemoryItem = {
         id: newId('mem'),
         text: userText.replace(/^.*remember( that)?/i, '').trim() || userText,
@@ -538,8 +542,8 @@ export async function installMock(params: URLSearchParams): Promise<void> {
     return made;
   }
 
-  const refusedImage = (name: string, format: string) =>
-    `“${name}” is a ${format} image, which Locret cannot read yet. Convert it to JPEG or PNG first (in Preview: File › Export).`;
+  const unreadable = (name: string) =>
+    `“${name}” is not a file Locret can read. Attach images (JPEG, PNG, HEIC, GIF, WebP and the like), PDFs, or text files.`;
 
   // Search.
   const SYNONYMS: Record<string, string[]> = {
@@ -566,17 +570,22 @@ export async function installMock(params: URLSearchParams): Promise<void> {
     return { snippet, highlights: highlights.sort((a, b) => a[0] - b[0]) };
   }
 
-  const visibleChats = () => [...chats.values()].filter((c) => !c.archived);
+  const visibleChats = () => [...chats.values()].filter((c) => !c.archived && !c.incognito);
 
   const handlers: Handlers = {
-    'vault:status': () => ({ state: vaultState, autoPrompt: false, insecureDevKey: false }),
+    'vault:status': () => {
+      const prompt = autoPrompt;
+      autoPrompt = false;
+      return { state: vaultState, autoPrompt: prompt, insecureDevKey: false };
+    },
     'vault:create': async () => {
       await sleep(400);
       vaultState = 'unlocked';
       return { state: vaultState, autoPrompt: false, insecureDevKey: false };
     },
     'vault:unlock': async () => {
-      await sleep(400);
+      if (unlockParam === 'hold') await new Promise<never>(() => {});
+      await sleep(Number(unlockParam ?? 400));
       vaultState = 'unlocked';
       return { state: vaultState, autoPrompt: false, insecureDevKey: false };
     },
@@ -702,14 +711,16 @@ export async function installMock(params: URLSearchParams): Promise<void> {
         archived: (c) => c.archived,
       };
       const all = [...chats.values()]
-        .filter((chat) => chat.activeLeafId !== null && matches[filter](chat))
+        .filter((chat) => chat.activeLeafId !== null && !chat.incognito && matches[filter](chat))
         .sort((a, b) => b.updatedAt - a.updatedAt);
       const offset = Number(cursor ?? 0);
       const items = all.slice(offset, offset + limit).map(summary);
       return { items, nextCursor: offset + limit < all.length ? String(offset + limit) : null };
     },
     'chats:get': ({ chatId }) => requireChat(chatId),
-    'chats:create': ({ settings: chatSettings }) => {
+    'chats:create': ({ settings: chatSettings, incognito }) => {
+      // As main holds it: one incognito chat at a time, never listed or searched.
+      if (incognito) for (const held of [...chats.values()]) if (held.incognito) chats.delete(held.id);
       const at = Date.now();
       const chat: Chat = {
         id: newId('chat'),
@@ -729,6 +740,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
           ...chatSettings,
         },
         activeLeafId: null,
+        ...(incognito ? { incognito: true } : {}),
       };
       // Announced with its first message; a chat nothing is sent in is never listed.
       chats.set(chat.id, chat);
@@ -736,22 +748,31 @@ export async function installMock(params: URLSearchParams): Promise<void> {
     },
     'chats:update': ({ chatId, patch }) => {
       const chat = requireChat(chatId);
+      if (patch.incognito !== undefined && patch.incognito !== Boolean(chat.incognito) && chat.activeLeafId !== null) {
+        throw new MockError(
+          'invalid-request',
+          'Only a new chat can change to or from incognito, before its first message is sent',
+        );
+      }
       const next: Chat = {
         ...chat,
+        ...(patch.incognito === undefined ? {} : { incognito: patch.incognito || undefined }),
         ...(patch.title !== undefined ? { title: patch.title, titleIsCustom: true } : {}),
         ...(patch.starred !== undefined ? { starred: patch.starred } : {}),
         ...(patch.archived !== undefined ? { archived: patch.archived } : {}),
         settings: { ...chat.settings, ...patch.settings },
       };
       chats.set(chatId, next);
-      if (chat.activeLeafId !== null) emit('chats:changed', { chatId, change: 'updated', chat: summary(next) });
+      if (chat.activeLeafId !== null && !chat.incognito) {
+        emit('chats:changed', { chatId, change: 'updated', chat: summary(next) });
+      }
       return next;
     },
     'chats:delete': ({ chatId }) => {
-      requireChat(chatId);
+      const chat = requireChat(chatId);
       chats.delete(chatId);
       for (const message of [...messages.values()]) if (message.chatId === chatId) messages.delete(message.id);
-      emit('chats:changed', { chatId, change: 'deleted', chat: null });
+      if (!chat.incognito) emit('chats:changed', { chatId, change: 'deleted', chat: null });
       return undefined;
     },
 
@@ -773,7 +794,8 @@ export async function installMock(params: URLSearchParams): Promise<void> {
       const { run, assistant } = startReply({ ...chat, ...titled }, user.id, content);
       const next = { ...requireChat(chatId), ...titled, updatedAt: Date.now() };
       chats.set(chatId, next);
-      emit('chats:changed', { chatId, change: first ? 'created' : 'updated', chat: summary(next) });
+      if (!chat.incognito)
+        emit('chats:changed', { chatId, change: first ? 'created' : 'updated', chat: summary(next) });
       return {
         generationId: run.generationId,
         chatId,
@@ -821,7 +843,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
       requireChat(chatId);
       await sleep(300);
       if (params.get('pick') === 'refused')
-        throw new MockError('invalid-request', refusedImage('IMG_2041.HEIC', 'HEIC'));
+        throw new MockError('invalid-request', unreadable('Screen Recording 2026-11-30.mov'));
       const picked = [
         attachmentMeta(newId('att'), 'image', 'receipt.png', 248_000, { createdAt: Date.now() }),
         attachmentMeta(newId('att'), 'pdf', 'Boiler manual.pdf', 1_820_000, { createdAt: Date.now(), pageCount: 24 }),
@@ -831,8 +853,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
     },
     'attachments:add': ({ chatId, name, mimeType, bytes }) => {
       requireChat(chatId);
-      const refused = /\.(heic|heif|avif|tiff?)$/i.exec(name)?.[1];
-      if (refused) throw new MockError('invalid-request', refusedImage(name, refused.toUpperCase()));
+      if (/\.(mov|mp4|zip|dmg|exe)$/i.test(name)) throw new MockError('invalid-request', unreadable(name));
       const kind: AttachmentMeta['kind'] = mimeType.startsWith('image/')
         ? 'image'
         : mimeType === 'application/pdf'
@@ -866,7 +887,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
       const hits = new Map<Id, ResponseOf<'search:query'>['messages'][number]>();
       for (const message of messages.values()) {
         const chat = chats.get(message.chatId);
-        if (!chat || chat.archived) continue;
+        if (!chat || chat.archived || chat.incognito) continue;
         const lower = message.content.toLowerCase();
         const at = lower.indexOf(words[0] ?? '');
         if (at !== -1 && words.every((w) => lower.includes(w))) {
@@ -887,7 +908,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
         );
         for (const message of messages.values()) {
           const chat = chats.get(message.chatId);
-          if (!chat || chat.archived || message.role !== 'assistant') continue;
+          if (!chat || chat.archived || chat.incognito || message.role !== 'assistant') continue;
           const lower = message.content.toLowerCase();
           const term = related.find((r) => lower.includes(r) || chat.title.toLowerCase().includes(r));
           if (!term) continue;

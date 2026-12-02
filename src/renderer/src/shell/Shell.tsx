@@ -1,15 +1,17 @@
 import { useEffect } from 'react';
 import { ChatView } from '../chat/ChatView';
+import { ConfirmDialog } from '../components/ui/dialog';
 import { on } from '../ipc';
 import { actionForKey } from '../lib/actions';
 import { useStore } from '../lib/store';
 import { ModelsScreen } from '../models/ModelsScreen';
 import { SettingsScreen } from '../settings/SettingsScreen';
-import { stopGeneration } from '../state/conversations';
+import { discardIncognito, incognito, stayIncognito } from '../state/incognito';
 import { generationFor } from '../state/live';
+import { replyQueue } from '../state/queue';
 import { loadSession, subscribeToMain } from '../state/session';
 import { settings } from '../state/settings';
-import { leaveScreen, ui } from '../state/ui';
+import { leaveScreen, navigate, ui } from '../state/ui';
 import { ACTIONS, APP_COMMANDS } from './commands';
 import { SearchPalette } from './SearchPalette';
 import { Sidebar } from './Sidebar';
@@ -30,7 +32,7 @@ function onKeyDown(event: KeyboardEvent) {
   const idle = document.activeElement === document.body || document.activeElement === null;
   if (event.key !== 'Escape' || !idle) return;
   const { route } = ui.get();
-  if (route.name === 'chat' && route.chatId && generationFor(route.chatId)) void stopGeneration(route.chatId);
+  if (route.name === 'chat' && route.chatId && generationFor(route.chatId)) void replyQueue.stop(route.chatId);
   else if (route.name !== 'chat') leaveScreen();
 }
 
@@ -66,6 +68,27 @@ export default function Shell() {
       </main>
       <SearchPalette />
       <VaultDialogs />
+      <LeaveIncognitoDialog />
     </div>
+  );
+}
+
+function LeaveIncognitoDialog() {
+  const leaving = useStore(incognito, (state) => state.leaving);
+  return (
+    <ConfirmDialog
+      open={leaving !== null}
+      onOpenChange={(open) => {
+        if (!open) stayIncognito();
+      }}
+      title="Leave this incognito chat?"
+      description="It isn’t saved anywhere, so once you leave, it’s gone for good."
+      confirmLabel="Leave and delete"
+      onConfirm={() => {
+        if (!leaving) return;
+        discardIncognito();
+        navigate(leaving);
+      }}
+    />
   );
 }

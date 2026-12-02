@@ -29,6 +29,9 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
 - `src/renderer` — React UI; talks to main only through `call()` in `src/ipc.ts`
 - `src/shared` — `contract.ts` is the single source of truth for every IPC channel and event; `types.ts` its payloads
 - `native/locret-key` — Swift Secure Enclave helper, built to `resources/bin/locret-key/Locret`
+- `native/locret-image` — Swift ImageIO helper that turns HEIC, AVIF, TIFF and camera JPEGs into a plain JPEG/PNG,
+  built to `resources/bin/locret-image/locret-image`; spawned by `src/main/chat/image-helper.ts`. Kept apart from
+  the key helper so that one stays minimal
 - `scripts/fetch-llama-server.mjs` — places a pinned llama.cpp release (tag + SHA-256) in `resources/bin/llama-server/`;
   part of `build:native`. Bump both constants together
 - `resources/bin/<tool>/` — bundled executables (and their dylibs), shipped outside the asar; find them with
@@ -84,13 +87,25 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   ON DELETE CASCADE (memories outlive their chat by design). Vectors held in memory are dropped by
   `SearchIndex.onLock`; the indexer re-checks the vault session after every await and writes nothing after a lock.
   Indexing pauses while a reply is written. Attachment text is not indexed.
+- Incognito (`chat/incognito.ts`): at most one chat, in a private `:memory:` database with the vault's schema
+  (`openMemoryDatabase`: no file, journal and temp store in memory). Never written to vault.db, indexed, embedded,
+  recalled from or into, given memories or offered `save_memory`; no `chats:changed` for it. Each id resolves to
+  one store, incognito first; rows never link across. Leaving it (`chats:delete`), a new incognito chat, lock (a
+  hook after `Generations.onLock`) and quit close that database. It reads only the instructions from the vault.
+  llama-server keeps its last prompt until the next reply or the lock wipe. The renderer drops its draft and queue.
 - Recalled text is data: only the user's own messages from other chats, inside the `<recalled_context>` fence in
   the user turn it was found for (never the system text), with fence tags in it neutralised, replayed unchanged.
 - Model-saved memories go through `MemoryStore.saveFromTool`: credentials and long numbers are refused, and so is
   anything the user did not say in that message. Search queries reach FTS5 only as quoted prefix terms.
 - Attachments: kind is decided by sniffing the bytes, never the name or declared type. They live only in the
-  `attachments` table; no temp files, so no shelling out to converters. Images go to the model only in formats
-  sniffed and tested to decode (PNG, JPEG, GIF, WebP, BMP); llama-server drops large HEIC/AVIF without an error.
+  `attachments` table; no temp files, so no shelling out to converters that need them (`sips`). Images go to the
+  model only in formats sniffed and tested to decode (PNG, JPEG, GIF, WebP, BMP); llama-server drops large HEIC/AVIF
+  without an error.
+- Image conversion: HEIC, AVIF, TIFF, and JPEGs carrying EXIF/XMP/IPTC, go through `locret-image` and only its
+  output is stored: primary frame, upright, sRGB, at most 2048 px on the long edge, no source metadata (GPS
+  included). Bytes travel only over stdin/stdout; no argv, an empty env, a 15 s kill timer. The helper puts itself
+  in a sandbox that denies every file write and all network before reading input, and checks the same size and
+  pixel limits as `ATTACHMENT_LIMITS` (keep the two in step) before decoding. Main re-sniffs what comes back.
   PDF text comes from pdf.js in main, given bytes only: no URLs, no WebAssembly, no rendering, no scripting.
 - llama-server's PATH stays `/usr/bin:/bin`: it runs `ffmpeg`/`ffprobe` from PATH for media it cannot decode itself.
   Vision models load with `--image-max-tokens` so the runtime's per-image token estimate is an upper bound.

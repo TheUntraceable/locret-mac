@@ -3,6 +3,7 @@ import { basename } from 'node:path';
 import { ATTACHMENT_LIMITS, type ChatListFilter, type ChatSettings, type Id } from '../shared/types';
 import { assertFileSize, prepareAttachment } from './chat/attachments';
 import type { Generations } from './chat/generation';
+import type { IncognitoChats } from './chat/incognito';
 import type { ChatStore, NewAttachment } from './chat/store';
 import { AppError } from './errors';
 import type { IpcRouter } from './ipc';
@@ -11,11 +12,14 @@ import type { SearchIndex } from './search/search-index';
 
 export interface ChatServices {
   store: ChatStore;
+  incognito: IncognitoChats;
   generations: Generations;
   registry: Pick<ModelRegistry, 'get'>;
   search: Pick<SearchIndex, 'forgetChat'>;
   /** Shows the open dialog over the window; resolves to the chosen paths, empty when cancelled. */
   chooseFiles: () => Promise<string[]>;
+  /** Path to the bundled native/locret-image helper. */
+  imageHelper: string;
 }
 
 const MAX_TITLE = 200;
@@ -27,7 +31,14 @@ const PAGE_LIMIT = 200;
 const FILTERS: readonly ChatListFilter[] = ['recents', 'starred', 'archived'];
 
 export function registerChatHandlers(router: IpcRouter, services: ChatServices): void {
-  const { store, generations, registry, search } = services;
+  const { store, incognito, generations, registry, search } = services;
+  const storeFor = (chatId: Id) => (incognito.hasChat(chatId) ? incognito.store : store);
+  const storeForAttachment = (attachmentId: Id) => (incognito.hasAttachment(attachmentId) ? incognito.store : store);
+  const discardIncognito = () => {
+    const held = incognito.chatId;
+    if (held) generations.cancelChat(held);
+    incognito.discard();
+  };
 
   router.handle('chats:list', (request) => {
     const filter = field(request, 'filter');
@@ -35,10 +46,13 @@ export function registerChatHandlers(router: IpcRouter, services: ChatServices):
     const cursor = optional(request, 'cursor', (value) => string(value, 'cursor', 1000));
     return store.listChats(filter as ChatListFilter, cursor ?? null, limit(request, 50));
   });
-  router.handle('chats:get', (request) => store.getChat(id(request, 'chatId')));
+  router.handle('chats:get', (request) => {
+    const chatId = id(request, 'chatId');
+    return storeFor(chatId).getChat(chatId);
+  });
   router.handle('chats:create', (request) => {
     const patch = chatSettings(field(request, 'settings') ?? {}, registry);
-    return store.createChat({
+    const settings: ChatSettings = {
       modelId: null,
       systemPrompt: null,
       temperature: null,
@@ -49,24 +63,36 @@ export function registerChatHandlers(router: IpcRouter, services: ChatServices):
       recallEnabled: true,
       thinking: null,
       ...patch,
-    });
+    };
+    if (!optional(request, 'incognito', (value) => boolean(value, 'incognito'))) return store.createChat(settings);
+    discardIncognito();
+    return incognito.create(settings);
   });
   router.handle('chats:update', (request) => {
     const chatId = id(request, 'chatId');
     const patch = field(request, 'patch');
     if (!isObject(patch)) throw invalid('patch must be an object');
-    const known = ['title', 'starred', 'archived', 'settings'];
+    const known = ['title', 'starred', 'archived', 'settings', 'incognito'];
     for (const key of Object.keys(patch)) if (!known.includes(key)) throw invalid(`Unknown chat field ${key}`);
     const title = optional(patch, 'title', (value) => string(value, 'title', MAX_TITLE, true));
-    const before = store.getChat(chatId);
-    const chat = store.updateChat(chatId, {
+    const wanted = optional(patch, 'incognito', (value) => boolean(value, 'incognito'));
+    const settings = patch.settings === undefined ? undefined : chatSettings(patch.settings, registry);
+    let target = storeFor(chatId);
+    const before = target.getChat(chatId);
+    if (wanted !== undefined && wanted !== target.incognito) {
+      if (before.activeLeafId !== null) {
+        throw invalid('Only a new chat can change to or from incognito, before its first message is sent');
+      }
+      target = moveNewChat(target, chatId, wanted);
+    }
+    const chat = target.updateChat(chatId, {
       // A blank name hands the title back to the first message.
       ...(title !== undefined ? { title: title.trim() ? title.trim() : null } : {}),
       starred: optional(patch, 'starred', (value) => boolean(value, 'starred')),
       archived: optional(patch, 'archived', (value) => boolean(value, 'archived')),
-      settings: patch.settings === undefined ? undefined : chatSettings(patch.settings, registry),
+      settings,
     });
-    if (before.activeLeafId !== null) {
+    if (before.activeLeafId !== null && !target.incognito) {
       const { settings: _settings, activeLeafId: _leaf, ...summary } = chat;
       router.emit('chats:changed', { chatId, change: 'updated', chat: summary });
     }
@@ -74,7 +100,10 @@ export function registerChatHandlers(router: IpcRouter, services: ChatServices):
   });
   router.handle('chats:delete', (request) => {
     const chatId = id(request, 'chatId');
-    store.getChat(chatId);
+    if (storeFor(chatId).getChat(chatId).incognito) {
+      discardIncognito();
+      return undefined;
+    }
     generations.cancelChat(chatId);
     search.forgetChat(chatId);
     store.deleteChat(chatId);
@@ -84,19 +113,23 @@ export function registerChatHandlers(router: IpcRouter, services: ChatServices):
 
   router.handle('messages:path', (request) => {
     const before = optional(request, 'before', (value) => string(value, 'before', MAX_ID));
-    return store.path(id(request, 'chatId'), before ?? null, limit(request, 40));
+    const chatId = id(request, 'chatId');
+    return storeFor(chatId).path(chatId, before ?? null, limit(request, 40));
   });
   router.handle('messages:select-branch', (request) => {
     const chatId = id(request, 'chatId');
     const messageId = id(request, 'messageId');
     const page = limit(request, 40);
-    const leaf = store.branchLeaf(chatId, messageId);
-    const retitled = store.transaction(() => {
-      store.setActiveLeaf(chatId, leaf);
-      return store.refreshTitle(chatId);
+    const target = storeFor(chatId);
+    const leaf = target.branchLeaf(chatId, messageId);
+    const retitled = target.transaction(() => {
+      target.setActiveLeaf(chatId, leaf);
+      return target.refreshTitle(chatId);
     });
-    if (retitled) router.emit('chats:changed', { chatId, change: 'updated', chat: store.summary(chatId) });
-    return store.path(chatId, null, page);
+    if (retitled && !target.incognito) {
+      router.emit('chats:changed', { chatId, change: 'updated', chat: target.summary(chatId) });
+    }
+    return target.path(chatId, null, page);
   });
   router.handle('messages:send', (request) => {
     const { content, attachmentIds } = messageBody(request);
@@ -119,7 +152,7 @@ export function registerChatHandlers(router: IpcRouter, services: ChatServices):
 
   router.handle('attachments:pick', async (request) => {
     const chatId = id(request, 'chatId');
-    store.getChat(chatId);
+    storeFor(chatId).getChat(chatId);
     const paths = await services.chooseFiles();
     if (paths.length > ATTACHMENT_LIMITS.perMessage) {
       throw invalid(`Choose at most ${ATTACHMENT_LIMITS.perMessage} files at a time`);
@@ -129,27 +162,35 @@ export function registerChatHandlers(router: IpcRouter, services: ChatServices):
     for (const path of paths) {
       const name = basename(path);
       assertFileSize(name, (await stat(path)).size);
-      prepared.push(await prepareAttachment(name, '', new Uint8Array(await readFile(path))));
+      prepared.push(await prepareAttachment(name, '', new Uint8Array(await readFile(path)), services.imageHelper));
     }
-    store.getChat(chatId);
-    return store.transaction(() => prepared.map((attachment) => store.addAttachment(chatId, attachment)));
+    // Looked up again: the chat may have been left (or the vault locked) while the files were read.
+    const target = storeFor(chatId);
+    target.getChat(chatId);
+    return target.transaction(() => prepared.map((attachment) => target.addAttachment(chatId, attachment)));
   });
   router.handle('attachments:add', async (request) => {
     const chatId = id(request, 'chatId');
-    store.getChat(chatId);
+    storeFor(chatId).getChat(chatId);
     const bytes = field(request, 'bytes');
     if (!(bytes instanceof Uint8Array)) throw invalid('bytes must be a Uint8Array');
     const attachment = await prepareAttachment(
       string(field(request, 'name'), 'name', 1000, true),
       string(field(request, 'mimeType'), 'mimeType', 200, true),
       bytes,
+      services.imageHelper,
     );
-    store.getChat(chatId);
-    return store.addAttachment(chatId, attachment);
+    const target = storeFor(chatId);
+    target.getChat(chatId);
+    return target.addAttachment(chatId, attachment);
   });
-  router.handle('attachments:get', (request) => store.attachmentData(id(request, 'attachmentId')));
+  router.handle('attachments:get', (request) => {
+    const attachmentId = id(request, 'attachmentId');
+    return storeForAttachment(attachmentId).attachmentData(attachmentId);
+  });
   router.handle('attachments:remove', (request) => {
-    store.removeUnsentAttachment(id(request, 'attachmentId'));
+    const attachmentId = id(request, 'attachmentId');
+    storeForAttachment(attachmentId).removeUnsentAttachment(attachmentId);
     return undefined;
   });
 
@@ -158,6 +199,28 @@ export function registerChatHandlers(router: IpcRouter, services: ChatServices):
     const text = string(field(request, 'text'), 'text', MAX_INSTRUCTIONS, true);
     return { text: store.setInstructions(text.trim()) };
   });
+
+  /**
+   * A chat nothing has been sent in yet moves between the vault and incognito with its settings and the
+   * files already added to it, ids kept, so the draft showing them still holds. Returns its new store.
+   */
+  function moveNewChat(from: ChatStore, chatId: Id, toIncognito: boolean): ChatStore {
+    const chat = from.getChat(chatId);
+    const files = from.unsentAttachments(chatId);
+    if (toIncognito) {
+      discardIncognito();
+      incognito.create(chat.settings, chatId);
+    } else {
+      store.createChat(chat.settings, chatId);
+    }
+    const to = toIncognito ? incognito.store : store;
+    to.transaction(() => {
+      for (const file of files) to.addAttachment(chatId, file, file.id);
+    });
+    if (toIncognito) store.deleteChat(chatId);
+    else incognito.discard();
+    return to;
+  }
 }
 
 function chatSettings(value: unknown, registry: Pick<ModelRegistry, 'get'>): Partial<ChatSettings> {

@@ -4,7 +4,7 @@ import Database from 'better-sqlite3-multiple-ciphers';
 import { describe, expect, it } from 'vitest';
 import { AppError } from '../errors';
 import { tempDirs } from '../test/helpers';
-import { openVaultDatabase, SCHEMA_VERSION } from './database';
+import { openMemoryDatabase, openVaultDatabase, SCHEMA_VERSION } from './database';
 import { generateMasterKey } from './wrap';
 
 const MARKER = 'LOCRET-PLAINTEXT-MARKER-7f3a9c';
@@ -93,6 +93,20 @@ describe('encrypted vault database', () => {
     const reopened = openVaultDatabase(path, key, { create: false });
     expect(reopened.prepare("SELECT value FROM meta WHERE key = 'kept'").get()).toEqual({ value: MARKER });
     reopened.close();
+  });
+
+  it('opens an in-memory database with the same schema and nothing behind it on disk', () => {
+    const db = openMemoryDatabase();
+    expect(db.pragma('database_list')).toEqual([{ seq: 0, name: 'main', file: '' }]);
+    expect(db.pragma('journal_mode', { simple: true })).toBe('memory');
+    expect(db.pragma('temp_store', { simple: true })).toBe(2);
+    expect(db.pragma('foreign_keys', { simple: true })).toBe(1);
+    expect(db.pragma('user_version', { simple: true })).toBe(SCHEMA_VERSION);
+    // The pragma could not move temp files to memory if the build forced them to disk (TEMP_STORE=0).
+    const options = db.pragma('compile_options') as { compile_options: string }[];
+    expect(options.map((row) => row.compile_options)).toContain('TEMP_STORE=2');
+    db.close();
+    expect(db.open).toBe(false);
   });
 
   it('rejects a malformed raw key instead of treating it as a passphrase', () => {

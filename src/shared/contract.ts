@@ -73,8 +73,10 @@ export interface RequestMap {
 
   'chats:list': Request<{ filter: ChatListFilter; cursor?: string; limit?: number }, Page<ChatSummary>>;
   'chats:get': Request<{ chatId: Id }, Chat>;
-  'chats:create': Request<{ settings?: Partial<ChatSettings> }, Chat>;
+  /** An incognito chat replaces any incognito chat main still holds. */
+  'chats:create': Request<{ settings?: Partial<ChatSettings>; incognito?: boolean }, Chat>;
   'chats:update': Request<{ chatId: Id; patch: ChatPatch }, Chat>;
+  /** For an incognito chat, discards it and everything in it. */
   'chats:delete': Request<{ chatId: Id }, undefined>;
 
   /** The active path ending at the chat's active leaf, newest page first; `before` pages towards the root. */

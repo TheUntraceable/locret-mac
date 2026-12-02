@@ -4,6 +4,7 @@ import type { WebContents, WebFrameMain } from 'electron';
 import type { RequestChannel, RequestOf, ResponseOf } from '../../shared/contract';
 import type { Id, ModelRuntimeState } from '../../shared/types';
 import { Generations } from '../chat/generation';
+import { IncognitoChats } from '../chat/incognito';
 import { ChatStore } from '../chat/store';
 import { registerChatHandlers } from '../chat-handlers';
 import { AppError } from '../errors';
@@ -308,6 +309,9 @@ export class ScriptedRuntime implements ModelRuntime {
 
 const trustedFrame = {} as WebFrameMain;
 
+/** The real image helper, as `bun run build:native` leaves it. */
+export const IMAGE_HELPER = join(__dirname, '..', '..', '..', 'resources', 'bin', 'locret-image', 'locret-image');
+
 export type Event = [string, unknown];
 
 /**
@@ -316,7 +320,13 @@ export type Event = [string, unknown];
  */
 export async function chatHarness(
   dir: string,
-  options: { deltaIntervalMs?: number; saveIntervalMs?: number; recallWaitMs?: number; retryMs?: number } = {},
+  options: {
+    deltaIntervalMs?: number;
+    saveIntervalMs?: number;
+    recallWaitMs?: number;
+    retryMs?: number;
+    imageHelper?: string;
+  } = {},
 ) {
   const vault = new Vault(vaultFiles(dir), softwareKeyProvider);
   await vault.create();
@@ -353,6 +363,7 @@ export async function chatHarness(
     () => [contents],
   );
   const store = new ChatStore(() => vault.database);
+  const incognito = new IncognitoChats();
   const embedder = { model: 'test/embedder@1' as string | null };
   const search = new SearchIndex({
     db: () => vault.database,
@@ -378,6 +389,7 @@ export async function chatHarness(
   );
   const generations = new Generations({
     store,
+    incognito,
     runtime,
     models: registry,
     settings,
@@ -394,9 +406,18 @@ export async function chatHarness(
     recallWaitMs: options.recallWaitMs ?? 500,
   });
   const picked: string[] = [];
-  registerChatHandlers(router, { store, generations, registry, search, chooseFiles: async () => picked });
+  registerChatHandlers(router, {
+    store,
+    incognito,
+    generations,
+    registry,
+    search,
+    chooseFiles: async () => picked,
+    imageHelper: options.imageHelper ?? IMAGE_HELPER,
+  });
   registerSearchHandlers(router, { search, memories });
   vault.onLock(() => generations.onLock());
+  vault.onLock(() => incognito.discard());
   vault.onLock(() => search.onLock());
   vault.onLock(() => runtime.wipeConversationState());
   vault.onStateChange((state) => {
@@ -486,6 +507,7 @@ export async function chatHarness(
     runtime,
     installed,
     store,
+    incognito,
     search,
     memories,
     embedder,

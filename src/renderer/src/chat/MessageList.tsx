@@ -7,6 +7,8 @@ import { MessageView } from './Message';
 
 const LOAD_OLDER_WITHIN = 600;
 
+export const INCOGNITO_NOTE = 'Not saved, not searchable, and gone when you leave or lock.';
+
 const metricsOf = (element: HTMLElement): ScrollMetrics => ({
   scrollTop: element.scrollTop,
   scrollHeight: element.scrollHeight,
@@ -84,6 +86,9 @@ export function MessageList({ conversation }: { conversation: Conversation }) {
     <div className="relative min-h-0 flex-1">
       <div ref={scroller} onScroll={onScroll} className="relative h-full overflow-y-auto [overflow-anchor:none]">
         <div ref={content} className="mx-auto flex w-full max-w-[768px] flex-col gap-8 px-6 pt-4 pb-10">
+          {conversation.chat?.incognito && (
+            <p className="text-center text-faint text-xs">Incognito. {INCOGNITO_NOTE}</p>
+          )}
           {conversation.loadingOlder && (
             <p className="text-center text-faint text-xs" aria-live="polite">
               Loading earlier messages…

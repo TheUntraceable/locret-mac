@@ -133,12 +133,15 @@ export interface MessageOutcome {
 
 /**
  * All chat storage. Reads the database through `db()` on every call, so nothing outlives a lock.
- * Writes that belong together run in one transaction.
+ * Writes that belong together run in one transaction. The incognito chat has a store of its own.
  */
 export class ChatStore {
   #lastStamp = 0;
 
-  constructor(private readonly db: () => VaultDatabase) {}
+  constructor(
+    private readonly db: () => VaultDatabase,
+    readonly incognito = false,
+  ) {}
 
   /** Milliseconds, strictly increasing within a run, so ordering by time never ties. */
   stamp(): number {
@@ -173,7 +176,8 @@ export class ChatStore {
 
   findChat(chatId: Id): Chat | null {
     const row = this.db().prepare('SELECT * FROM chats WHERE id = ?').get(chatId) as ChatRow | undefined;
-    return row ? toChat(row) : null;
+    if (!row) return null;
+    return this.incognito ? { ...toChat(row), incognito: true } : toChat(row);
   }
 
   getChat(chatId: Id): Chat {
@@ -182,8 +186,7 @@ export class ChatStore {
     return chat;
   }
 
-  createChat(settings: ChatSettings): Chat {
-    const id = randomUUID();
+  createChat(settings: ChatSettings, id: Id = randomUUID()): Chat {
     const now = this.stamp();
     this.db()
       .prepare(
@@ -483,8 +486,7 @@ export class ChatStore {
 
   // Attachments
 
-  addAttachment(chatId: Id, attachment: NewAttachment): AttachmentMeta {
-    const id = randomUUID();
+  addAttachment(chatId: Id, attachment: NewAttachment, id: Id = randomUUID()): AttachmentMeta {
     this.db()
       .prepare(
         `INSERT INTO attachments (id, chat_id, kind, name, mime_type, size_bytes, extracted_chars, page_count,
@@ -525,6 +527,28 @@ export class ChatStore {
       bytes: Buffer;
     };
     return { meta, bytes: new Uint8Array(bytes) };
+  }
+
+  /** Files added to a chat and not sent yet, with their contents, in the order they were added. */
+  unsentAttachments(chatId: Id): (NewAttachment & { id: Id })[] {
+    const rows = this.db()
+      .prepare(
+        `SELECT id, kind, name, mime_type, page_count, text, bytes FROM attachments
+         WHERE chat_id = ? AND message_id IS NULL ORDER BY created_at, id`,
+      )
+      .all(chatId) as (Pick<AttachmentRow, 'id' | 'kind' | 'name' | 'mime_type' | 'page_count'> & {
+      text: string | null;
+      bytes: Buffer;
+    })[];
+    return rows.map((row) => ({
+      id: row.id,
+      kind: row.kind,
+      name: row.name,
+      mimeType: row.mime_type,
+      text: row.text,
+      pageCount: row.page_count,
+      bytes: new Uint8Array(row.bytes),
+    }));
   }
 
   removeUnsentAttachment(attachmentId: Id): void {

@@ -7,9 +7,141 @@ const openChat = (title) => async (page) => {
   await page.wait(500);
 };
 
+const unlockButton = { text: 'Unlock with Touch ID', selector: 'button' };
+// The lock screen goes inert the moment the vault opens: time zero of the opening. Under reduced
+// motion it is gone in that same moment instead.
+const opening = `document.querySelector('[inert]') || !document.querySelector('footer')`;
+const OPENING_FRAMES = [0, 80, 160, 240, 320, 400, 500, 650];
+const failNext = (code) => (page) =>
+  page.js(`window.__locretMock.failNext('vault:unlock', ${JSON.stringify(code)}, 'Touch ID: ${code}')`);
+// The dev server serves the shell as hundreds of modules, where the app loads one local chunk; fetch
+// them first so the opening is filmed at production speed. lock-unlock-cold films it without.
+const warmShell = (page) => page.js(`import('/src/shell/Shell.tsx').then(() => true)`);
+
 export const scenarios = [
-  { name: 'lock-screen', query: 'vault=locked' },
+  {
+    // The key turning while idle, a few seconds apart; the last is the scenario's own capture.
+    name: 'lock-screen',
+    query: 'vault=locked',
+    steps: async (page) => {
+      await page.shot('turn-a');
+      await page.wait(2200);
+      await page.shot('turn-b');
+      await page.wait(2200);
+      await page.shot('turn-c');
+      await page.wait(2200);
+    },
+  },
+  {
+    // After a lock the page reloads into the lock screen, and the key assembles out of static.
+    name: 'lock-arrive',
+    query: 'vault=locked',
+    steps: (page) =>
+      page.filmstrip('arrive', {
+        when: `document.querySelector('canvas')`,
+        times: [0, 100, 200, 300, 450, 650],
+        reload: true,
+        trigger: () => page.js('setTimeout(() => location.reload(), 0)'),
+      }),
+  },
+  // On launch the vault asks for Touch ID by itself and the screen simply fades in.
+  { name: 'lock-launch', query: 'vault=locked&autoprompt&unlock=hold', settle: 1800 },
+  {
+    name: 'lock-waiting',
+    query: 'vault=locked&unlock=hold',
+    steps: async (page) => {
+      await page.click(unlockButton);
+      await page.wait(900);
+      await page.shot('ring-a');
+      await page.wait(700);
+    },
+  },
+  {
+    name: 'lock-cancelled',
+    query: 'vault=locked',
+    steps: async (page) => {
+      await failNext('cancelled')(page);
+      await page.click(unlockButton);
+      await page.wait(400);
+    },
+  },
+  {
+    name: 'lock-failed',
+    query: 'vault=locked',
+    steps: async (page) => {
+      await failNext('auth-failed')(page);
+      await page.filmstrip('shake', {
+        when: `document.body.textContent.includes('That didn’t work')`,
+        times: [0, 60, 120, 180, 240, 420],
+        trigger: () => page.click(unlockButton),
+      });
+    },
+  },
+  {
+    name: 'lock-blocked',
+    query: 'vault=locked',
+    steps: async (page) => {
+      await failNext('corrupt')(page);
+      await page.click(unlockButton);
+      await page.wait(400);
+    },
+  },
+  {
+    // Return on the focused button; the scenario's own capture is the settled shell.
+    name: 'lock-unlock',
+    query: 'vault=locked',
+    settle: 1200,
+    steps: async (page) => {
+      await warmShell(page);
+      await page.filmstrip('open', { when: opening, times: OPENING_FRAMES, trigger: () => page.key('Enter') });
+    },
+  },
+  {
+    name: 'lock-unlock-cold',
+    query: 'vault=locked',
+    settle: 1200,
+    steps: (page) =>
+      page.filmstrip('open', { when: opening, times: [0, 240, 500, 650, 900, 1200], trigger: () => page.key('Enter') }),
+  },
+  {
+    name: 'lock-unlock-reduced',
+    query: 'vault=locked',
+    reducedMotion: true,
+    steps: async (page) => {
+      await page.shot('idle');
+      await warmShell(page);
+      await page.filmstrip('open', { when: opening, times: [0, 80, 160, 240], trigger: () => page.key('Enter') });
+    },
+  },
+  {
+    // Without WebGL the key is drawn, and turns and fades with CSS.
+    name: 'lock-nogl',
+    query: 'vault=locked',
+    webgl: false,
+    steps: async (page) => {
+      await page.shot('idle');
+      await warmShell(page);
+      await page.filmstrip('open', {
+        when: opening,
+        times: [0, 80, 160, 240, 320, 440],
+        trigger: () => page.key('Enter'),
+      });
+    },
+  },
   { name: 'create-vault', query: 'vault=no-vault' },
+  {
+    name: 'create-vault-open',
+    query: 'vault=no-vault',
+    settle: 1200,
+    steps: async (page) => {
+      await warmShell(page);
+      await page.filmstrip('open', {
+        when: opening,
+        times: OPENING_FRAMES,
+        trigger: () => page.click({ text: 'Create vault with Touch ID', selector: 'button' }),
+      });
+    },
+  },
   {
     name: 'create-vault-import',
     query: 'vault=no-vault',
@@ -18,6 +150,20 @@ export const scenarios = [
       await page.type('wrong');
       await page.click({ text: 'Choose the export file…', selector: 'button' });
       await page.wait(1200);
+    },
+  },
+  {
+    name: 'create-vault-import-open',
+    query: 'vault=no-vault',
+    steps: async (page) => {
+      await warmShell(page);
+      await page.click({ text: 'Import a vault', selector: 'button' });
+      await page.type('correct horse');
+      await page.filmstrip('open', {
+        when: opening,
+        times: [0, 160, 320, 500],
+        trigger: () => page.click({ text: 'Choose the export file…', selector: 'button' }),
+      });
     },
   },
   { name: 'home-many-chats', settle: 1200 },
@@ -398,6 +544,83 @@ export const scenarios = [
     steps: async (page) => {
       await page.click({ text: 'Models', prefix: true, selector: 'aside button' });
       await page.scrollTo(scroller, 'bottom');
+    },
+  },
+  {
+    name: 'incognito-new',
+    steps: async (page) => {
+      await page.key('n', ['meta']);
+      await page.click('[aria-label="Go incognito"]');
+      await page.hover('[aria-label="Turn incognito off"]');
+      await page.wait(700);
+    },
+  },
+  {
+    name: 'incognito-chat',
+    steps: async (page) => {
+      await page.key('n', ['meta']);
+      await page.click('[aria-label="Go incognito"]');
+      await page.click('textarea[aria-label="Message"]');
+      await page.type('Is it normal for a lime tree to drop its leaves in winter?');
+      await page.key('Enter');
+      await page.wait(6000);
+    },
+  },
+  {
+    name: 'incognito-leave',
+    steps: async (page) => {
+      await page.key('n', ['meta']);
+      await page.click('[aria-label="Go incognito"]');
+      await page.click('textarea[aria-label="Message"]');
+      await page.type('Is it normal for a lime tree to drop its leaves in winter?');
+      await page.key('Enter');
+      await page.wait(6000);
+      await page.click(row('Self assessment deadline'));
+      await page.wait(400);
+    },
+  },
+  {
+    name: 'queue-rows',
+    query: 'stream=slow',
+    steps: async (page) => {
+      await openChat('Weeknight pasta for two')(page);
+      await page.type('Could I make it the night before?');
+      await page.key('Enter');
+      await page.wait(400);
+      await page.type('And what wine goes with it?');
+      await page.key('Enter');
+      await page.type('Then a dessert that uses up the cream, please, nothing too heavy after pasta.');
+      await page.key('Enter');
+      await page.wait(400);
+    },
+  },
+  {
+    name: 'queue-waiting',
+    steps: async (page) => {
+      await openChat('Weeknight pasta for two')(page);
+      await page.type('Show me what an error looks like');
+      await page.key('Enter');
+      await page.wait(300);
+      await page.type('Then try again with less detail');
+      await page.key('Enter');
+      await page.waitFor(`document.body.textContent.includes('Send next')`, 20_000);
+    },
+  },
+  {
+    name: 'queue-stopped',
+    query: 'stream=slow',
+    steps: async (page) => {
+      await openChat('Weeknight pasta for two')(page);
+      await page.type('Could I make it the night before?');
+      await page.key('Enter');
+      await page.wait(400);
+      await page.type('And what wine goes with it?');
+      await page.key('Enter');
+      await page.type('Then a dessert.');
+      await page.key('Enter');
+      await page.type('Actually');
+      await page.key('Escape');
+      await page.wait(600);
     },
   },
   { name: 'backend-missing', query: 'fail=backend', settle: 1200 },

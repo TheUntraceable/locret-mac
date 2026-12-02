@@ -182,6 +182,18 @@ export function openVaultDatabase(path: string, masterKey: Buffer, options: { cr
   }
 }
 
+/**
+ * A private database with the vault's schema that only ever exists in this process's memory: no file,
+ * journal in memory, temp store in memory (this build's default too, TEMP_STORE=2). Closing it frees it.
+ */
+export function openMemoryDatabase(): VaultDatabase {
+  const db = new Database(':memory:');
+  db.pragma('temp_store = MEMORY');
+  db.pragma('foreign_keys = ON');
+  migrate(db);
+  return db;
+}
+
 function migrate(db: VaultDatabase): void {
   const current = db.pragma('user_version', { simple: true }) as number;
   if (current > SCHEMA_VERSION) {

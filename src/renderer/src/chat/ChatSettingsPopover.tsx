@@ -6,6 +6,7 @@ import { PopoverContent, PopoverRoot, PopoverTitle, PopoverTrigger } from '../co
 import { Tip } from '../components/ui/tooltip';
 import { formatCount } from '../lib/format';
 import { useStore } from '../lib/store';
+import { incognito } from '../state/incognito';
 import { settings as appSettings } from '../state/settings';
 import { navigate } from '../state/ui';
 import { changeChatSettings, effectiveSettings, newChatSettings, useChosenModel } from './chat-settings';
@@ -36,6 +37,8 @@ function ChatSettingsForm({ chat }: { chat: Chat | null }) {
   const current = effectiveSettings(chat, pending);
   const { model } = useChosenModel(current);
   const recallEverywhere = useStore(appSettings, (state) => state.status !== 'ready' || state.value.recallEnabled);
+  const pendingIncognito = useStore(incognito, (state) => state.pending);
+  const ghost = chat ? Boolean(chat.incognito) : pendingIncognito;
   const set = (patch: Partial<ChatSettings>) => changeChatSettings(chat, patch);
 
   return (
@@ -95,33 +98,37 @@ function ChatSettingsForm({ chat }: { chat: Chat | null }) {
           hint="A change reloads the model on your next message."
           onChange={(contextLength) => set({ contextLength })}
         />
-        <div className="flex items-center justify-between gap-4">
-          <div>
-            <div className="text-fg text-sm">Recall past chats</div>
-            <div className="mt-0.5 text-faint text-xs">
-              {recallEverywhere ? (
-                'Give the model relevant snippets from other chats.'
-              ) : (
-                <>
-                  Off for every chat.{' '}
-                  <button
-                    type="button"
-                    onClick={() => navigate({ name: 'settings', section: 'search' })}
-                    className="text-fg-2 underline decoration-border-strong underline-offset-2 hover:text-fg"
-                  >
-                    Turn it on in Settings
-                  </button>
-                </>
-              )}
+        {ghost ? (
+          <p className="text-faint text-xs">An incognito chat recalls nothing from other chats and sees no memories.</p>
+        ) : (
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <div className="text-fg text-sm">Recall past chats</div>
+              <div className="mt-0.5 text-faint text-xs">
+                {recallEverywhere ? (
+                  'Give the model relevant snippets from other chats.'
+                ) : (
+                  <>
+                    Off for every chat.{' '}
+                    <button
+                      type="button"
+                      onClick={() => navigate({ name: 'settings', section: 'search' })}
+                      className="text-fg-2 underline decoration-border-strong underline-offset-2 hover:text-fg"
+                    >
+                      Turn it on in Settings
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
+            <Switch
+              label="Recall past chats"
+              checked={recallEverywhere && current.recallEnabled}
+              disabled={!recallEverywhere}
+              onCheckedChange={(recallEnabled) => set({ recallEnabled })}
+            />
           </div>
-          <Switch
-            label="Recall past chats"
-            checked={recallEverywhere && current.recallEnabled}
-            disabled={!recallEverywhere}
-            onCheckedChange={(recallEnabled) => set({ recallEnabled })}
-          />
-        </div>
+        )}
       </div>
     </div>
   );

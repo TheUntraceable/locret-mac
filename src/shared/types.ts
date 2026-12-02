@@ -166,6 +166,11 @@ export interface Chat extends ChatSummary {
   settings: ChatSettings;
   /** Leaf of the branch currently shown; the visible conversation is the path from the root to here. */
   activeLeafId: Id | null;
+  /**
+   * Held only in main's memory, never in the vault: not listed, searched, recalled or given memories,
+   * and gone when the owner leaves it or the vault locks. Absent for chats in the vault.
+   */
+  incognito?: boolean;
 }
 
 export interface ChatPatch {
@@ -173,6 +178,8 @@ export interface ChatPatch {
   starred?: boolean;
   archived?: boolean;
   settings?: Partial<ChatSettings>;
+  /** Moves a chat nothing has been sent in yet into or out of incognito; refused after the first message. */
+  incognito?: boolean;
 }
 
 // Messages form a tree: edits and retries create siblings under the same parent.

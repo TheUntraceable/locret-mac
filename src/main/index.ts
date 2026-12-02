@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import { app, type BrowserWindow, dialog, ipcMain, nativeTheme, type OpenDialogOptions, powerMonitor } from 'electron';
 import { Generations } from './chat/generation';
+import { IncognitoChats } from './chat/incognito';
 import { ChatStore } from './chat/store';
 import { registerChatHandlers } from './chat-handlers';
 import { registerCoreHandlers } from './core-handlers';
@@ -89,6 +90,7 @@ async function start(): Promise<void> {
   });
 
   const chats = new ChatStore(() => vault.database);
+  const incognito = new IncognitoChats();
   const search = new SearchIndex({
     db: () => vault.database,
     embed: (texts, kind) => runtime.embed(texts, kind),
@@ -108,6 +110,7 @@ async function start(): Promise<void> {
   registry.onChange(() => search.wake());
   const generations = new Generations({
     store: chats,
+    incognito,
     runtime,
     models: registry,
     settings,
@@ -120,6 +123,7 @@ async function start(): Promise<void> {
   registerSearchHandlers(router, { search, memories });
   registerChatHandlers(router, {
     store: chats,
+    incognito,
     generations,
     registry,
     search,
@@ -128,9 +132,11 @@ async function start(): Promise<void> {
       const result = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options);
       return result.canceled ? [] : result.filePaths;
     },
+    imageHelper: bundledBinary('locret-image', 'locret-image'),
   });
   // Lock hooks run in order: the reply in progress is stored before the runtime kills the server under it.
   vault.onLock(() => generations.onLock());
+  vault.onLock(() => incognito.discard());
   vault.onLock(() => search.onLock());
   vault.onLock(() => runtime.wipeConversationState());
   // Children outlive their parent on macOS; whatever way the main process ends, the servers end with it.

@@ -14,6 +14,7 @@ import {
   setRuntime,
   setSearchStatus,
 } from './models';
+import { replyQueue } from './queue';
 import { loadSettings, setSettings } from './settings';
 import { openChat, ui } from './ui';
 
@@ -29,6 +30,8 @@ export function subscribeToMain(): () => void {
     on('generation:recall', applyRecall),
     on('generation:memory-saved', applyMemorySaved),
     on('generation:finished', finishReply),
+    // After finishReply, so the reply no longer counts as being written when the next message goes.
+    on('generation:finished', ({ chatId, message }) => replyQueue.finished(chatId, message.status)),
     on('search:status', setSearchStatus),
   ];
   return () => {

@@ -3,6 +3,7 @@ import { drafts, NEW_CHAT_DRAFT } from '../lib/drafts';
 import { createStore, useStore } from '../lib/store';
 import { updateChat } from '../state/chats';
 import { createChat } from '../state/conversations';
+import { holdIncognito, incognito } from '../state/incognito';
 import { models, useChatModels } from '../state/models';
 import { settings as appSettings } from '../state/settings';
 import { openChat } from '../state/ui';
@@ -64,13 +65,14 @@ export function useChosenModel(settings: ChatSettings): ModelChoice {
 export const thinkingOn = (settings: ChatSettings) => settings.thinking !== false;
 
 /**
- * A new chat exists only once something needs it to: a message sent or a file attached. Its draft
- * and chosen settings move to it, and the view switches to it.
+ * A new chat exists only once something needs it to: a message sent or a file attached. Its draft,
+ * chosen settings and incognito switch move to it, and the view switches to it.
  */
 export async function ensureChat(chatId: Id | null, extra: Partial<ChatSettings> = {}): Promise<Id | null> {
   if (chatId) return chatId;
-  const chat = await createChat({ ...newChatSettings.get(), ...extra });
+  const chat = await createChat({ ...newChatSettings.get(), ...extra }, incognito.get().pending);
   if (!chat) return null;
+  if (chat.incognito) holdIncognito(chat.id);
   newChatSettings.set({});
   drafts.move(NEW_CHAT_DRAFT, chat.id);
   openChat(chat.id);

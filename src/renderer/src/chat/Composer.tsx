@@ -1,17 +1,20 @@
-import { ArrowUp, Brain, BrainOff, Paperclip, SlidersHorizontal, Square, X } from 'lucide-react';
+import { ArrowUp, Brain, BrainOff, CornerDownRight, Paperclip, SlidersHorizontal, Square, X } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import type { Chat, Id } from '../../../shared/types';
 import { Button, IconButton } from '../components/ui/button';
 import { ICON, ICON_SM } from '../components/ui/icon';
+import { Kbd } from '../components/ui/kbd';
 import { Tip } from '../components/ui/tooltip';
 import { call } from '../ipc';
-import { drafts, NEW_CHAT_DRAFT } from '../lib/drafts';
+import { type Draft, drafts, NEW_CHAT_DRAFT } from '../lib/drafts';
+import type { QueuedMessage } from '../lib/queue';
 import { useStore } from '../lib/store';
 import { composerFocus } from '../shell/commands';
 import { chats, updateChat } from '../state/chats';
-import { sendMessage, stopGeneration } from '../state/conversations';
-import { live, useGenerating } from '../state/live';
+import { sendMessage } from '../state/conversations';
+import { generationFor, live, useGenerating } from '../state/live';
 import { loadInstalled, models, useChatModels } from '../state/models';
+import { replyQueue } from '../state/queue';
 import { navigate, openChat } from '../state/ui';
 import { attachFiles, attachProblems, pickFiles, setAttachProblem } from './attach';
 import { FileChip } from './attachments';
@@ -32,6 +35,8 @@ const sending = new Set<string>();
 export function Composer({ chatId, chat }: { chatId: Id | null; chat: Chat | null }) {
   const key = chatId ?? NEW_CHAT_DRAFT;
   const draft = useSyncExternalStore(drafts.subscribe, () => drafts.get(key));
+  const queued = useSyncExternalStore(replyQueue.subscribe, () => replyQueue.get(key));
+  const queueWaiting = useSyncExternalStore(replyQueue.subscribe, () => replyQueue.waiting(key));
   const problem = useStore(attachProblems, (state) => (chatId ? state[chatId] : undefined));
   const generating = useGenerating(chatId);
   // Main writes one reply at a time across all chats.
@@ -68,8 +73,22 @@ export function Composer({ chatId, chat }: { chatId: Id | null; chat: Chat | nul
     field.current?.focus();
   }, [focusRequest, key]);
 
+  /** The draft leaves the composer for the queue, or to be sent once the reply is stopped. */
+  const take = (id: Id): Draft => {
+    const taken = drafts.get(key);
+    drafts.clear(key);
+    setAttachProblem(id, null);
+    return taken;
+  };
+
+  // Read from the store at the keypress, not from the last render, which can be a reply behind.
   const submit = async () => {
-    if (!canSend || !model || generating || sending.has(key)) return;
+    if (!canSend || !model) return;
+    if (chatId && (generationFor(chatId) || sending.has(key))) {
+      replyQueue.add(chatId, take(chatId));
+      return;
+    }
+    if (sending.has(key)) return;
     const sent = drafts.get(key);
     sending.add(key);
     // The model shown is the one sent with, so a guess here becomes the chat's choice.
@@ -91,6 +110,18 @@ export function Composer({ chatId, chat }: { chatId: Id | null; chat: Chat | nul
       drafts.addAttachments(id, sent.attachments);
     }
     sending.delete(key);
+  };
+
+  const sendNow = () => {
+    if (!chatId || !generationFor(chatId)) {
+      void submit();
+      return;
+    }
+    if (canSend) void replyQueue.sendNow(chatId, take(chatId));
+  };
+
+  const stop = () => {
+    if (chatId) void replyQueue.stop(chatId);
   };
 
   const remove = (attachmentId: Id) => {
@@ -158,6 +189,7 @@ export function Composer({ chatId, chat }: { chatId: Id | null; chat: Chat | nul
           </button>
         </p>
       )}
+      {chatId && queued.length > 0 && <Queue chatId={chatId} queued={queued} waiting={queueWaiting && !generating} />}
       {problem && chatId && (
         <div role="alert" className="flex items-start gap-2 px-1 text-sm">
           <div className="min-w-0 flex-1">
@@ -178,7 +210,7 @@ export function Composer({ chatId, chat }: { chatId: Id | null; chat: Chat | nul
           </button>
         </div>
       )}
-      <div className="rounded-card border border-border bg-surface transition-colors duration-(--duration-fast) focus-within:border-border-strong">
+      <div className="relative rounded-card border border-border bg-surface transition-colors duration-(--duration-fast) focus-within:border-border-strong">
         {draft.attachments.length > 0 && (
           <div className="flex flex-wrap gap-2 px-3 pt-3">
             {draft.attachments.map((attachment) => (
@@ -190,18 +222,19 @@ export function Composer({ chatId, chat }: { chatId: Id | null; chat: Chat | nul
           ref={field}
           value={draft.text}
           rows={1}
-          placeholder="Message Locret"
+          placeholder={generating ? 'Queue a message' : 'Message Locret'}
           aria-label="Message"
           onChange={(event) => drafts.setText(key, event.target.value)}
           onKeyDown={(event) => {
             const composing = event.nativeEvent.isComposing || event.keyCode === 229;
             if (event.key === 'Enter' && !event.shiftKey && !composing) {
               event.preventDefault();
-              void submit();
+              if (event.metaKey) sendNow();
+              else void submit();
             }
-            if (event.key === 'Escape' && generating && chatId) {
+            if (event.key === 'Escape' && generating) {
               event.preventDefault();
-              void stopGeneration(chatId);
+              stop();
             }
           }}
           onPaste={(event) => {
@@ -249,7 +282,7 @@ export function Composer({ chatId, chat }: { chatId: Id | null; chat: Chat | nul
               <button
                 type="button"
                 aria-label="Stop"
-                onClick={() => chatId && void stopGeneration(chatId)}
+                onClick={stop}
                 className="no-drag ml-1 flex size-8 items-center justify-center rounded-full bg-accent text-accent-fg hover:bg-fg/90"
               >
                 <Square size={11} strokeWidth={0} fill="currentColor" aria-hidden />
@@ -269,7 +302,64 @@ export function Composer({ chatId, chat }: { chatId: Id | null; chat: Chat | nul
             </Tip>
           )}
         </div>
+        {generating && (
+          // In the padding under the composer, so it comes and goes without moving the conversation.
+          <p className="absolute top-full right-1 mt-1 flex gap-3 text-faint text-xs" aria-hidden>
+            <span>
+              <Kbd>↵</Kbd> queue
+            </span>
+            <span>
+              <Kbd>⌘↵</Kbd> send now
+            </span>
+            <span>
+              <Kbd>esc</Kbd> stop
+            </span>
+          </p>
+        )}
       </div>
+    </div>
+  );
+}
+
+/** Messages waiting for the reply being written; each goes when the one before it is answered. */
+function Queue({ chatId, queued, waiting }: { chatId: Id; queued: readonly QueuedMessage[]; waiting: boolean }) {
+  return (
+    <div className="flex flex-col gap-1">
+      <ol aria-label="Queued messages" className="flex flex-col gap-1">
+        {queued.map((message) => {
+          const text = message.text.trim();
+          const files = message.attachments.length;
+          return (
+            <li key={message.id} className="flex h-8 items-center gap-2 rounded-control border border-border pr-1 pl-3">
+              <CornerDownRight {...ICON_SM} className="shrink-0 text-faint" />
+              <span className="min-w-0 flex-1 truncate text-fg-2 text-sm">
+                {text || message.attachments.map((attachment) => attachment.name).join(', ')}
+              </span>
+              {text && files > 0 && (
+                <span className="flex shrink-0 items-center gap-1 text-faint text-xs tabular-nums">
+                  <Paperclip {...ICON_SM} />
+                  {files}
+                </span>
+              )}
+              <Button variant="ghost" size="xs" onClick={() => replyQueue.remove(chatId, message.id)}>
+                Remove
+              </Button>
+            </li>
+          );
+        })}
+      </ol>
+      {waiting && (
+        <p className="flex flex-wrap items-center gap-x-2 px-1 text-muted text-sm">
+          The last reply didn’t finish, so {queued.length === 1 ? 'this is' : 'these are'} waiting.
+          <button
+            type="button"
+            onClick={() => replyQueue.sendNext(chatId)}
+            className="font-medium text-fg underline decoration-border-strong underline-offset-4 hover:decoration-fg"
+          >
+            Send next
+          </button>
+        </p>
+      )}
     </div>
   );
 }

@@ -1,23 +1,25 @@
-import { Archive, ArchiveRestore, Ellipsis, SlidersHorizontal, Star, Trash2 } from 'lucide-react';
+import { Archive, ArchiveRestore, Ellipsis, Ghost, SlidersHorizontal, Star, Trash2 } from 'lucide-react';
 import { type DragEvent, useEffect, useState } from 'react';
 import type { Chat, Id } from '../../../shared/types';
 import { Button, IconButton } from '../components/ui/button';
 import { ConfirmDialog } from '../components/ui/dialog';
-import { ICON } from '../components/ui/icon';
+import { ICON, ICON_SM } from '../components/ui/icon';
 import { MenuContent, MenuItem, MenuRoot, MenuSeparator, MenuTrigger } from '../components/ui/menu';
 import { useStore } from '../lib/store';
 import { HeaderBar } from '../shell/HeaderBar';
 import { RenameField } from '../shell/Sidebar';
 import { archiveChat, chats, deleteChat, updateChat } from '../state/chats';
 import { conversations, loadConversation } from '../state/conversations';
+import { incognito, setIncognito } from '../state/incognito';
 import { attachFiles } from './attach';
 import { ChatSettingsPopover } from './ChatSettingsPopover';
 import { Composer } from './Composer';
-import { MessageList } from './MessageList';
+import { INCOGNITO_NOTE, MessageList } from './MessageList';
 
 export function ChatView({ chatId }: { chatId: Id | null }) {
   const conversation = useStore(conversations, (state) => (chatId ? state[chatId] : undefined));
   const summary = useStore(chats, (state) => (chatId ? state.byId[chatId] : undefined));
+  const pendingIncognito = useStore(incognito, (state) => state.pending);
   const [dragging, setDragging] = useState(false);
 
   useEffect(() => {
@@ -26,6 +28,7 @@ export function ChatView({ chatId }: { chatId: Id | null }) {
 
   const chat = conversation?.chat ?? null;
   const empty = chatId === null || (conversation?.status === 'ready' && conversation.messages.length === 0);
+  const ghost = chatId === null ? pendingIncognito : Boolean(chat?.incognito);
 
   const hasFiles = (event: DragEvent) => event.dataTransfer.types.includes('Files');
   const dropProps = {
@@ -51,7 +54,12 @@ export function ChatView({ chatId }: { chatId: Id | null }) {
   return (
     <div className="relative flex h-full min-h-0 flex-col" {...dropProps}>
       {/* A chat with nothing sent yet (a file was attached to it) is still the new chat to the person. */}
-      <ChatHeader chatId={empty ? null : chatId} chat={chat} title={chat?.title ?? summary?.title ?? ''} />
+      <ChatHeader
+        chatId={empty ? null : chatId}
+        chat={chat}
+        ghost={ghost}
+        title={chat?.title ?? summary?.title ?? ''}
+      />
       {chat?.archived && (
         <div className="mx-auto flex w-full max-w-[768px] items-center gap-3 px-6 pb-2 text-muted text-sm">
           This chat is archived.
@@ -82,7 +90,9 @@ export function ChatView({ chatId }: { chatId: Id | null }) {
       ) : empty ? (
         <div className="flex flex-1 flex-col justify-center overflow-y-auto pb-[12vh]">
           <div className="mx-auto w-full max-w-[768px] px-6">
-            <p className="mb-6 text-center font-serif text-[22px] text-fg-2 leading-8">Everything stays on this Mac.</p>
+            <p className="mb-6 text-balance text-center font-serif text-[22px] text-fg-2 leading-8">
+              {ghost ? INCOGNITO_NOTE : 'Everything stays on this Mac.'}
+            </p>
             <Composer chatId={chatId} chat={chat} />
           </div>
         </div>
@@ -103,15 +113,44 @@ export function ChatView({ chatId }: { chatId: Id | null }) {
   );
 }
 
-function ChatHeader({ chatId, chat, title }: { chatId: Id | null; chat: Chat | null; title: string }) {
+function ChatHeader({
+  chatId,
+  chat,
+  ghost,
+  title,
+}: {
+  chatId: Id | null;
+  chat: Chat | null;
+  ghost: boolean;
+  title: string;
+}) {
   const [renaming, setRenaming] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
 
-  if (chatId === null) {
+  // Nothing about an incognito chat is kept, so it has no name, star or archive; once its first
+  // message is sent it stays incognito.
+  if (chatId === null || ghost) {
     return (
       <HeaderBar>
-        <span className="px-1.5 text-faint text-sm">New chat</span>
+        {ghost ? (
+          <span className="flex h-6 items-center gap-1.5 rounded-full border border-border-2 px-2.5 font-medium text-fg-2 text-xs">
+            <Ghost {...ICON_SM} />
+            Incognito
+          </span>
+        ) : (
+          <span className="px-1.5 text-faint text-sm">New chat</span>
+        )}
         <div className="flex-1" />
+        {chatId === null && (
+          <IconButton
+            label={ghost ? 'Turn incognito off' : 'Go incognito'}
+            aria-pressed={ghost}
+            active={ghost}
+            onClick={() => void setIncognito(chat, !ghost)}
+          >
+            <Ghost {...ICON} />
+          </IconButton>
+        )}
         <ChatSettingsPopover
           chat={chat}
           trigger={
