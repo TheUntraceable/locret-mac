@@ -3,7 +3,8 @@ import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/controls';
 import { Dialog, DialogActions } from '../components/ui/dialog';
 import { toast } from '../components/ui/toast';
-import { call, errorCode, errorMessage } from '../ipc';
+import { ImportForm, Labelled } from '../components/vault-import';
+import { call, errorMessage } from '../ipc';
 import { useStore } from '../lib/store';
 import { loadSession } from '../state/session';
 import { setVaultDialog, ui } from '../state/ui';
@@ -21,7 +22,7 @@ export function VaultDialogs() {
         open={dialog === 'export'}
         onOpenChange={close}
         title="Export vault"
-        description="Saves an encrypted copy of every chat, memory and setting to a file you choose. Anyone with the file and the passphrase can read it."
+        description="Saves an encrypted copy of your chats, attachments, memories and instructions to a file you choose. Models and app settings, like auto-lock, aren’t included. Anyone with the file and the passphrase can read it."
       >
         {dialog === 'export' && <ExportForm />}
       </Dialog>
@@ -29,33 +30,11 @@ export function VaultDialogs() {
         open={dialog === 'import'}
         onOpenChange={close}
         title="Import vault"
-        description="Replaces everything in this vault, every chat, memory and setting, with the contents of an export file."
+        description="Replaces this vault’s chats, attachments, memories and instructions with those in an export file, then reopens Locret on it. Models and app settings stay as they are."
       >
-        {dialog === 'import' && <ImportForm />}
+        {dialog === 'import' && <ImportVault />}
       </Dialog>
     </>
-  );
-}
-
-function Labelled({
-  label,
-  error,
-  children,
-  id,
-}: {
-  label: string;
-  error?: string;
-  children: React.ReactNode;
-  id: string;
-}) {
-  return (
-    <div className="mt-4">
-      <label htmlFor={id} className="mb-1.5 block text-fg-2 text-xs">
-        {label}
-      </label>
-      {children}
-      {error && <p className="mt-1.5 text-danger-fg text-xs">{error}</p>}
-    </div>
   );
 }
 
@@ -129,66 +108,35 @@ function ExportForm() {
           Cancel
         </Button>
         <Button type="submit" size="sm" disabled={busy}>
-          {busy ? 'Choose where to save…' : 'Export…'}
+          {busy ? 'Exporting…' : 'Export…'}
         </Button>
       </DialogActions>
     </form>
   );
 }
 
-function ImportForm() {
-  const [passphrase, setPassphrase] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<string | null>(null);
-  const id = useId();
-
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!passphrase) return;
-    setBusy(true);
-    setFailure(null);
-    try {
-      const result = await call('vault:import', { passphrase });
-      if (result.status === 'imported') {
-        setVaultDialog(null);
-        toast('Vault imported.');
-        await loadSession({ land: false });
-      }
-    } catch (error) {
-      setFailure(
-        errorCode(error) === 'auth-failed'
-          ? 'That passphrase doesn’t open this file. Check it and try again.'
-          : errorMessage(error),
-      );
-    } finally {
-      setBusy(false);
-    }
-  };
-
+function ImportVault() {
   return (
-    <form onSubmit={submit} noValidate>
+    <>
       <p className="mt-4 rounded-control border border-danger/50 px-3 py-2.5 text-danger-fg text-sm leading-5">
         Your current chats will be gone. Export this vault first if you might want them back.
       </p>
-      <Labelled label="Passphrase of the export file" id={`${id}-p`}>
-        <Input
-          id={`${id}-p`}
-          type="password"
-          autoComplete="off"
-          autoFocus
-          value={passphrase}
-          onChange={(event) => setPassphrase(event.target.value)}
-        />
-      </Labelled>
-      {failure && <p className="mt-3 text-danger-fg text-sm">{failure}</p>}
-      <DialogActions>
-        <Button variant="secondary" size="sm" onClick={() => setVaultDialog(null)}>
-          Cancel
-        </Button>
-        <Button type="submit" variant="danger" size="sm" disabled={busy || !passphrase}>
-          {busy ? 'Choose the file…' : 'Replace and import…'}
-        </Button>
-      </DialogActions>
-    </form>
+      <ImportForm
+        replacing
+        onImported={() => {
+          setVaultDialog(null);
+          toast('Vault imported.');
+          void loadSession({ land: false });
+        }}
+        actions={(submit) => (
+          <DialogActions>
+            <Button variant="secondary" size="sm" onClick={() => setVaultDialog(null)}>
+              Cancel
+            </Button>
+            {submit}
+          </DialogActions>
+        )}
+      />
+    </>
   );
 }

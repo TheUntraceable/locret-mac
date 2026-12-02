@@ -118,7 +118,7 @@ export function Composer({ chatId, chat }: { chatId: Id | null; chat: Chat | nul
     return (
       <Notice
         title="You need a model to start chatting."
-        body="Models run on this Mac. Download one from Hugging Face; it stays on this Mac and works offline."
+        body="Download one from Hugging Face. It runs on this Mac and works offline."
         action={
           <Button size="sm" onClick={() => navigate({ name: 'models' })}>
             Install a model

@@ -10,6 +10,16 @@ const openChat = (title) => async (page) => {
 export const scenarios = [
   { name: 'lock-screen', query: 'vault=locked' },
   { name: 'create-vault', query: 'vault=no-vault' },
+  {
+    name: 'create-vault-import',
+    query: 'vault=no-vault',
+    steps: async (page) => {
+      await page.click({ text: 'Import a vault', selector: 'button' });
+      await page.type('wrong');
+      await page.click({ text: 'Choose the export file…', selector: 'button' });
+      await page.wait(1200);
+    },
+  },
   { name: 'home-many-chats', settle: 1200 },
   { name: 'sidebar-empty', query: 'chats=none' },
   {

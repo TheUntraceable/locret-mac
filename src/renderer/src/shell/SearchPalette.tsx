@@ -13,6 +13,7 @@ import { focusMessage } from '../state/conversations';
 import { loadSearchStatus, models } from '../state/models';
 import { navigate, openChat, setPaletteOpen, ui } from '../state/ui';
 import { ACTIONS } from './commands';
+import { activeIndex, matchingChats, namesAction, withoutTitleEchoes } from './palette';
 
 interface Item {
   key: string;
@@ -48,13 +49,16 @@ export function SearchPalette() {
 function Palette() {
   const [query, setQuery] = useState('');
   const [search, setSearch] = useState<SearchState>({ status: 'idle' });
-  const [active, setActive] = useState(0);
+  const [activeKey, setActiveKey] = useState<string | null>(null);
   const list = useRef<HTMLDivElement>(null);
   const listId = useId();
   const { byId, lists } = useStore(chats, (state) => state);
   const index = useStore(models, (state) => state.search);
   const trimmed = query.trim();
+  const meaning = index.status === 'ready' ? index.value.embeddingModel : null;
+  const meaningReady = meaning === 'ready';
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: asks again once the search model is ready, so matches by meaning join those by words
   useEffect(() => {
     if (!trimmed) {
       setSearch({ status: 'idle' });
@@ -73,11 +77,12 @@ function Palette() {
       );
     }, DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [trimmed]);
+  }, [trimmed, meaningReady]);
 
   const results = search.status === 'done' ? search.results : search.status === 'searching' ? search.previous : null;
   // Only a model that is not there needs the person to act; one starting or downloading will be ready on its own.
-  const meaningMissing = index.status === 'ready' && index.value.embeddingModel === 'missing';
+  const meaningMissing = meaning === 'missing';
+  const meaningSoon = meaning === 'loading' || meaning === 'downloading';
 
   // The search model starts on first use, so its state may have moved on since the session loaded.
   useEffect(() => {
@@ -87,6 +92,26 @@ function Palette() {
   const items = useMemo(() => {
     const out: Item[] = [];
     const close = () => setPaletteOpen(false);
+    const matched = filterActions(ACTIONS, trimmed);
+    const actionItems = matched.map(
+      (action): Item => ({
+        key: `action-${action.id}`,
+        group: 'Actions',
+        run: () => {
+          close();
+          action.run();
+        },
+        content: (
+          <>
+            <SquareSlash {...ICON} className="shrink-0 text-faint" />
+            <span className="flex-1 truncate">{action.title}</span>
+            {action.shortcut && <Kbd>{shortcutLabel(action.shortcut)}</Kbd>}
+          </>
+        ),
+      }),
+    );
+    const commandFirst = namesAction(matched, trimmed);
+    if (commandFirst) out.push(...actionItems);
     const chatItem = (chat: ChatSummary, group: string): Item => ({
       key: `chat-${chat.id}`,
       group,
@@ -110,18 +135,10 @@ function Palette() {
         .slice(0, 5);
       for (const chat of recent) out.push(chatItem(chat, 'Recent chats'));
     } else {
-      const words = trimmed.toLowerCase().split(/\s+/);
-      const local = Object.values(byId).filter(
-        (chat) => !chat.archived && words.every((word) => chat.title.toLowerCase().includes(word)),
-      );
       const found = results?.chats.map((hit) => hit.chat) ?? [];
-      const seen = new Set<string>();
-      for (const chat of [...found, ...local]) {
-        if (seen.has(chat.id) || seen.size >= 6) continue;
-        seen.add(chat.id);
-        out.push(chatItem(chat, 'Chats'));
-      }
-      for (const hit of results?.messages ?? []) {
+      const listed = matchingChats(Object.values(byId), trimmed, found);
+      for (const chat of listed) out.push(chatItem(chat, 'Chats'));
+      for (const hit of withoutTitleEchoes(results?.messages ?? [], listed)) {
         out.push({
           key: `message-${hit.messageId}`,
           group: 'Messages',
@@ -134,29 +151,16 @@ function Palette() {
         });
       }
     }
-    for (const action of filterActions(ACTIONS, trimmed)) {
-      out.push({
-        key: `action-${action.id}`,
-        group: 'Actions',
-        run: () => {
-          close();
-          action.run();
-        },
-        content: (
-          <>
-            <SquareSlash {...ICON} className="shrink-0 text-faint" />
-            <span className="flex-1 truncate">{action.title}</span>
-            {action.shortcut && <Kbd>{shortcutLabel(action.shortcut)}</Kbd>}
-          </>
-        ),
-      });
-    }
+    if (!commandFirst) out.push(...actionItems);
     return out;
   }, [trimmed, byId, lists, results]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new query starts again from the top
-  useEffect(() => setActive(0), [trimmed]);
-  const current = Math.min(active, items.length - 1);
+  useEffect(() => setActiveKey(null), [trimmed]);
+  const current = activeIndex(
+    items.map((item) => item.key),
+    activeKey,
+  );
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: keeps the highlighted row in view as it moves
   useEffect(() => {
@@ -186,7 +190,8 @@ function Palette() {
             if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
               event.preventDefault();
               const step = event.key === 'ArrowDown' ? 1 : -1;
-              setActive((current + step + items.length) % Math.max(items.length, 1));
+              const next = items[(current + step + items.length) % Math.max(items.length, 1)];
+              if (next) setActiveKey(next.key);
             }
             if (event.key === 'Enter') {
               event.preventDefault();
@@ -212,6 +217,13 @@ function Palette() {
             </button>
           </div>
         )}
+        {trimmed && meaningSoon && (
+          <p className="px-2.5 pt-1.5 pb-1 text-faint text-xs">
+            {meaning === 'downloading'
+              ? 'Matching exact words while the search model downloads.'
+              : 'Matching exact words while the search model starts.'}
+          </p>
+        )}
         {search.status === 'error' && (
           <p className="px-2.5 py-2 text-danger-fg text-sm">Couldn’t search inside messages. {search.error}</p>
         )}
@@ -228,7 +240,7 @@ function Palette() {
               role="option"
               aria-selected={i === current}
               tabIndex={-1}
-              onMouseMove={() => i !== current && setActive(i)}
+              onMouseMove={() => i !== current && setActiveKey(item.key)}
               onClick={item.run}
               onKeyDown={undefined}
               className={`flex min-h-9 items-center gap-3 rounded-[7px] px-2.5 py-1.5 text-sm ${i === current ? 'bg-surface-3 text-fg' : 'text-fg-2'}`}
@@ -262,7 +274,7 @@ function MessageHit({ hit }: { hit: MessageSearchHit }) {
     if (start < at) continue;
     parts.push(hit.snippet.slice(at, start));
     parts.push(
-      <mark key={start} className="rounded-[2px] bg-surface-3 text-fg">
+      <mark key={start} className="rounded-[2px] bg-border-strong/55 text-fg">
         {hit.snippet.slice(start, end)}
       </mark>,
     );

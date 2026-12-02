@@ -32,6 +32,7 @@ import {
 } from '../components/ui/menu';
 import { useStore } from '../lib/store';
 import { archiveChat, chats, deleteChat, loadChatList, loadMoreChats, updateChat } from '../state/chats';
+import { conversations } from '../state/conversations';
 import { useGenerating } from '../state/live';
 import { models } from '../state/models';
 import { navigate, openChat, setPaletteOpen, setShowingArchived, toggleSidebar, ui } from '../state/ui';
@@ -39,6 +40,12 @@ import { lock, newChat } from './commands';
 
 export function Sidebar() {
   const route = useStore(ui, (state) => state.route);
+  const onNewChat = useStore(conversations, (state) => {
+    if (route.name !== 'chat') return false;
+    if (route.chatId === null) return true;
+    const conversation = state[route.chatId];
+    return conversation?.status === 'ready' && conversation.messages.length === 0;
+  });
   const showingArchived = useStore(ui, (state) => state.showingArchived);
   const downloading = useStore(models, (state) =>
     state.downloads.status === 'ready' ? state.downloads.value.filter((d) => d.status === 'downloading').length : 0,
@@ -52,13 +59,7 @@ export function Sidebar() {
         </IconButton>
       </div>
       <nav className="flex flex-col gap-px px-2">
-        <NavRow
-          icon={SquarePen}
-          label="New chat"
-          hint="⌘N"
-          current={route.name === 'chat' && route.chatId === null}
-          onClick={newChat}
-        />
+        <NavRow icon={SquarePen} label="New chat" hint="⌘N" current={onNewChat} onClick={newChat} />
         <NavRow icon={Search} label="Search" hint="⌘K" onClick={() => setPaletteOpen(true)} />
       </nav>
       {showingArchived ? <ArchivedChats /> : <ChatSections />}

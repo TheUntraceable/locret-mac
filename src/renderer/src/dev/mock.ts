@@ -299,7 +299,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
         createdAt: Date.now(),
         updatedAt: Date.now(),
       };
-      memory = [...memory, item];
+      memory = [item, ...memory];
       message.savedMemories = [...message.savedMemories, item];
       emit('generation:memory-saved', { ...run, memory: item });
     }
@@ -588,6 +588,12 @@ export async function installMock(params: URLSearchParams): Promise<void> {
     'vault:import': async ({ passphrase }) => {
       await sleep(700);
       if (passphrase === 'wrong') throw new MockError('auth-failed', 'That passphrase doesn’t open this file.');
+      // As main does: an open vault is locked first, which reloads this page, and the call never returns.
+      if (vaultState === 'unlocked') {
+        location.reload();
+        return new Promise<never>(() => {});
+      }
+      vaultState = 'unlocked';
       return { status: 'imported' };
     },
 
@@ -895,8 +901,11 @@ export async function installMock(params: URLSearchParams): Promise<void> {
     },
     'search:status': () => search,
 
-    'memory:list': () => memory,
+    'memory:list': () => [...memory].sort((a, b) => b.createdAt - a.createdAt),
     'memory:add': ({ text }) => {
+      if (text.length > 300) throw new MockError('invalid-request', 'A memory can be at most 300 characters');
+      const existing = memory.find((m) => m.text.toLowerCase() === text.toLowerCase());
+      if (existing) return existing;
       const item: MemoryItem = {
         id: newId('mem'),
         text,
@@ -906,7 +915,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
         createdAt: Date.now(),
         updatedAt: Date.now(),
       };
-      memory = [...memory, item];
+      memory = [item, ...memory];
       return item;
     },
     'memory:update': ({ memoryId, text }) => {

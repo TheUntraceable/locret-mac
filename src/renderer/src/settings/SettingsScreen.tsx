@@ -13,9 +13,11 @@ import { useStore } from '../lib/store';
 import { lock } from '../shell/commands';
 import { HeaderBar } from '../shell/HeaderBar';
 import { chats } from '../state/chats';
+import { focusMessage } from '../state/conversations';
 import { loadSearchStatus, models, useChatModels } from '../state/models';
 import { loadSettings, settings, updateSettings } from '../state/settings';
-import { navigate, type SettingsSection, setVaultDialog } from '../state/ui';
+import { navigate, openChat, type SettingsSection, setVaultDialog } from '../state/ui';
+import { MEMORY_LIMIT, MEMORY_MAX_CHARS, memoryLength, placeMemory } from './memory-list';
 
 const SECTIONS: { id: SettingsSection; label: string }[] = [
   { id: 'general', label: 'General' },
@@ -30,7 +32,7 @@ export function SettingsScreen({ section }: { section: SettingsSection }) {
   return (
     <div className="flex h-full min-h-0 flex-col">
       <HeaderBar>
-        <h1 className="px-1 font-medium text-fg text-sm">Settings</h1>
+        <h1 className="px-1.5 font-medium text-fg text-sm">Settings</h1>
       </HeaderBar>
       <Tabs.Root
         value={section}
@@ -40,7 +42,7 @@ export function SettingsScreen({ section }: { section: SettingsSection }) {
       >
         <Tabs.List
           aria-label="Settings sections"
-          className="flex shrink-0 gap-px overflow-x-auto px-4 pb-2 @2xl:w-52 @2xl:flex-col @2xl:overflow-visible @2xl:pt-2 @2xl:pr-0 @2xl:pl-3"
+          className="flex shrink-0 flex-wrap gap-px px-4 pb-2 @2xl:w-52 @2xl:flex-col @2xl:flex-nowrap @2xl:pt-2 @2xl:pr-0 @2xl:pl-3"
         >
           {SECTIONS.map(({ id, label }) => (
             <Tabs.Tab
@@ -249,6 +251,7 @@ function Memory() {
   const [items, setItems] = useState<MemoryItem[] | { error: string } | null>(null);
   const [draft, setDraft] = useState('');
   const { byId } = useStore(chats, (state) => state);
+  const id = useId();
 
   const load = () => {
     setItems(null);
@@ -257,14 +260,20 @@ function Memory() {
   useEffect(load, []);
 
   const list = Array.isArray(items) ? items : [];
+  const place = (item: MemoryItem) =>
+    setItems((current) => (Array.isArray(current) ? placeMemory(current, item) : current));
+  const length = memoryLength(draft);
+  const tooLong = length > MEMORY_MAX_CHARS;
 
   const add = async (event: FormEvent) => {
     event.preventDefault();
     const text = draft.trim();
-    if (!text) return;
+    if (!text || tooLong) return;
     try {
       const item = await call('memory:add', { text });
-      setItems([...list, item]);
+      // Main hands back the memory it already had rather than keep the same thing twice.
+      if (list.some((existing) => existing.id === item.id)) toast('That’s already in your memory.');
+      place(item);
       setDraft('');
     } catch (error) {
       toast('Couldn’t add that memory.', { description: errorMessage(error), tone: 'danger' });
@@ -279,22 +288,27 @@ function Memory() {
         action: {
           label: 'Undo',
           onClick: () =>
-            void call('memory:add', { text: item.text }).then(
-              (restored) => setItems((current) => (Array.isArray(current) ? [...current, restored] : current)),
-              (error) => toast('Couldn’t restore it.', { description: errorMessage(error), tone: 'danger' }),
+            void call('memory:add', { text: item.text }).then(place, (error) =>
+              toast('Couldn’t restore it.', { description: errorMessage(error), tone: 'danger' }),
             ),
         },
       });
     } catch (error) {
-      setItems((current) => (Array.isArray(current) ? [...current, item] : current));
+      place(item);
       toast('Couldn’t delete that memory.', { description: errorMessage(error), tone: 'danger' });
     }
   };
 
   const update = async (item: MemoryItem, text: string) => {
+    if (memoryLength(text) > MEMORY_MAX_CHARS) {
+      toast('Couldn’t save that change.', {
+        description: `A memory can be at most ${MEMORY_MAX_CHARS} characters.`,
+        tone: 'danger',
+      });
+      return;
+    }
     try {
-      const next = await call('memory:update', { memoryId: item.id, text });
-      setItems((current) => (Array.isArray(current) ? current.map((m) => (m.id === item.id ? next : m)) : current));
+      place(await call('memory:update', { memoryId: item.id, text }));
     } catch (error) {
       toast('Couldn’t save that change.', { description: errorMessage(error), tone: 'danger' });
     }
@@ -304,7 +318,7 @@ function Memory() {
     <>
       <Heading
         title="Memory"
-        body="Things Locret keeps in mind across all your chats. The model can add to it when you ask it to remember something."
+        body="Locret gives the model everything here at the start of every chat. Add things yourself, or say “remember that…” in any chat. Memories stay when the chat they came from is deleted."
       />
       {items && 'error' in items ? (
         <div className="flex items-center gap-3 rounded-card border border-border px-4 py-3">
@@ -321,16 +335,32 @@ function Memory() {
               onChange={(event) => setDraft(event.target.value)}
               placeholder="Add something to remember"
               aria-label="New memory"
+              aria-invalid={tooLong || undefined}
+              aria-describedby={`${id}-length`}
               disabled={!items}
             />
-            <Button type="submit" variant="secondary" disabled={!draft.trim()}>
+            <Button type="submit" variant="secondary" disabled={!draft.trim() || tooLong}>
               Add
             </Button>
           </form>
+          <p
+            id={`${id}-length`}
+            className={`mt-1.5 flex justify-between gap-4 text-xs ${tooLong ? 'text-danger-fg' : 'text-faint'}`}
+          >
+            <span>
+              {tooLong
+                ? `A memory can be at most ${MEMORY_MAX_CHARS} characters. Shorten it or split it in two.`
+                : items && `${formatCount(list.length)} of ${MEMORY_LIMIT} memories`}
+            </span>
+            {length > MEMORY_MAX_CHARS - 60 && (
+              <span className="tabular-nums">
+                {formatCount(length)} / {MEMORY_MAX_CHARS}
+              </span>
+            )}
+          </p>
           {items && list.length === 0 ? (
             <p className="mt-4 rounded-card border border-border px-4 py-3.5 text-muted text-sm leading-5">
-              Nothing saved yet. Add things like your name, where you live or how you like answers written, or say
-              “remember that…” in any chat.
+              Nothing saved yet. Add things like your name, where you live or how you like answers written.
             </p>
           ) : (
             <div className="mt-4 divide-y divide-border rounded-card border border-border bg-surface">
@@ -363,16 +393,15 @@ function MemoryRow({
   onDelete: () => void;
 }) {
   const [editing, setEditing] = useState(false);
-  const origin =
-    item.source === 'user'
-      ? 'You added this'
-      : chatTitle
-        ? `Saved by the model in “${chatTitle}”`
-        : 'Saved by the model';
   const finish = (value: string | null) => {
     setEditing(false);
     const text = value?.trim();
     if (text && text !== item.text) onSave(text);
+  };
+  const openSource = () => {
+    if (!item.chatId) return;
+    openChat(item.chatId);
+    if (item.messageId) void focusMessage(item.chatId, item.messageId);
   };
   return (
     <div className="group flex items-start gap-3 px-4 py-3">
@@ -404,7 +433,23 @@ function MemoryRow({
           </button>
         )}
         <p className="mt-1 text-faint text-xs">
-          {origin} · {formatDate(item.updatedAt)}
+          {item.source === 'user' ? (
+            'You added this'
+          ) : chatTitle ? (
+            <>
+              Saved by the model in{' '}
+              <button
+                type="button"
+                onClick={openSource}
+                className="underline decoration-border-2 underline-offset-2 hover:text-fg-2 hover:decoration-fg-2"
+              >
+                {chatTitle}
+              </button>
+            </>
+          ) : (
+            'Saved by the model'
+          )}{' '}
+          · <span className="whitespace-nowrap">{formatDate(item.updatedAt)}</span>
         </p>
       </div>
       <IconButton
@@ -434,17 +479,17 @@ function SearchAndRecall() {
     if (!index) return '…';
     switch (index.embeddingModel) {
       case 'missing':
-        return 'The search model isn’t installed, so search matches exact words only.';
+        return 'The search model isn’t installed, so search matches exact words only and nothing is recalled.';
       case 'downloading':
-        return 'The search model is downloading.';
+        return 'The search model is downloading. Until it’s ready, search matches exact words only.';
       case 'loading':
         return 'The search model is starting.';
       case 'error':
-        return 'The search model failed to start. Exact-word search still works.';
+        return 'The search model couldn’t start, so search matches exact words only and nothing is recalled.';
       default:
         return index.pendingChunks > 0
-          ? `Indexing ${formatCount(index.pendingChunks)} passages; ${formatCount(index.indexedChunks)} done.`
-          : `Up to date: ${formatCount(index.indexedChunks)} passages indexed.`;
+          ? `Indexing ${passages(index.pendingChunks)}; ${formatCount(index.indexedChunks)} done.`
+          : `Up to date: ${passages(index.indexedChunks)} indexed.`;
     }
   })();
   return (
@@ -463,9 +508,9 @@ function SearchAndRecall() {
           />
         </Row>
         <Row label="Search index" description={statusText}>
-          {index && index.embeddingModel !== 'ready' && index.embeddingModel !== 'downloading' ? (
+          {index && (index.embeddingModel === 'missing' || index.embeddingModel === 'error') ? (
             <Button variant="secondary" size="xs" onClick={() => navigate({ name: 'models' })}>
-              Get the search model
+              {index.embeddingModel === 'missing' ? 'Get the search model' : 'Open models'}
             </Button>
           ) : search.status === 'error' ? (
             <Button variant="secondary" size="xs" onClick={() => void loadSearchStatus()}>
@@ -477,6 +522,8 @@ function SearchAndRecall() {
     </>
   );
 }
+
+const passages = (n: number) => `${formatCount(n)} ${n === 1 ? 'passage' : 'passages'}`;
 
 const FACTS: [string, string][] = [
   ['Encryption', 'AES-256, whole database'],

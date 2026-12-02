@@ -50,7 +50,8 @@ export function ChatView({ chatId }: { chatId: Id | null }) {
 
   return (
     <div className="relative flex h-full min-h-0 flex-col" {...dropProps}>
-      <ChatHeader chatId={chatId} chat={chat} title={chat?.title ?? summary?.title ?? ''} />
+      {/* A chat with nothing sent yet (a file was attached to it) is still the new chat to the person. */}
+      <ChatHeader chatId={empty ? null : chatId} chat={chat} title={chat?.title ?? summary?.title ?? ''} />
       {chat?.archived && (
         <div className="mx-auto flex w-full max-w-[768px] items-center gap-3 px-6 pb-2 text-muted text-sm">
           This chat is archived.
@@ -79,8 +80,8 @@ export function ChatView({ chatId }: { chatId: Id | null }) {
           </div>
         </div>
       ) : empty ? (
-        <div className="flex flex-1 flex-col justify-center overflow-y-auto px-6 pb-[12vh]">
-          <div className="mx-auto w-full max-w-[768px]">
+        <div className="flex flex-1 flex-col justify-center overflow-y-auto pb-[12vh]">
+          <div className="mx-auto w-full max-w-[768px] px-6">
             <p className="mb-6 text-center font-serif text-[22px] text-fg-2 leading-8">Everything stays on this Mac.</p>
             <Composer chatId={chatId} chat={chat} />
           </div>
@@ -109,10 +110,10 @@ function ChatHeader({ chatId, chat, title }: { chatId: Id | null; chat: Chat | n
   if (chatId === null) {
     return (
       <HeaderBar>
-        <span className="px-1 text-faint text-sm">New chat</span>
+        <span className="px-1.5 text-faint text-sm">New chat</span>
         <div className="flex-1" />
         <ChatSettingsPopover
-          chat={null}
+          chat={chat}
           trigger={
             <IconButton label="Chat settings">
               <SlidersHorizontal {...ICON} />

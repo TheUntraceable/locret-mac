@@ -1,4 +1,4 @@
-import type { Id } from '../../../shared/types';
+import { ATTACHMENT_LIMITS, type Id } from '../../../shared/types';
 import { call, errorMessage } from '../ipc';
 import { drafts } from '../lib/drafts';
 import { createStore } from '../lib/store';
@@ -12,10 +12,14 @@ export interface AttachProblem {
 /** What went wrong with the last attempt to attach files, per chat, shown under its composer until dismissed. */
 export const attachProblems = createStore<Record<Id, AttachProblem>>({});
 
-// Main's limits (src/main/chat/attachments.ts). Checked here too so a dropped video is refused before
-// the renderer reads it all into memory to send it.
-export const MAX_FILE_BYTES = 32 * 2 ** 20;
-export const MAX_PER_MESSAGE = 10;
+// Checked here too so a dropped video is refused before the renderer reads it all into memory to send
+// it. The kind is only known once main sniffs the bytes, so this is the largest any kind may be.
+export const MAX_FILE_BYTES = Math.max(
+  ATTACHMENT_LIMITS.imageBytes,
+  ATTACHMENT_LIMITS.textBytes,
+  ATTACHMENT_LIMITS.pdfBytes,
+);
+const MAX_PER_MESSAGE = ATTACHMENT_LIMITS.perMessage;
 
 export function setAttachProblem(chatId: Id, problem: AttachProblem | null) {
   attachProblems.set((state) => {

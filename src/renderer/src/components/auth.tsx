@@ -38,11 +38,14 @@ export function AuthLayout({
   body,
   action,
   status,
+  secondary,
 }: {
   title: string;
   body: string;
   action: ReactNode;
   status: ReactNode;
+  /** A quieter way forward, under the status line. */
+  secondary?: ReactNode;
 }) {
   return (
     <div className="flex h-full flex-col">
@@ -57,6 +60,7 @@ export function AuthLayout({
           <div className="mt-3 min-h-10 text-sm" aria-live="polite">
             {status}
           </div>
+          {secondary}
         </div>
       </main>
     </div>

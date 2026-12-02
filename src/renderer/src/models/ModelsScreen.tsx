@@ -35,10 +35,14 @@ import {
 
 export function ModelsScreen() {
   const system = useStore(models, (state) => state.system);
+  const installed = useStore(models, (state) => state.installed);
+  // Nothing says a search model is needed until recall and search by meaning quietly do nothing, so
+  // until it is installed it sits where someone getting their first model will see it.
+  const searchModelFirst = installed.status === 'ready' && !hasSearchModel(installed.value);
   return (
     <div className="flex h-full min-h-0 flex-col">
       <HeaderBar>
-        <h1 className="px-1 font-medium text-fg text-sm">Models</h1>
+        <h1 className="px-1.5 font-medium text-fg text-sm">Models</h1>
       </HeaderBar>
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-[720px] px-6 pt-4 pb-16">
@@ -49,8 +53,9 @@ export function ModelsScreen() {
           </p>
           <AddModel />
           <Downloads />
+          {searchModelFirst && <SearchModel />}
           <Installed />
-          <SearchModel />
+          {!searchModelFirst && <SearchModel />}
         </div>
       </div>
     </div>
@@ -235,6 +240,11 @@ function FileRow({ file }: { file: HfGgufFile }) {
 }
 
 const fileName = (path: string) => path.split('/').at(-1) ?? path;
+
+const hasSearchModel = (installed: InstalledModel[]) =>
+  installed.some(
+    (model) => model.kind === 'embedding' && model.fileName === fileName(DEFAULT_EMBEDDING_MODEL.filePath),
+  );
 
 function Downloads() {
   const downloads = useStore(models, (state) => state.downloads);
@@ -452,11 +462,7 @@ function SearchModel() {
   useEffect(() => {
     void loadSearchStatus();
   }, []);
-  const present =
-    installed.status === 'ready' &&
-    installed.value.some(
-      (model) => model.kind === 'embedding' && model.fileName === fileName(DEFAULT_EMBEDDING_MODEL.filePath),
-    );
+  const present = installed.status === 'ready' && hasSearchModel(installed.value);
   const download =
     downloads.status === 'ready'
       ? downloads.value.find((d) => d.kind === 'embedding' && d.status !== 'cancelled' && d.status !== 'completed')
@@ -479,14 +485,15 @@ function SearchModel() {
   };
 
   return (
-    <Section title="Search and memory">
+    <Section title="Search and recall">
       <div className="rounded-card border border-border bg-surface px-4 py-3.5">
         <div className="flex items-center gap-4">
           <div className="min-w-0 flex-1">
             <p className="text-fg text-sm">Search model</p>
             <p className="mt-0.5 text-muted text-sm">
-              Finds past messages by what they mean, not only their words, and lets replies recall earlier chats.{' '}
-              {formatBytes(DEFAULT_EMBEDDING_MODEL.sizeBytes)}.
+              Finds past messages by what they mean, not only their words, and lets replies recall earlier chats.
+              {!present && ' Without it, search matches exact words only and nothing is recalled.'}{' '}
+              <span className="whitespace-nowrap">{formatBytes(DEFAULT_EMBEDDING_MODEL.sizeBytes)}.</span>
             </p>
           </div>
           {present ? (
