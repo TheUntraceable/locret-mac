@@ -1,5 +1,18 @@
-import { app, Menu, type MenuItemConstructorOptions } from 'electron';
+import { app, type BrowserWindow, Menu, type MenuItemConstructorOptions } from 'electron';
 import type { AppCommand } from '../shared/types';
+import type { ShowMenu } from './native-menu';
+
+export function popupOn(window: () => BrowserWindow | null): ShowMenu {
+  return (template, at, closed) => {
+    const target = window();
+    if (!target || target.isDestroyed()) return null;
+    const menu = Menu.buildFromTemplate(template);
+    menu.popup({ window: target, ...at, callback: closed });
+    return () => {
+      if (!target.isDestroyed()) menu.closePopup(target);
+    };
+  };
+}
 
 export function installMenu(lock: () => void, command: (command: AppCommand) => void): void {
   const view: MenuItemConstructorOptions[] = app.isPackaged

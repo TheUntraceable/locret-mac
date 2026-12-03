@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { AUTO_LOCK_OPTIONS, PROJECT_LIMITS, type Settings } from '../shared/types';
+import { APPEARANCES, type Appearance, AUTO_LOCK_OPTIONS, PROJECT_LIMITS, type Settings } from '../shared/types';
 import { AppError } from './errors';
 import { writePrivateFile } from './private-files';
 
@@ -21,6 +21,7 @@ const VALIDATORS: { [K in keyof Settings]-?: (value: unknown) => value is Settin
     Array.isArray(value) &&
     value.length <= PROJECT_LIMITS.count &&
     value.every((id) => typeof id === 'string' && id.length > 0 && id.length <= 100),
+  appearance: (value): value is Appearance => (APPEARANCES as readonly unknown[]).includes(value),
 };
 
 /** Plain JSON, deliberately outside the vault: nothing stored here may describe chat content. */

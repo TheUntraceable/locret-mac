@@ -165,5 +165,9 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   PDF text comes from pdf.js in main, given bytes only: no URLs, no WebAssembly, no rendering, no scripting.
 - llama-server's PATH stays `/usr/bin:/bin`: it runs `ffmpeg`/`ffprobe` from PATH for media it cannot decode itself.
   Vision models load with `--image-max-tokens` so the runtime's per-image token estimate is an upper bound.
+- `Settings.appearance` (absent = `'locret'`) is in settings.json; the macOS look applies only in the unlocked shell,
+  and main keeps the window opaque black (no vibrancy) whenever the vault is not unlocked.
+- `menu:popup` (`native-menu.ts`): a renderer-described system menu, validated and bounded in main; needs an unlocked
+  vault, its open menu is closed on lock, and main keeps and logs nothing of it.
 - Renderer stays `contextIsolation`, `sandbox`, no `nodeIntegration`, strict CSP in `src/renderer/index.html`,
   navigation and `window.open` denied.

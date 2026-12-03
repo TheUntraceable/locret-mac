@@ -1,10 +1,10 @@
 import { Ellipsis, Folder, Pencil, SquarePen, Star, Trash2 } from 'lucide-react';
 import { type FormEvent, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { type ChatSummary, type Id, PROJECT_LIMITS, type Project } from '../../../shared/types';
-import { Button, IconButton } from '../components/ui/button';
+import { Button } from '../components/ui/button';
 import { Textarea } from '../components/ui/controls';
 import { ICON, ICON_SM } from '../components/ui/icon';
-import { MenuContent, MenuItem, MenuRoot, MenuSeparator, MenuTrigger } from '../components/ui/menu';
+import { MenuButton } from '../components/ui/menu-entries';
 import { toast } from '../components/ui/toast';
 import { formatCount, formatDate } from '../lib/format';
 import { useStore } from '../lib/store';
@@ -71,38 +71,29 @@ export function ProjectView({ projectId }: { projectId: Id }) {
           <SquarePen {...ICON_SM} />
           New chat
         </Button>
-        <MenuRoot>
-          <MenuTrigger
-            render={
-              <IconButton label="More">
-                <Ellipsis {...ICON} />
-              </IconButton>
-            }
-          />
-          <MenuContent
-            align="end"
-            finalFocus={() => {
-              const skip = renameChosen.current;
-              renameChosen.current = false;
-              return !skip;
-            }}
-          >
-            <MenuItem
-              onClick={() => {
+        <MenuButton
+          label="More"
+          align="end"
+          finalFocus={() => {
+            const skip = renameChosen.current;
+            renameChosen.current = false;
+            return !skip;
+          }}
+          entries={[
+            {
+              label: 'Rename',
+              icon: Pencil,
+              onSelect: () => {
                 renameChosen.current = true;
                 setRenaming(true);
-              }}
-            >
-              <Pencil {...ICON} />
-              Rename
-            </MenuItem>
-            <MenuSeparator />
-            <MenuItem tone="danger" onClick={() => setConfirmingDelete(true)}>
-              <Trash2 {...ICON} />
-              Delete project…
-            </MenuItem>
-          </MenuContent>
-        </MenuRoot>
+              },
+            },
+            'separator',
+            { label: 'Delete project…', icon: Trash2, tone: 'danger', onSelect: () => setConfirmingDelete(true) },
+          ]}
+        >
+          <Ellipsis {...ICON} />
+        </MenuButton>
       </HeaderBar>
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-[640px] px-6 pt-4 pb-16">

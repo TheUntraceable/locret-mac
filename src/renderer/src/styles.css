@@ -298,6 +298,99 @@
   opacity: 0;
 }
 
+/* The system serif for the macOS appearance (src/shared/system-fonts.ts); fetched only once a page uses it. */
+@font-face {
+  font-family: "New York";
+  src: url("/system-fonts/NewYork.ttf");
+  font-weight: 1 1000;
+  font-style: normal;
+}
+
+@font-face {
+  font-family: "New York";
+  src: url("/system-fonts/NewYorkItalic.ttf");
+  font-weight: 1 1000;
+  font-style: italic;
+}
+
+/* The macOS appearance (Settings → General). Shell.tsx puts it on the root once settings have loaded,
+   which is only ever after unlock. It reaches the shell and the popups (portals, children of body), never
+   the lock, create or recover screens: they look the same either way, even while one is still leaving as
+   the vault opens. Unlayered, so it wins over the utilities it recolours. */
+:root[data-appearance="macos"] :is([data-shell], body > :not(#root)) {
+  --font-sans: system-ui, sans-serif;
+  --font-serif: "New York", ui-serif, Georgia, serif;
+  /* From main (window.ts), which follows System Settings; Locret's own if main could not supply them. */
+  --color-accent: var(--system-accent, #fcfcfc);
+  --color-accent-fg: var(--system-accent-fg, #18181b);
+  font-family: var(--font-sans);
+  /* Inter's single-storey a; nothing for San Francisco. */
+  font-feature-settings: normal;
+
+  & :focus-visible {
+    outline-color: var(--color-accent);
+  }
+
+  & ::selection {
+    background: var(--system-selection, #3d3d40);
+  }
+
+  & [role="switch"][data-checked] {
+    border-color: var(--color-accent);
+    background-color: var(--color-accent);
+  }
+
+  & [role="switch"][data-checked] > * {
+    background-color: var(--color-accent-fg);
+  }
+
+  /* A radio's ring is either the radio itself or the element holding its dot. */
+  & [role="radio"][data-checked],
+  & [role="radio"] :has(> [data-checked]) {
+    border-color: var(--color-accent);
+  }
+
+  & [role="radio"] [data-checked] {
+    background-color: var(--color-accent);
+  }
+
+  & .typeset a {
+    color: var(--color-accent);
+    text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
+  }
+
+  & .typeset a:hover,
+  & .typeset a[data-popup-open] {
+    text-decoration-color: currentColor;
+  }
+}
+
+/* The window behind the page shows the sidebar material (window.ts) wherever the page is transparent:
+   only the sidebar, as the content pane paints its own black. It fades in once the lock screen has gone. */
+:root[data-appearance="macos"] {
+  &,
+  & body {
+    transition: background-color var(--duration-base) var(--ease-out);
+  }
+
+  &:not(:has([data-auth-screen])),
+  &:not(:has([data-auth-screen])) body {
+    background: transparent;
+  }
+
+  & [data-shell] > main {
+    background: var(--color-bg);
+  }
+
+  /* Row fills that let the material through, as a system sidebar's do. */
+  & [data-shell] > aside {
+    --color-raised: rgb(255 255 255 / 0.05);
+    --color-surface: rgb(255 255 255 / 0.1);
+    --color-surface-2: rgb(255 255 255 / 0.1);
+    --color-surface-3: rgb(255 255 255 / 0.14);
+  }
+}
+
 /* All motion reads these two tokens, so zeroing them honours reduced motion everywhere. */
 @media (prefers-reduced-motion: reduce) {
   :root {

@@ -26,20 +26,11 @@ import { DeleteSealedDialog, SealDialog } from '../chat/sealing';
 import { IconButton } from '../components/ui/button';
 import { ConfirmDialog } from '../components/ui/dialog';
 import { ICON, ICON_SM } from '../components/ui/icon';
-import {
-  ContextMenuContent,
-  ContextMenuRoot,
-  ContextMenuTrigger,
-  MenuContent,
-  MenuItem,
-  MenuRoot,
-  MenuSeparator,
-  MenuTrigger,
-} from '../components/ui/menu';
+import { ContextMenuArea, MenuButton, type MenuEntry } from '../components/ui/menu-entries';
 import { formatDate } from '../lib/format';
 import { useStore } from '../lib/store';
 import { DeleteProjectDialog } from '../projects/DeleteProjectDialog';
-import { MoveToProject } from '../projects/MoveToProject';
+import { useMoveToProject } from '../projects/MoveToProject';
 import {
   archiveChat,
   type ChatList,
@@ -367,32 +358,20 @@ function ProjectRow({ project }: { project: Project }) {
   const open = () => navigate({ name: 'project', projectId: project.id });
   const toggle = () => expandProject(project.id, !expanded);
 
-  const items = (
-    <>
-      <MenuItem onClick={open}>
-        <FolderOpen {...ICON} />
-        Open project
-      </MenuItem>
-      <MenuItem onClick={() => newChatIn(project.id)}>
-        <SquarePen {...ICON} />
-        New chat in project
-      </MenuItem>
-      <MenuItem
-        onClick={() => {
-          renameChosen.current = true;
-          setRenaming(true);
-        }}
-      >
-        <Pencil {...ICON} />
-        Rename
-      </MenuItem>
-      <MenuSeparator />
-      <MenuItem tone="danger" onClick={() => setConfirmingDelete(true)}>
-        <Trash2 {...ICON} />
-        Delete project…
-      </MenuItem>
-    </>
-  );
+  const entries: MenuEntry[] = [
+    { label: 'Open project', icon: FolderOpen, onSelect: open },
+    { label: 'New chat in project', icon: SquarePen, onSelect: () => newChatIn(project.id) },
+    {
+      label: 'Rename',
+      icon: Pencil,
+      onSelect: () => {
+        renameChosen.current = true;
+        setRenaming(true);
+      },
+    },
+    'separator',
+    { label: 'Delete project…', icon: Trash2, tone: 'danger', onSelect: () => setConfirmingDelete(true) },
+  ];
   const finalFocus = () => {
     const skip = renameChosen.current;
     renameChosen.current = false;
@@ -401,77 +380,73 @@ function ProjectRow({ project }: { project: Project }) {
 
   return (
     <div>
-      <ContextMenuRoot>
-        <ContextMenuTrigger className="group relative data-popup-open:[&>div:first-child]:bg-raised">
-          {renaming ? (
-            <RenameField
-              title={project.name}
-              label="Project name"
-              maxLength={PROJECT_LIMITS.nameChars}
-              className="w-full"
-              onDone={(name) => {
-                setRenaming(false);
-                if (name && name !== project.name) void updateProject(project.id, { name });
-              }}
-            />
-          ) : (
-            <div
-              className={`flex h-8 items-center rounded-control text-sm transition-colors duration-(--duration-fast) ${current ? 'bg-surface text-fg' : 'text-fg-2 hover:bg-raised hover:text-fg'}`}
+      <ContextMenuArea
+        entries={entries}
+        finalFocus={finalFocus}
+        className="group relative data-popup-open:[&>div:first-child]:bg-raised"
+      >
+        {renaming ? (
+          <RenameField
+            title={project.name}
+            label="Project name"
+            maxLength={PROJECT_LIMITS.nameChars}
+            className="w-full"
+            onDone={(name) => {
+              setRenaming(false);
+              if (name && name !== project.name) void updateProject(project.id, { name });
+            }}
+          />
+        ) : (
+          <div
+            className={`flex h-8 items-center rounded-control text-sm transition-colors duration-(--duration-fast) ${current ? 'bg-surface text-fg' : 'text-fg-2 hover:bg-raised hover:text-fg'}`}
+          >
+            <button
+              type="button"
+              onClick={toggle}
+              aria-expanded={expanded}
+              aria-label={`${expanded ? 'Collapse' : 'Expand'} ${project.name}`}
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-control text-muted hover:text-fg"
             >
-              <button
-                type="button"
-                onClick={toggle}
-                aria-expanded={expanded}
-                aria-label={`${expanded ? 'Collapse' : 'Expand'} ${project.name}`}
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-control text-muted hover:text-fg"
-              >
-                <span className="group-hover:hidden">{expanded ? <FolderOpen {...ICON} /> : <Folder {...ICON} />}</span>
-                <ChevronRight
-                  {...ICON}
-                  className={`hidden transition-transform duration-(--duration-fast) group-hover:block ${expanded ? 'rotate-90' : ''}`}
-                />
-              </button>
-              <button
-                type="button"
-                onClick={open}
-                aria-current={current ? 'page' : undefined}
-                className="flex h-8 min-w-0 flex-1 items-center pr-16 text-left"
-              >
-                <span className="truncate">{project.name}</span>
-              </button>
-            </div>
-          )}
-          {!renaming && (
-            <div className="absolute top-0.5 right-0.5 flex items-center">
-              <IconButton
-                label={`New chat in ${project.name}`}
-                size="sm"
-                tooltip={false}
-                onClick={() => newChatIn(project.id)}
-                className={`opacity-0 focus-visible:opacity-100 group-hover:opacity-100 ${current ? 'hover:bg-surface-3' : ''}`}
-              >
-                <SquarePen {...ICON_SM} />
-              </IconButton>
-              <MenuRoot>
-                <MenuTrigger
-                  render={
-                    <IconButton
-                      label={`Actions for ${project.name}`}
-                      size="sm"
-                      tooltip={false}
-                      className={`opacity-0 focus-visible:opacity-100 group-hover:opacity-100 data-popup-open:opacity-100 ${current ? 'hover:bg-surface-3' : ''}`}
-                    >
-                      <Ellipsis {...ICON} />
-                    </IconButton>
-                  }
-                />
-                <MenuContent finalFocus={finalFocus}>{items}</MenuContent>
-              </MenuRoot>
-            </div>
-          )}
-        </ContextMenuTrigger>
-        <ContextMenuContent finalFocus={finalFocus}>{items}</ContextMenuContent>
-      </ContextMenuRoot>
+              <span className="group-hover:hidden">{expanded ? <FolderOpen {...ICON} /> : <Folder {...ICON} />}</span>
+              <ChevronRight
+                {...ICON}
+                className={`hidden transition-transform duration-(--duration-fast) group-hover:block ${expanded ? 'rotate-90' : ''}`}
+              />
+            </button>
+            <button
+              type="button"
+              onClick={open}
+              aria-current={current ? 'page' : undefined}
+              className="flex h-8 min-w-0 flex-1 items-center pr-16 text-left"
+            >
+              <span className="truncate">{project.name}</span>
+            </button>
+          </div>
+        )}
+        {!renaming && (
+          <div className="absolute top-0.5 right-0.5 flex items-center">
+            <IconButton
+              label={`New chat in ${project.name}`}
+              size="sm"
+              tooltip={false}
+              onClick={() => newChatIn(project.id)}
+              className={`opacity-0 focus-visible:opacity-100 group-hover:opacity-100 ${current ? 'hover:bg-surface-3' : ''}`}
+            >
+              <SquarePen {...ICON_SM} />
+            </IconButton>
+            <MenuButton
+              entries={entries}
+              finalFocus={finalFocus}
+              label={`Actions for ${project.name}`}
+              size="sm"
+              tooltip={false}
+              className={`opacity-0 focus-visible:opacity-100 group-hover:opacity-100 data-popup-open:opacity-100 ${current ? 'hover:bg-surface-3' : ''}`}
+            >
+              <Ellipsis {...ICON} />
+            </MenuButton>
+          </div>
+        )}
+      </ContextMenuArea>
       {expanded && <ProjectChats projectId={project.id} />}
       <DeleteProjectDialog project={project} open={confirmingDelete} onOpenChange={setConfirmingDelete} />
     </div>
@@ -527,23 +502,18 @@ function SealedRow({ item }: { item: SealedChatSummary }) {
     if (route.name === 'chat' && route.chatId === item.id) void openSealed(item.id);
   };
 
-  const items = (
-    <>
-      <MenuItem onClick={show}>
-        <LockOpen {...ICON} />
-        Open
-      </MenuItem>
-      <MenuSeparator />
-      <MenuItem tone="danger" onClick={() => setConfirmingDelete(true)}>
-        <Trash2 {...ICON} />
-        Delete…
-      </MenuItem>
-    </>
-  );
+  const entries: MenuEntry[] = [
+    { label: 'Open', icon: LockOpen, onSelect: show },
+    'separator',
+    { label: 'Delete…', icon: Trash2, tone: 'danger', onSelect: () => setConfirmingDelete(true) },
+  ];
 
   return (
-    <ContextMenuRoot>
-      <ContextMenuTrigger className="group relative data-popup-open:[&>button]:bg-raised data-popup-open:[&>button]:text-fg">
+    <>
+      <ContextMenuArea
+        entries={entries}
+        className="group relative data-popup-open:[&>button]:bg-raised data-popup-open:[&>button]:text-fg"
+      >
         <button
           type="button"
           onClick={show}
@@ -567,26 +537,19 @@ function SealedRow({ item }: { item: SealedChatSummary }) {
               aria-label="Writing a reply"
             />
           )}
-          <MenuRoot>
-            <MenuTrigger
-              render={
-                <IconButton
-                  label="Actions for this sealed chat"
-                  size="sm"
-                  tooltip={false}
-                  className={`absolute inset-0 opacity-0 focus-visible:opacity-100 group-hover:opacity-100 data-popup-open:opacity-100 ${current ? 'hover:bg-surface-3' : ''}`}
-                >
-                  <Ellipsis {...ICON} />
-                </IconButton>
-              }
-            />
-            <MenuContent>{items}</MenuContent>
-          </MenuRoot>
+          <MenuButton
+            entries={entries}
+            label="Actions for this sealed chat"
+            size="sm"
+            tooltip={false}
+            className={`absolute inset-0 opacity-0 focus-visible:opacity-100 group-hover:opacity-100 data-popup-open:opacity-100 ${current ? 'hover:bg-surface-3' : ''}`}
+          >
+            <Ellipsis {...ICON} />
+          </MenuButton>
         </div>
-      </ContextMenuTrigger>
-      <ContextMenuContent>{items}</ContextMenuContent>
+      </ContextMenuArea>
       <DeleteSealedDialog chatId={item.id} open={confirmingDelete} onOpenChange={setConfirmingDelete} />
-    </ContextMenuRoot>
+    </>
   );
 }
 
@@ -596,6 +559,7 @@ function ChatRow({ chat, indent = false }: { chat: ChatSummary; indent?: boolean
   const [renaming, setRenaming] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [confirmingSeal, setConfirmingSeal] = useState(false);
+  const move = useMoveToProject(chat);
   // Choosing Rename moves focus into the field, so the menu must not hand it back to its trigger.
   const renameChosen = useRef(false);
 
@@ -604,32 +568,23 @@ function ChatRow({ chat, indent = false }: { chat: ChatSummary; indent?: boolean
     setRenaming(true);
   };
 
-  const items = (
-    <>
-      <MenuItem onClick={startRename}>
-        <Pencil {...ICON} />
-        Rename
-      </MenuItem>
-      <MenuItem onClick={() => void updateChat(chat.id, { starred: !chat.starred })}>
-        {chat.starred ? <StarOff {...ICON} /> : <Star {...ICON} />}
-        {chat.starred ? 'Unstar' : 'Star'}
-      </MenuItem>
-      <MoveToProject chat={chat} />
-      <MenuItem onClick={() => void archiveChat(chat.id, !chat.archived)}>
-        {chat.archived ? <ArchiveRestore {...ICON} /> : <Archive {...ICON} />}
-        {chat.archived ? 'Unarchive' : 'Archive'}
-      </MenuItem>
-      <MenuItem onClick={() => setConfirmingSeal(true)}>
-        <Lock {...ICON} />
-        Seal chat…
-      </MenuItem>
-      <MenuSeparator />
-      <MenuItem tone="danger" onClick={() => setConfirmingDelete(true)}>
-        <Trash2 {...ICON} />
-        Delete…
-      </MenuItem>
-    </>
-  );
+  const entries: MenuEntry[] = [
+    { label: 'Rename', icon: Pencil, onSelect: startRename },
+    {
+      label: chat.starred ? 'Unstar' : 'Star',
+      icon: chat.starred ? StarOff : Star,
+      onSelect: () => void updateChat(chat.id, { starred: !chat.starred }),
+    },
+    ...(move ? [move] : []),
+    {
+      label: chat.archived ? 'Unarchive' : 'Archive',
+      icon: chat.archived ? ArchiveRestore : Archive,
+      onSelect: () => void archiveChat(chat.id, !chat.archived),
+    },
+    { label: 'Seal chat…', icon: Lock, onSelect: () => setConfirmingSeal(true) },
+    'separator',
+    { label: 'Delete…', icon: Trash2, tone: 'danger', onSelect: () => setConfirmingDelete(true) },
+  ];
   const finalFocus = () => {
     const skip = renameChosen.current;
     renameChosen.current = false;
@@ -637,8 +592,12 @@ function ChatRow({ chat, indent = false }: { chat: ChatSummary; indent?: boolean
   };
 
   return (
-    <ContextMenuRoot>
-      <ContextMenuTrigger className="group relative data-popup-open:[&>button]:bg-raised data-popup-open:[&>button]:text-fg">
+    <>
+      <ContextMenuArea
+        entries={entries}
+        finalFocus={finalFocus}
+        className="group relative data-popup-open:[&>button]:bg-raised data-popup-open:[&>button]:text-fg"
+      >
         {renaming ? (
           <RenameField
             title={chat.title}
@@ -667,25 +626,19 @@ function ChatRow({ chat, indent = false }: { chat: ChatSummary; indent?: boolean
                 aria-label="Writing a reply"
               />
             )}
-            <MenuRoot>
-              <MenuTrigger
-                render={
-                  <IconButton
-                    label={`Actions for ${chat.title}`}
-                    size="sm"
-                    tooltip={false}
-                    className={`absolute inset-0 opacity-0 focus-visible:opacity-100 group-hover:opacity-100 data-popup-open:opacity-100 ${current ? 'hover:bg-surface-3' : ''}`}
-                  >
-                    <Ellipsis {...ICON} />
-                  </IconButton>
-                }
-              />
-              <MenuContent finalFocus={finalFocus}>{items}</MenuContent>
-            </MenuRoot>
+            <MenuButton
+              entries={entries}
+              finalFocus={finalFocus}
+              label={`Actions for ${chat.title}`}
+              size="sm"
+              tooltip={false}
+              className={`absolute inset-0 opacity-0 focus-visible:opacity-100 group-hover:opacity-100 data-popup-open:opacity-100 ${current ? 'hover:bg-surface-3' : ''}`}
+            >
+              <Ellipsis {...ICON} />
+            </MenuButton>
           </div>
         )}
-      </ContextMenuTrigger>
-      <ContextMenuContent finalFocus={finalFocus}>{items}</ContextMenuContent>
+      </ContextMenuArea>
       <ConfirmDialog
         open={confirmingDelete}
         onOpenChange={setConfirmingDelete}
@@ -695,7 +648,7 @@ function ChatRow({ chat, indent = false }: { chat: ChatSummary; indent?: boolean
         onConfirm={() => deleteChat(chat.id)}
       />
       <SealDialog chat={chat} open={confirmingSeal} onOpenChange={setConfirmingSeal} />
-    </ContextMenuRoot>
+    </>
   );
 }
 

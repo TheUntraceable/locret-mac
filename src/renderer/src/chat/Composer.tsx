@@ -283,7 +283,7 @@ export function Composer({ chatId, chat }: { chatId: Id | null; chat: Chat | nul
                 type="button"
                 aria-label="Stop"
                 onClick={stop}
-                className="no-drag ml-1 flex size-8 items-center justify-center rounded-full bg-accent text-accent-fg hover:bg-fg/90"
+                className="no-drag ml-1 flex size-8 items-center justify-center rounded-full bg-accent text-accent-fg hover:bg-accent/90"
               >
                 <Square size={11} strokeWidth={0} fill="currentColor" aria-hidden />
               </button>
@@ -295,7 +295,7 @@ export function Composer({ chatId, chat }: { chatId: Id | null; chat: Chat | nul
                 aria-label="Send"
                 disabled={!canSend}
                 onClick={() => void submit()}
-                className="no-drag ml-1 flex size-8 items-center justify-center rounded-full bg-accent text-accent-fg transition-colors duration-(--duration-fast) hover:bg-fg/90 disabled:bg-surface-3 disabled:text-faint"
+                className="no-drag ml-1 flex size-8 items-center justify-center rounded-full bg-accent text-accent-fg transition-colors duration-(--duration-fast) hover:bg-accent/90 disabled:bg-surface-3 disabled:text-faint"
               >
                 <ArrowUp size={17} strokeWidth={2} aria-hidden />
               </button>

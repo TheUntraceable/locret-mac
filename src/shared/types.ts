@@ -136,7 +136,33 @@ export interface Settings {
   sidebarCollapsed?: boolean;
   /** Projects shown open in the sidebar, kept for the same reason; random ids that say nothing of their contents. */
   expandedProjects?: Id[];
+  /** Absent means 'locret'. 'macos' borrows the system's sidebar material, typefaces, accent colour and menus. */
+  appearance?: Appearance;
 }
+
+export const APPEARANCES = ['locret', 'macos'] as const;
+export type Appearance = (typeof APPEARANCES)[number];
+
+// Native menus: the renderer describes one, main shows it with the system's own menu.
+
+export type NativeMenuEntry =
+  | { type: 'item'; id: string; label: string; enabled?: boolean; checked?: boolean }
+  | { type: 'submenu'; label: string; enabled?: boolean; items: NativeMenuEntry[] }
+  | { type: 'separator' };
+
+export interface NativeMenuRequest {
+  items: NativeMenuEntry[];
+  /** Window coordinates of the menu's top left; absent means at the pointer. */
+  at?: { x: number; y: number };
+}
+
+/** What main accepts. Labels include project names, so they are allowed to be as long as one. */
+export const NATIVE_MENU_LIMITS = {
+  items: 120,
+  labelChars: 100,
+  idChars: 16,
+  depth: 2,
+} as const;
 
 // Models and downloads (installed list and files are unencrypted by design)
 

@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useLayoutEffect } from 'react';
 import { ChatView } from '../chat/ChatView';
 import { ConfirmDialog } from '../components/ui/dialog';
 import { on } from '../ipc';
@@ -11,7 +11,7 @@ import { discardIncognito, incognito, stayIncognito } from '../state/incognito';
 import { generationFor } from '../state/live';
 import { replyQueue } from '../state/queue';
 import { loadSession, subscribeToMain } from '../state/session';
-import { settings } from '../state/settings';
+import { settings, useAppearance } from '../state/settings';
 import { leaveScreen, navigate, ui } from '../state/ui';
 import { ACTIONS, APP_COMMANDS } from './commands';
 import { SearchPalette } from './SearchPalette';
@@ -42,6 +42,13 @@ export default function Shell() {
   const collapsed = useStore(ui, (state) => state.sidebarCollapsed);
   // The sidebar's state is a setting, so the layout waits for settings rather than jump once they come.
   const laidOut = useStore(settings, (state) => state.status !== 'loading');
+  const appearance = useAppearance();
+
+  // Before the shell's first paint, so it never shows in the wrong appearance. The page reloads on every
+  // lock, which takes this off again.
+  useLayoutEffect(() => {
+    document.documentElement.dataset.appearance = appearance;
+  }, [appearance]);
 
   useEffect(() => {
     const unsubscribe = subscribeToMain();
@@ -60,7 +67,7 @@ export default function Shell() {
 
   if (!laidOut) return null;
   return (
-    <div className="flex h-full">
+    <div data-shell className="flex h-full">
       {!collapsed && <Sidebar />}
       <main className="@container flex min-w-0 flex-1 flex-col">
         {route.name === 'chat' && <ChatView chatId={route.chatId} projectId={route.projectId ?? null} />}

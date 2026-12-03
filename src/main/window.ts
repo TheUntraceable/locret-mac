@@ -1,6 +1,16 @@
 import { isAbsolute, join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { app, BrowserWindow, net, protocol, type Session, session, type WebFrameMain } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  net,
+  protocol,
+  type Session,
+  session,
+  systemPreferences,
+  type WebFrameMain,
+} from 'electron';
+import { SYSTEM_FONTS } from '../shared/system-fonts';
 
 const APP_HOST = 'locret';
 // No "persist:" prefix: the renderer's storage, cache and cookies live in memory and never reach disk.
@@ -40,6 +50,8 @@ export function prepareRendererSession(): Session {
 
   ses.protocol.handle('app', (request) => {
     const url = new URL(request.url);
+    const systemFont = isAppUrl(url) ? SYSTEM_FONTS.get(url.pathname) : undefined;
+    if (systemFont) return net.fetch(pathToFileURL(systemFont).toString());
     const path = join(RENDERER_ROOT, decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname));
     const inside = relative(RENDERER_ROOT, path);
     if (!isAppUrl(url) || inside.startsWith('..') || isAbsolute(inside)) {
@@ -97,6 +109,74 @@ export function isMainFrameOf(window: BrowserWindow | null, frame: WebFrameMain 
     frame.routingId === main.routingId &&
     (dev ? url.origin === dev.origin : isAppUrl(url))
   );
+}
+
+/**
+ * The macOS appearance shows the system's sidebar material through the parts of the page left
+ * transparent. Only while the vault is open: whatever the setting, the window is opaque black before
+ * a lock replaces the renderer, so neither the gap until the lock screen paints nor the lock screen
+ * itself shows any of it.
+ */
+export function setTranslucent(window: BrowserWindow, translucent: boolean): void {
+  window.setVibrancy(translucent ? 'sidebar' : null);
+  window.setBackgroundColor(translucent ? '#00000000' : '#000000');
+}
+
+/**
+ * The system accent colour as CSS variables, which styles.css uses only in the macOS appearance.
+ * Chromium's `AccentColor` is its own fixed blue, not the owner's choice, so main puts the colour in
+ * every page it loads, and again whenever it changes in System Settings.
+ */
+export function shareAccentColour(window: BrowserWindow): void {
+  const contents = window.webContents;
+  let sheet: string | null = null;
+  const apply = async () => {
+    const previous = sheet;
+    sheet = await contents.insertCSS(
+      accentCss(systemPreferences.getAccentColor(), systemPreferences.getColor('selected-text-background')),
+    );
+    if (previous) await contents.removeInsertedCSS(previous);
+  };
+  // One at a time: a colour change arrives as both notifications at once, and two overlapping runs would
+  // each leave a sheet behind. A page that is being replaced gets the colours when the next one is ready.
+  let last = Promise.resolve();
+  const update = () => {
+    last = last.then(apply).catch(() => {});
+  };
+  contents.on('dom-ready', () => {
+    sheet = null;
+    update();
+  });
+  const subscriptions = ['AppleColorPreferencesChangedNotification', 'AppleAquaColorVariantChanged'].map((name) =>
+    systemPreferences.subscribeNotification(name, update),
+  );
+  window.once('closed', () => {
+    for (const id of subscriptions) systemPreferences.unsubscribeNotification(id);
+  });
+}
+
+function accentCss(accent: string, selection: string): string {
+  const [r, g, b] = rgb(accent);
+  const linear = (channel: number) => {
+    const c = channel / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  const luminance = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+  // White while it keeps 3:1 against the accent, as on the system's own buttons; dark text on the
+  // lightest accents (yellow, orange, green), where white would not read.
+  const fg = 1.05 / (luminance + 0.05) >= 3 ? '#ffffff' : '#18181b';
+  return `:root { --system-accent: rgb(${r} ${g} ${b}); --system-accent-fg: ${fg}; --system-selection: rgb(${rgb(selection).join(' ')}); }`;
+}
+
+/** Electron gives system colours as RRGGBBAA, with or without a leading #; both of these are opaque. */
+function rgb(hex: string): [number, number, number] {
+  const match = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})(?:[0-9a-f]{2})?$/i.exec(hex);
+  if (!match) throw new Error(`Unexpected system colour ${hex}`);
+  return [
+    Number.parseInt(match[1] ?? '', 16),
+    Number.parseInt(match[2] ?? '', 16),
+    Number.parseInt(match[3] ?? '', 16),
+  ];
 }
 
 /**

@@ -24,6 +24,7 @@ import type {
   MessagePathPage,
   ModelKind,
   ModelRuntimeState,
+  NativeMenuRequest,
   Page,
   Project,
   ProjectChanged,
@@ -81,6 +82,9 @@ export interface RequestMap {
 
   'settings:get': Request<undefined, Settings>;
   'settings:update': Request<Partial<Settings>, Settings>;
+
+  /** Shows a system menu over the window until the owner picks from it or dismisses it; null when dismissed. */
+  'menu:popup': Request<NativeMenuRequest, string | null>;
 
   'system:info': Request<undefined, SystemInfo>;
 
@@ -216,6 +220,7 @@ export const REQUEST_CHANNELS = Object.keys({
   'recovery:recover': 1,
   'settings:get': 1,
   'settings:update': 1,
+  'menu:popup': 1,
   'system:info': 1,
   'models:resolve': 1,
   'models:list': 1,

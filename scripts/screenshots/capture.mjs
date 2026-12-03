@@ -3,7 +3,7 @@
 // the top level of an ES module main deadlocks Electron.
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { app, BrowserWindow } from 'electron';
+import { app, BrowserWindow, nativeImage } from 'electron';
 import { scenarios } from './scenarios.mjs';
 
 const options = JSON.parse(process.env.LOCRET_SHOTS ?? '{}');
@@ -28,7 +28,8 @@ async function run() {
         height,
         useContentSize: true,
         show: false,
-        backgroundColor: '#000000',
+        // A window the page can be seen through, as the macOS appearance's is (see png below).
+        backgroundColor: scenario.windowBackground ? '#00000000' : '#000000',
         webPreferences: {
           offscreen: { deviceScaleFactor: options.scale },
           backgroundThrottling: false,
@@ -43,7 +44,10 @@ async function run() {
         if (event.level === 'error') consoleErrors.push(event.message);
       });
       try {
-        const page = makePage(window, (suffix) => join(options.out, `${scenario.name}--${sizeName}--${suffix}.png`));
+        const png = async () => behind(await window.webContents.capturePage(), scenario.windowBackground);
+        const page = makePage(window, png, (suffix) =>
+          join(options.out, `${scenario.name}--${sizeName}--${suffix}.png`),
+        );
         // An offscreen window is never the key window, so focus rings would never paint and the page
         // would think it is in the background; Chromium can be told to behave as if the page had focus.
         // Set before loading, as a real window is focused when the page starts; the debugger answers
@@ -62,8 +66,7 @@ async function run() {
         await page.wait(scenario.settle ?? 700);
         await scenario.steps?.(page);
         await page.wait(400);
-        const image = await window.webContents.capturePage();
-        writeFileSync(join(options.out, `${scenario.name}--${sizeName}.png`), image.toPNG());
+        writeFileSync(join(options.out, `${scenario.name}--${sizeName}.png`), await png());
         console.log(
           `  ${scenario.name} @ ${sizeName}${consoleErrors.length ? `  (console errors: ${consoleErrors.join(' | ')})` : ''}`,
         );
@@ -91,7 +94,24 @@ async function load(window, url) {
   }
 }
 
-function makePage(window, shotPath) {
+/** The capture laid over `color`, which stands for whatever is behind a transparent window. */
+function behind(image, color) {
+  if (!color) return image.toPNG();
+  const [r, g, b] = [1, 3, 5].map((at) => Number.parseInt(color.slice(at, at + 2), 16));
+  const bitmap = image.toBitmap({ scaleFactor: options.scale });
+  // BGRA with premultiplied alpha.
+  for (let i = 0; i < bitmap.length; i += 4) {
+    const rest = 255 - bitmap[i + 3];
+    bitmap[i] += Math.round((b * rest) / 255);
+    bitmap[i + 1] += Math.round((g * rest) / 255);
+    bitmap[i + 2] += Math.round((r * rest) / 255);
+    bitmap[i + 3] = 255;
+  }
+  const { width, height } = image.getSize(options.scale);
+  return nativeImage.createFromBitmap(bitmap, { width, height, scaleFactor: options.scale }).toPNG();
+}
+
+function makePage(window, png, shotPath) {
   const contents = window.webContents;
   const js = (code) => contents.executeJavaScript(code, true);
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -204,7 +224,7 @@ function makePage(window, shotPath) {
     waitFor,
     filmstrip,
     async shot(suffix) {
-      writeFileSync(shotPath(suffix), (await contents.capturePage()).toPNG());
+      writeFileSync(shotPath(suffix), await png());
     },
     click: (target) => mouse(target),
     rightClick: (target) => mouse(target, 'right'),

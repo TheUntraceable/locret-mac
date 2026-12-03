@@ -171,6 +171,8 @@ export async function installMock(params: URLSearchParams): Promise<void> {
     recallEnabled: true,
     // `expanded=proj-garden,proj-work` opens those projects in the sidebar.
     expandedProjects: (params.get('expanded') ?? '').split(',').filter(Boolean),
+    // `appearance=macos` starts in the macOS appearance.
+    ...(params.get('appearance') === 'macos' ? { appearance: 'macos' } : {}),
   };
   let runtime: ModelRuntimeState = settings.defaultModelId
     ? { status: 'loaded', modelId: settings.defaultModelId, contextLength: 16_384, error: null }
@@ -852,6 +854,8 @@ export async function installMock(params: URLSearchParams): Promise<void> {
       emit('settings:changed', settings);
       return settings;
     },
+    // Offscreen there is no system menu to show; it is as if each one were dismissed.
+    'menu:popup': () => null,
     'system:info': () => ({ chip: 'Apple M3 Pro', totalMemoryBytes: MEMORY_BYTES, freeDiskBytes: 412 * GB }),
 
     'models:resolve': async ({ input }) => {
@@ -1361,6 +1365,12 @@ export async function installMock(params: URLSearchParams): Promise<void> {
       return () => set.delete(listener as (payload: never) => void);
     },
   };
+
+  // What main puts in every page (window.ts): the system accent, here the default blue.
+  const root = document.documentElement.style;
+  root.setProperty('--system-accent', 'rgb(0 122 255)');
+  root.setProperty('--system-accent-fg', '#ffffff');
+  root.setProperty('--system-selection', 'rgb(63 99 139)');
 
   window.locret = api;
   window.__locretMock = {

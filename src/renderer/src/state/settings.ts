@@ -1,7 +1,7 @@
-import type { Settings } from '../../../shared/types';
+import type { Appearance, Settings } from '../../../shared/types';
 import { toast } from '../components/ui/toast';
 import { call, errorMessage } from '../ipc';
-import { createStore } from '../lib/store';
+import { createStore, useStore } from '../lib/store';
 import type { Loadable } from './models';
 import { restoreExpandedProjects, restoreSidebar } from './ui';
 
@@ -19,6 +19,9 @@ export async function loadSettings() {
 }
 
 export const setSettings = (value: Settings) => settings.set({ status: 'ready', value });
+
+export const useAppearance = (): Appearance =>
+  useStore(settings, (state) => (state.status === 'ready' && state.value.appearance) || 'locret');
 
 export async function updateSettings(patch: Partial<Settings>) {
   const before = settings.get();

@@ -34,6 +34,14 @@ describe('settings', () => {
     expect(() => new SettingsStore(path).update({ sidebarCollapsed: 'yes' })).toThrow();
   });
 
+  it('keeps the appearance across launches, absent until one is chosen', () => {
+    const path = join(tempDir(), 'settings.json');
+    expect(new SettingsStore(path).get().appearance).toBeUndefined();
+    new SettingsStore(path).update({ appearance: 'macos' });
+    expect(new SettingsStore(path).get().appearance).toBe('macos');
+    expect(() => new SettingsStore(path).update({ appearance: 'light' })).toThrow();
+  });
+
   it('keeps valid fields from a damaged file', () => {
     const path = join(tempDir(), 'settings.json');
     writeFileSync(path, JSON.stringify({ autoLockMinutes: 15, recallEnabled: 'garbage' }));

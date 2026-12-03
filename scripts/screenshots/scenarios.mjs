@@ -34,6 +34,49 @@ const makeShares = async (page) => {
   await page.wait(700);
 };
 
+// Offscreen windows have no vibrancy, so the macOS appearance's transparent sidebar would capture as
+// nothing; capture.mjs lays it over this instead. It stands in for the dark sidebar material: its colour
+// in a capture of a real window on this Mac, inactive (active, it blurs whatever is behind the window).
+const SIDEBAR_MATERIAL = '#454546';
+
+// Scenes taken in the macOS appearance and, for comparison, the same scenes in the Locret one.
+const APPEARANCE_SCENES = [
+  { name: 'home', query: 'projects=some&expanded=proj-garden&sealed=some', settle: 1200 },
+  {
+    name: 'long-reply',
+    steps: async (page) => {
+      await openChat('Explain the Fourier transform properly')(page);
+      await page.js(
+        `document.querySelector('[data-message-id="chat-markdown-a1"]').scrollIntoView({ block: 'start' })`,
+      );
+    },
+  },
+  { name: 'settings-general', steps: (page) => page.key(',', ['meta']) },
+  {
+    name: 'switch',
+    steps: async (page) => {
+      await page.key(',', ['meta']);
+      await page.click({ text: 'Search and recall', selector: '[role=tab]' });
+    },
+  },
+  {
+    name: 'primary-and-radios',
+    query: 'sealed=some',
+    steps: async (page) => {
+      await toRecovery(page);
+      await page.click({ text: 'Create…', selector: 'button' });
+    },
+  },
+  {
+    name: 'send-and-focus',
+    steps: async (page) => {
+      await openChat('Weeknight pasta for two')(page);
+      await page.type('Could I make it the night before?');
+      await page.js(`document.querySelector('[aria-label="Attach files"]').focus({ focusVisible: true })`);
+    },
+  },
+];
+
 export const scenarios = [
   {
     // The key turning while idle, a few seconds apart; the last is the scenario's own capture.
@@ -1001,6 +1044,15 @@ export const scenarios = [
       await page.wait(600);
     },
   },
+  ...APPEARANCE_SCENES.flatMap((scene) => [
+    { ...scene, name: `appearance-locret-${scene.name}` },
+    {
+      ...scene,
+      name: `appearance-macos-${scene.name}`,
+      query: `appearance=macos&${scene.query ?? ''}`,
+      windowBackground: SIDEBAR_MATERIAL,
+    },
+  ]),
   { name: 'backend-missing', query: 'fail=backend', settle: 1200 },
   {
     name: 'backend-missing-settings',

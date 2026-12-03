@@ -3,6 +3,7 @@ import { Trash2 } from 'lucide-react';
 import { type FormEvent, type ReactNode, useEffect, useId, useState } from 'react';
 import { version } from '../../../../package.json';
 import {
+  type Appearance,
   AUTO_LOCK_OPTIONS,
   type AutoLockMinutes,
   MEMORY_LIMITS,
@@ -139,6 +140,11 @@ const AUTO_LOCK = AUTO_LOCK_OPTIONS.map((minutes) => ({
   label: autoLockLabel(minutes),
 }));
 
+const APPEARANCE: { value: Appearance; label: string }[] = [
+  { value: 'locret', label: 'Locret' },
+  { value: 'macos', label: 'macOS' },
+];
+
 function General() {
   const state = useStore(settings, (s) => s);
   const installed = useChatModels();
@@ -167,6 +173,15 @@ function General() {
             options={installed.map((model) => ({ value: model.id, label: model.displayName }))}
             disabled={!value || installed.length === 0}
             onValueChange={(defaultModelId) => void updateSettings({ defaultModelId })}
+          />
+        </Row>
+        <Row label="Appearance" description="macOS uses the system’s sidebar, typefaces, accent colour and menus.">
+          <Select
+            label="Appearance"
+            value={value ? (value.appearance ?? 'locret') : null}
+            options={APPEARANCE}
+            disabled={!value}
+            onValueChange={(appearance) => void updateSettings({ appearance })}
           />
         </Row>
       </Group>

@@ -14,9 +14,9 @@ import type { Chat, Id, Project } from '../../../shared/types';
 import { Button, IconButton } from '../components/ui/button';
 import { ConfirmDialog } from '../components/ui/dialog';
 import { ICON, ICON_SM } from '../components/ui/icon';
-import { MenuContent, MenuItem, MenuRoot, MenuSeparator, MenuTrigger } from '../components/ui/menu';
+import { MenuButton } from '../components/ui/menu-entries';
 import { useStore } from '../lib/store';
-import { MoveToProject } from '../projects/MoveToProject';
+import { useMoveToProject } from '../projects/MoveToProject';
 import { HeaderBar } from '../shell/HeaderBar';
 import { RenameField } from '../shell/Sidebar';
 import { archiveChat, chats, deleteChat, updateChat } from '../state/chats';
@@ -182,6 +182,7 @@ function ChatHeader({
   const [confirmingSeal, setConfirmingSeal] = useState(false);
   const [confirmingUnseal, setConfirmingUnseal] = useState(false);
   const asking = useStore(sealed, (state) => state.asking !== null);
+  const move = useMoveToProject(chat);
 
   // Nothing about an incognito chat is kept, so it has no name, star or archive; once its first
   // message is sent it stays incognito. Nor is one ever in a project, so a new chat in one has no switch.
@@ -290,40 +291,27 @@ function ChatHeader({
               </IconButton>
             }
           />
-          <MenuRoot>
-            <MenuTrigger
-              render={
-                <IconButton label="More">
-                  <Ellipsis {...ICON} />
-                </IconButton>
-              }
-            />
-            <MenuContent align="end">
-              {locked ? (
-                <MenuItem onClick={() => setConfirmingUnseal(true)}>
-                  <LockOpen {...ICON} />
-                  Unseal…
-                </MenuItem>
-              ) : (
-                <>
-                  <MoveToProject chat={chat} />
-                  <MenuItem onClick={() => void archiveChat(chatId, !chat.archived)}>
-                    {chat.archived ? <ArchiveRestore {...ICON} /> : <Archive {...ICON} />}
-                    {chat.archived ? 'Unarchive' : 'Archive'}
-                  </MenuItem>
-                  <MenuItem onClick={() => setConfirmingSeal(true)}>
-                    <Lock {...ICON} />
-                    Seal chat…
-                  </MenuItem>
-                </>
-              )}
-              <MenuSeparator />
-              <MenuItem tone="danger" onClick={() => setConfirmingDelete(true)}>
-                <Trash2 {...ICON} />
-                Delete…
-              </MenuItem>
-            </MenuContent>
-          </MenuRoot>
+          <MenuButton
+            label="More"
+            align="end"
+            entries={[
+              ...(locked
+                ? [{ label: 'Unseal…', icon: LockOpen, onSelect: () => setConfirmingUnseal(true) }]
+                : [
+                    ...(move ? [move] : []),
+                    {
+                      label: chat.archived ? 'Unarchive' : 'Archive',
+                      icon: chat.archived ? ArchiveRestore : Archive,
+                      onSelect: () => void archiveChat(chatId, !chat.archived),
+                    },
+                    { label: 'Seal chat…', icon: Lock, onSelect: () => setConfirmingSeal(true) },
+                  ]),
+              'separator',
+              { label: 'Delete…', icon: Trash2, tone: 'danger', onSelect: () => setConfirmingDelete(true) },
+            ]}
+          >
+            <Ellipsis {...ICON} />
+          </MenuButton>
           {locked ? (
             <>
               <UnsealDialog chatId={chatId} open={confirmingUnseal} onOpenChange={setConfirmingUnseal} />

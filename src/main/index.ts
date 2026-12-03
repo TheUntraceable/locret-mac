@@ -7,11 +7,12 @@ import { ChatStore } from './chat/store';
 import { registerChatHandlers } from './chat-handlers';
 import { registerCoreHandlers } from './core-handlers';
 import { IpcRouter } from './ipc';
-import { installMenu } from './menu';
+import { installMenu, popupOn } from './menu';
 import { embeddingModelStatus, freeDiskBytes, registerModelHandlers } from './model-handlers';
 import { DownloadManager } from './models/downloads';
 import { HUGGING_FACE_ONLY } from './models/net';
 import { ModelRegistry } from './models/registry';
+import { NativeMenus } from './native-menu';
 import { bundledBinary, dataDirectory, INSECURE_DEV_KEY } from './paths';
 import { ensurePrivateDir } from './private-files';
 import { LlamaRuntime } from './runtime/llama-runtime';
@@ -25,7 +26,15 @@ import { type KeyAgreementProvider, SecureEnclaveKeyProvider } from './vault/key
 import { Recovery } from './vault/recovery';
 import { transferDialogs } from './vault/transfer-dialogs';
 import { Vault, vaultFiles } from './vault/vault';
-import { createMainWindow, isMainFrameOf, prepareRendererSession, registerAppScheme, resetRenderer } from './window';
+import {
+  createMainWindow,
+  isMainFrameOf,
+  prepareRendererSession,
+  registerAppScheme,
+  resetRenderer,
+  setTranslucent,
+  shareAccentColour,
+} from './window';
 
 const dataDir = dataDirectory();
 // Chromium's own files (and the single-instance lock) go under the data directory, never the real one in dev.
@@ -133,6 +142,8 @@ async function start(): Promise<void> {
     memories,
   });
   registerSearchHandlers(router, { search, memories });
+  const menus = new NativeMenus(popupOn(() => window));
+  router.handle('menu:popup', (request) => menus.popup(request));
   registerChatHandlers(router, {
     store: chats,
     incognito,
@@ -155,14 +166,28 @@ async function start(): Promise<void> {
   vault.onLock(() => search.onLock());
   vault.onLock(() => runtime.wipeConversationState());
   vault.onLock(() => recovery.onLock());
+  vault.onLock(() => menus.onLock());
   // Children outlive their parent on macOS; whatever way the main process ends, the servers end with it.
   process.once('exit', () => runtime.shutdown());
 
+  // Untouched until the macOS appearance first asks for it, so the Locret appearance's window stays as it was.
+  let translucent = false;
+  const applyAppearance = () => {
+    const next = vault.state === 'unlocked' && settings.get().appearance === 'macos';
+    if (!window || next === translucent) return;
+    translucent = next;
+    setTranslucent(window, next);
+  };
+
   router.attach(ipcMain);
-  settings.onChange((next) => router.emit('settings:changed', next));
+  settings.onChange((next) => {
+    applyAppearance();
+    router.emit('settings:changed', next);
+  });
   autoLock.start();
 
   vault.onStateChange((state) => {
+    applyAppearance();
     if (state === 'unlocked') {
       recovery.heal();
       autoLock.restart();
@@ -193,6 +218,8 @@ async function start(): Promise<void> {
   });
   // With no window-all-closed listener, closing the window quits, and quitting locks.
   window = createMainWindow(rendererSession);
+  shareAccentColour(window);
+  applyAppearance();
   window.on('closed', () => {
     window = null;
   });

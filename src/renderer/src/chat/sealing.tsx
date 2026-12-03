@@ -1,10 +1,10 @@
 import { Ellipsis, Lock, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import type { ChatSummary, Id } from '../../../shared/types';
-import { Button, IconButton } from '../components/ui/button';
+import { Button } from '../components/ui/button';
 import { ConfirmDialog } from '../components/ui/dialog';
 import { ICON, ICON_SM } from '../components/ui/icon';
-import { MenuContent, MenuItem, MenuRoot, MenuTrigger } from '../components/ui/menu';
+import { MenuButton } from '../components/ui/menu-entries';
 import { formatDateTime } from '../lib/format';
 import { useStore } from '../lib/store';
 import { HeaderBar } from '../shell/HeaderBar';
@@ -107,21 +107,13 @@ export function SealedChatClosed({ chatId }: { chatId: Id }) {
       <HeaderBar>
         <SealedPill />
         <div className="flex-1" />
-        <MenuRoot>
-          <MenuTrigger
-            render={
-              <IconButton label="More">
-                <Ellipsis {...ICON} />
-              </IconButton>
-            }
-          />
-          <MenuContent align="end">
-            <MenuItem tone="danger" onClick={() => setConfirmingDelete(true)}>
-              <Trash2 {...ICON} />
-              Delete…
-            </MenuItem>
-          </MenuContent>
-        </MenuRoot>
+        <MenuButton
+          label="More"
+          align="end"
+          entries={[{ label: 'Delete…', icon: Trash2, tone: 'danger', onSelect: () => setConfirmingDelete(true) }]}
+        >
+          <Ellipsis {...ICON} />
+        </MenuButton>
         <DeleteSealedDialog chatId={chatId} open={confirmingDelete} onOpenChange={setConfirmingDelete} />
       </HeaderBar>
       <div className="flex flex-1 items-center justify-center overflow-y-auto px-6 pb-[12vh]">

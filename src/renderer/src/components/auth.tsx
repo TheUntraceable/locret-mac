@@ -130,7 +130,7 @@ export function AuthLayout({
   // Over the shell, which mounts underneath the moment the vault opens and rises in as this clears.
   const words = mark.opening ? 'animate-recede' : 'animate-enter';
   return (
-    <div className="fixed inset-0 z-20 flex flex-col" inert={mark.opening}>
+    <div data-auth-screen className="fixed inset-0 z-20 flex flex-col" inert={mark.opening}>
       <TitleBar />
       <main className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-6 pb-4">
         <div className={`my-auto flex w-full flex-col items-center text-center ${wide ? 'max-w-104' : 'max-w-72'}`}>
