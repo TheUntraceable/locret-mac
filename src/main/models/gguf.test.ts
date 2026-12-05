@@ -29,11 +29,12 @@ describe('readGgufSummary', () => {
       contextLength: 262_144,
       isEmbedding: false,
       isProjector: false,
+      isAdapter: false,
       chatTemplate: '{% if enable_thinking %}<think>{% endif %}',
     });
   });
 
-  it('recognises embedding models by their pooling type and projectors by architecture', () => {
+  it('recognises embedding models by their pooling type, projectors by architecture and adapters by type', () => {
     const dir = tempDir();
     writeFileSync(
       join(dir, 'e.gguf'),
@@ -42,6 +43,8 @@ describe('readGgufSummary', () => {
     writeFileSync(join(dir, 'p.gguf'), ggufBytes({ 'general.architecture': 'clip', 'general.type': 'mmproj' }));
     expect(readGgufSummary(join(dir, 'e.gguf'))).toMatchObject({ isEmbedding: true, contextLength: null });
     expect(readGgufSummary(join(dir, 'p.gguf'))).toMatchObject({ isProjector: true, isEmbedding: false });
+    writeFileSync(join(dir, 'a.gguf'), ggufBytes({ 'general.architecture': 'qwen35', 'general.type': 'adapter' }));
+    expect(readGgufSummary(join(dir, 'a.gguf'))).toMatchObject({ isAdapter: true, isProjector: false });
   });
 
   it('rejects files that are not GGUF or are cut short', () => {

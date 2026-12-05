@@ -7,6 +7,8 @@ import {
   type Download,
   type HfGgufFile,
   type HfRepoListing,
+  type HfResolveResult,
+  type HfSignInState,
   type InstalledModel,
   type ModelFit,
 } from '../../../shared/types';
@@ -22,13 +24,18 @@ import { formatBytes, formatContext, formatMemory, formatSpeed, formatTimeLeft }
 import { useStore } from '../lib/store';
 import { HeaderBar } from '../shell/HeaderBar';
 import {
+  cancelSignIn,
   deleteModel,
   downloadAction,
   loadDownloads,
+  loadHfAccount,
   loadInstalled,
   loadModel,
   loadSearchStatus,
   models,
+  openHfPage,
+  signOut,
+  startSignIn,
   unloadModel,
   upsertDownload,
 } from '../state/models';
@@ -53,6 +60,7 @@ export function ModelsScreen() {
               ` This one has an ${system.chip}, ${formatMemory(system.totalMemoryBytes)} of memory and ${formatBytes(system.freeDiskBytes)} free.`}
           </p>
           <AddModel />
+          <HfAccountSection />
           <Downloads />
           {searchModelFirst && <SearchModel />}
           <Installed />
@@ -85,22 +93,32 @@ const FIT: Record<ModelFit, { label: string; tone: 'success' | 'neutral' | 'warn
 function AddModel() {
   const [input, setInput] = useState('');
   const [state, setState] = useState<
-    | { status: 'idle' }
-    | { status: 'looking' }
-    | { status: 'found'; listing: HfRepoListing }
-    | { status: 'error'; error: string }
+    { status: 'idle' } | { status: 'looking' } | HfResolveResult | { status: 'error'; error: string }
   >({ status: 'idle' });
+  const signedIn = useStore(models, (state) => state.hfAccount?.signedIn ?? false);
 
-  const find = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!input.trim()) return;
+  const lookUp = async () => {
     setState({ status: 'looking' });
     try {
-      setState({ status: 'found', listing: await call('models:resolve', { input: input.trim() }) });
+      const result = await call('models:resolve', { input: input.trim() });
+      setState(result);
+      // Main drops a sign-in Hugging Face no longer accepts; the account section should say so.
+      if (result.status === 'gated') void loadHfAccount();
     } catch (error) {
       setState({ status: 'error', error: errorMessage(error) });
     }
   };
+
+  const find = (event: FormEvent) => {
+    event.preventDefault();
+    if (input.trim()) void lookUp();
+  };
+
+  const waitingForSignIn = state.status === 'gated' && state.access === 'sign-in';
+  // biome-ignore lint/correctness/useExhaustiveDependencies: looks again only when a sign-in lands while it waits for one
+  useEffect(() => {
+    if (signedIn && waitingForSignIn) void lookUp();
+  }, [signedIn]);
 
   return (
     <Section title="Add a model">
@@ -122,6 +140,7 @@ function AddModel() {
       <p id="model-link-help" className={`mt-2 text-sm ${state.status === 'error' ? 'text-danger-fg' : 'text-faint'}`}>
         {state.status === 'error' ? state.error : 'A repository link, a link to one .gguf file, or just user/repo.'}
       </p>
+      {state.status === 'gated' && <Gated repoId={state.repoId} access={state.access} />}
       {state.status === 'found' && (
         <Listing
           key={state.listing.repoId}
@@ -215,6 +234,133 @@ function Listing({ listing, onStarted }: { listing: HfRepoListing; onStarted: ()
         <Button size="sm" disabled={!file || starting} onClick={() => void start()}>
           {starting ? 'Starting…' : 'Download'}
         </Button>
+      </div>
+    </div>
+  );
+}
+
+function Gated({ repoId, access }: { repoId: string; access: 'sign-in' | 'no-access' }) {
+  const waiting = useStore(models, (state) => state.hfSignIn?.status === 'waiting');
+  return (
+    <div className="mt-4 rounded-card border border-border bg-surface px-4 py-3.5">
+      <p className="font-medium text-fg text-sm">{repoId}</p>
+      {access === 'sign-in' ? (
+        <p className="mt-1 text-muted text-sm">
+          This model is gated: Hugging Face only lets signed-in accounts that accepted its terms download it.
+          {waiting && ' Finish signing in below and Locret will look again.'}
+        </p>
+      ) : (
+        <p className="mt-1 text-muted text-sm">
+          Your Hugging Face account doesn’t have access to this model yet. Accept its terms on the model page, then
+          press Find again.
+        </p>
+      )}
+      <div className="mt-3 flex gap-2">
+        {access === 'sign-in' && !waiting && (
+          <Button size="sm" onClick={() => void startSignIn()}>
+            Sign in with Hugging Face
+          </Button>
+        )}
+        <Button
+          variant={access === 'sign-in' ? 'ghost' : 'secondary'}
+          size="sm"
+          onClick={() => void openHfPage({ page: 'repo', repoId })}
+        >
+          Open model page
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function HfAccountSection() {
+  const account = useStore(models, (state) => state.hfAccount);
+  const signIn = useStore(models, (state) => state.hfSignIn);
+  const [justSignedOut, setJustSignedOut] = useState(false);
+  if (!account) return null;
+
+  if (signIn?.status === 'waiting') {
+    return (
+      <Section title="Hugging Face account">
+        <SignInCode signIn={signIn} />
+      </Section>
+    );
+  }
+  const ended = signIn && signIn.status !== 'signed-in' ? signInEnded(signIn) : null;
+  return (
+    <Section title="Hugging Face account">
+      <div className="rounded-card border border-border bg-surface px-4 py-3.5">
+        <div className="flex items-center gap-4">
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-fg text-sm">
+              {account.signedIn ? `Signed in as ${account.username ?? 'your account'}` : 'Not signed in'}
+            </p>
+            <p className="mt-0.5 text-muted text-sm">
+              {account.signedIn
+                ? 'Gated models your account can use download like any other. Locret uses this sign-in only for them, and only with Hugging Face.'
+                : 'Sign in to download gated models, the ones Hugging Face only serves to accounts that accepted their terms.'}
+            </p>
+          </div>
+          {account.signedIn ? (
+            <Button variant="secondary" size="sm" onClick={() => void signOut().then((done) => setJustSignedOut(done))}>
+              Sign out
+            </Button>
+          ) : (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setJustSignedOut(false);
+                void startSignIn();
+              }}
+            >
+              Sign in
+            </Button>
+          )}
+        </div>
+        {ended && <p className="mt-2 text-danger-fg text-xs">{ended}</p>}
+        {justSignedOut && !account.signedIn && (
+          <p className="mt-2 text-muted text-xs">
+            Locret has forgotten the sign-in. To revoke its access too, remove it from your Hugging Face{' '}
+            <button
+              type="button"
+              className="text-fg underline underline-offset-2"
+              onClick={() => void openHfPage({ page: 'connected-applications' })}
+            >
+              connected applications
+            </button>
+            .
+          </p>
+        )}
+      </div>
+    </Section>
+  );
+}
+
+function signInEnded(signIn: Exclude<HfSignInState, { status: 'waiting' } | { status: 'signed-in' }>): string {
+  if (signIn.status === 'expired') return 'The code expired before it was approved. Sign in again for a new one.';
+  if (signIn.status === 'denied') return 'The sign-in was declined on Hugging Face.';
+  return signIn.message;
+}
+
+function SignInCode({ signIn }: { signIn: Extract<HfSignInState, { status: 'waiting' }> }) {
+  return (
+    <div className="rounded-card border border-border bg-surface px-4 py-3.5">
+      <p className="text-muted text-sm">
+        Enter this code at <span className="text-fg">{signIn.verificationUri.replace(/^https:\/\//, '')}</span>, then
+        approve Locret.
+      </p>
+      <p className="selectable mt-2 font-mono font-semibold text-fg text-xl tracking-[0.12em]">{signIn.userCode}</p>
+      <div className="mt-3 flex items-center gap-2">
+        <Button variant="secondary" size="sm" onClick={() => void openHfPage({ page: 'sign-in' })}>
+          Open Hugging Face
+        </Button>
+        <Button variant="ghost" size="sm" onClick={() => void cancelSignIn()}>
+          Cancel
+        </Button>
+        <span className="ml-auto text-faint text-xs" aria-live="polite">
+          Waiting for approval…
+        </span>
       </div>
     </div>
   );

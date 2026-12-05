@@ -4,6 +4,8 @@ import {
   buildListing,
   classifyFit,
   groupGgufFiles,
+  type HfCredentials,
+  isAdapter,
   isProjector,
   parseHfInput,
   parseQuantization,
@@ -14,6 +16,7 @@ import {
 
 const GB = 1e9;
 const RAM_48 = 48 * 1024 ** 3;
+const RAM_64 = 64 * 1024 ** 3;
 
 describe('parseHfInput', () => {
   it.each([
@@ -84,6 +87,19 @@ describe('file names', () => {
     expect(isProjector('Qwen3.5-0.8B-Q8_0.gguf')).toBe(false);
   });
 
+  it.each([
+    ['Qwen4-35B-A3B-abliterated-P3-LoRA-r2-F16.gguf', true],
+    ['sub/lora-Q8_0.gguf', true],
+    ['model_adapter.gguf', true],
+    ['Llama-3-8B.Adapter.F16.gguf', true],
+    ['Flora-7B-Q4_0.gguf', false],
+    ['Loral-7B-Q4_0.gguf', false],
+    ['Adapters-Q4_0.gguf', false],
+    ['lora-models/m-Q4_0.gguf', false],
+  ])('tells whether %s is an adapter', (path, adapter) => {
+    expect(isAdapter(path)).toBe(adapter);
+  });
+
   it('expands a first shard to the whole set', () => {
     expect(shardPaths('Q8/m-00001-of-00003.gguf', 3)).toEqual([
       'Q8/m-00001-of-00003.gguf',
@@ -142,6 +158,7 @@ describe('fit', () => {
       {
         repoId: 'u/r',
         commit: COMMIT,
+        gated: false,
         files: [
           { path: 'm-Q4_0.gguf', size: 5e8, sha256: null },
           { path: 'm-Q8_0.gguf', size: 8e8, sha256: null },
@@ -160,6 +177,29 @@ describe('fit', () => {
       ['m-Q8_0.gguf', 'recommended', 'Q8_0', 1],
     ]);
     expect(listing.projectors.map((f) => f.path)).toEqual(['mmproj-m-Q8_0.gguf']);
+  });
+
+  it('leaves LoRA adapters out, so a small one is never recommended over a real quant', () => {
+    const listing = buildListing(
+      {
+        repoId: 'SC117/Qwen4-35B-A3B-abliterated-UD-GGUF',
+        commit: COMMIT,
+        gated: false,
+        files: [
+          { path: 'UD-IQ2_XS/Qwen4-35B-A3B-abliterated-UD-IQ2_XS-00001-of-00002.gguf', size: 12.3e9, sha256: null },
+          { path: 'UD-IQ2_XS/Qwen4-35B-A3B-abliterated-UD-IQ2_XS-00002-of-00002.gguf', size: 12.2e9, sha256: null },
+          { path: 'Qwen4-35B-A3B-abliterated-P3-LoRA-r2-F16.gguf', size: 69e6, sha256: null },
+          { path: 'mmproj-BF16.gguf', size: 9e8, sha256: null },
+        ],
+      },
+      RAM_64,
+    );
+    expect(listing.files.map((f) => f.path)).toEqual([
+      'UD-IQ2_XS/Qwen4-35B-A3B-abliterated-UD-IQ2_XS-00001-of-00002.gguf',
+    ]);
+    expect(listing.recommendedPath).toBe('UD-IQ2_XS/Qwen4-35B-A3B-abliterated-UD-IQ2_XS-00001-of-00002.gguf');
+    expect(listing.files[0]?.quantization).toBe('UD-IQ2_XS');
+    expect(listing.projectors.map((f) => f.path)).toEqual(['mmproj-BF16.gguf']);
   });
 });
 
@@ -182,14 +222,14 @@ describe('resolveListing against a local Hugging Face', () => {
         ],
       },
     ]);
-    const listing = await resolveListing(`hf.co/u/r/blob/main/m-Q4_0.gguf`, LOCAL_ONLY, RAM_48, hf.origin);
-    expect(listing.files).toHaveLength(2);
-    expect(listing.linkedPath).toBe('m-Q4_0.gguf');
+    const result = await resolveListing(`hf.co/u/r/blob/main/m-Q4_0.gguf`, LOCAL_ONLY, RAM_48, hf.origin);
+    if (result.status !== 'found') throw new Error('not found');
+    expect(result.listing.files).toHaveLength(2);
+    expect(result.listing.linkedPath).toBe('m-Q4_0.gguf');
   });
 
-  it('explains a missing or private repo, a bad revision, a gated repo and a repo without GGUF', async () => {
+  it('explains a missing or private repo, a bad revision and a repo without GGUF', async () => {
     hf = await startFakeHf([
-      { repoId: 'u/gated', gated: 'manual', files: [{ path: 'm-Q4_0.gguf', bytes: model }] },
       { repoId: 'u/safetensors', files: [{ path: 'model.safetensors', bytes: model }] },
       { repoId: 'u/r', files: [{ path: 'm-Q4_0.gguf', bytes: model }] },
     ]);
@@ -202,11 +242,88 @@ describe('resolveListing against a local Hugging Face', () => {
       code: 'not-found',
       message: expect.stringContaining('"nope"'),
     });
-    await expect(resolveListing('u/gated', LOCAL_ONLY, RAM_48, origin)).rejects.toMatchObject({
-      message: expect.stringContaining('gated'),
-    });
     await expect(resolveListing('u/safetensors', LOCAL_ONLY, RAM_48, origin)).rejects.toMatchObject({
       message: expect.stringContaining('-GGUF'),
+    });
+  });
+
+  describe('gated repos', () => {
+    const repos = [
+      { repoId: 'u/open', files: [{ path: 'm-Q4_0.gguf', bytes: model }] },
+      { repoId: 'u/gated', gated: 'manual' as const, granted: true, files: [{ path: 'm-Q4_0.gguf', bytes: model }] },
+      { repoId: 'u/terms', gated: 'auto' as const, granted: false, files: [{ path: 'm-Q4_0.gguf', bytes: model }] },
+    ];
+    let cdn: FakeHf | null = null;
+    afterEach(async () => {
+      await cdn?.close();
+      cdn = null;
+    });
+
+    async function start() {
+      hf = await startFakeHf(repos);
+      cdn = await startFakeHf(repos);
+      hf.cdnOrigin = cdn.origin;
+      hf.oauth.tokens.set('hf_oauth_secret', 'owner');
+      const credentials: HfCredentials = { bearer: async () => 'hf_oauth_secret', rejected: async () => 'valid' };
+      return { hf, cdn, credentials };
+    }
+
+    it('send ungated repos no token, even when signed in', async () => {
+      const { hf, credentials } = await start();
+      const result = await resolveListing('u/open', LOCAL_ONLY, RAM_48, hf.origin, credentials);
+      expect(result.status).toBe('found');
+      expect(hf.requests.length).toBeGreaterThan(0);
+      expect(hf.requests.every((request) => request.authorization === undefined)).toBe(true);
+    });
+
+    it('list a gated repo the account was let into, with the token on huggingface.co only', async () => {
+      const { hf, cdn, credentials } = await start();
+      const result = await resolveListing('u/gated', LOCAL_ONLY, RAM_48, hf.origin, credentials);
+      if (result.status !== 'found') throw new Error(`gated: ${result.access}`);
+      expect(result.listing.files.map((f) => f.path)).toEqual(['m-Q4_0.gguf']);
+      // The gated check itself goes without a token; the file list and the access probe carry it.
+      expect(hf.requests.map((r) => [r.path, r.authorization])).toEqual([
+        [`/api/models/u/gated/revision/main`, undefined],
+        [`/api/models/u/gated/tree/${COMMIT}`, 'Bearer hf_oauth_secret'],
+        [`/u/gated/resolve/${COMMIT}/m-Q4_0.gguf`, 'Bearer hf_oauth_secret'],
+      ]);
+      expect(cdn.requests.map((r) => [r.path, r.authorization])).toEqual([[`/cdn/u/gated/m-Q4_0.gguf`, undefined]]);
+    });
+
+    it('ask to sign in when signed out, and to accept the terms when the account was not let in', async () => {
+      const { hf, credentials } = await start();
+      const signedOut: HfCredentials = { bearer: async () => null, rejected: async () => 'signed-out' };
+      expect(await resolveListing('u/gated', LOCAL_ONLY, RAM_48, hf.origin)).toEqual({
+        status: 'gated',
+        repoId: 'u/gated',
+        access: 'sign-in',
+      });
+      expect(await resolveListing('u/gated', LOCAL_ONLY, RAM_48, hf.origin, signedOut)).toMatchObject({
+        status: 'gated',
+        access: 'sign-in',
+      });
+      expect(hf.requests.every((request) => request.authorization === undefined)).toBe(true);
+      expect(await resolveListing('u/terms', LOCAL_ONLY, RAM_48, hf.origin, credentials)).toEqual({
+        status: 'gated',
+        repoId: 'u/terms',
+        access: 'no-access',
+      });
+    });
+
+    it('ask to sign in again when Hugging Face no longer accepts the token', async () => {
+      const { hf } = await start();
+      let rejected = 0;
+      const expired: HfCredentials = {
+        bearer: async () => 'hf_oauth_revoked',
+        rejected: async () => {
+          rejected++;
+          return 'signed-out';
+        },
+      };
+      expect(await resolveListing('u/gated', LOCAL_ONLY, RAM_48, hf.origin, expired)).toMatchObject({
+        access: 'sign-in',
+      });
+      expect(rejected).toBe(1);
     });
   });
 

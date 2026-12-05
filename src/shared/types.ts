@@ -190,6 +190,28 @@ export interface HfRepoListing {
   linkedPath?: string | null;
 }
 
+/** What `models:resolve` found: a listing, or a gated repo this account cannot download yet. */
+export type HfResolveResult =
+  | { status: 'found'; listing: HfRepoListing }
+  /** `sign-in`: no account is signed in. `no-access`: the account has not been let in (terms not accepted). */
+  | { status: 'gated'; repoId: string; access: 'sign-in' | 'no-access' };
+
+/** All the renderer learns of the Hugging Face account; the token stays in main. */
+export interface HfAccountStatus {
+  signedIn: boolean;
+  username: string | null;
+}
+
+export type HfSignInState =
+  | { status: 'waiting'; userCode: string; verificationUri: string }
+  | { status: 'signed-in'; username: string | null }
+  | { status: 'expired' }
+  | { status: 'denied' }
+  | { status: 'error'; message: string };
+
+/** Pages main may open in the browser; it builds the URL itself. `sign-in` is the waiting sign-in's page. */
+export type HfPage = { page: 'sign-in' } | { page: 'connected-applications' } | { page: 'repo'; repoId: string };
+
 /** The embedding model search and memory use; install it with `downloads:start` and `kind: 'embedding'`. */
 export const DEFAULT_EMBEDDING_MODEL = {
   repoId: 'ggml-org/embeddinggemma-2-GGUF',

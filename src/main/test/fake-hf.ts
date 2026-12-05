@@ -63,6 +63,28 @@ export interface FakeRepo {
   repoId: string;
   files: FakeFile[];
   gated?: false | 'auto' | 'manual';
+  /** For a gated repo: whether signed-in accounts were let in (403 otherwise, as Hugging Face answers). */
+  granted?: boolean;
+}
+
+/** Hugging Face's OAuth endpoints as Locret uses them: registration, device flow, refresh, userinfo. */
+export interface FakeOauth {
+  clients: Set<string>;
+  /** Refuse every client, even one just registered. */
+  refuseClients: boolean;
+  /** Answers to the next device-code polls, in order (`invalid_client` comes as a 401); then a token. */
+  polls: string[];
+  /** When each token poll arrived, to check the interval and `slow_down`. */
+  pollTimes: number[];
+  /** Fields merged into the /oauth/device reply; `undefined` removes one. */
+  device: Record<string, unknown>;
+  /** Access tokens Hugging Face accepts, with the account each belongs to. */
+  tokens: Map<string, string>;
+  refreshTokens: Set<string>;
+  /** Whether new tokens come with a refresh token and this lifetime in seconds. */
+  issueRefresh: boolean;
+  expiresIn: number | null;
+  username: string;
 }
 
 export const COMMIT = 'a'.repeat(40);
@@ -72,7 +94,8 @@ export const LOCAL_ONLY: NetworkPolicy = { allows: (url) => url.protocol === 'ht
 
 export interface FakeHf {
   origin: string;
-  requests: { path: string; range: string | undefined }[];
+  requests: { method: string; path: string; range: string | undefined; authorization: string | undefined }[];
+  oauth: FakeOauth;
   /** Where /resolve/ redirects; set to another origin to test the redirect policy. */
   cdnOrigin: string;
   /** Close the connection after this many body bytes of the next file response. */
@@ -87,15 +110,90 @@ export async function startFakeHf(repos: FakeRepo[]): Promise<FakeHf> {
   const state: FakeHf = {
     origin: '',
     requests: [],
+    oauth: {
+      clients: new Set(),
+      refuseClients: false,
+      polls: [],
+      pollTimes: [],
+      device: {},
+      tokens: new Map(),
+      refreshTokens: new Set(),
+      issueRefresh: false,
+      expiresIn: null,
+      username: 'owner',
+    },
     cdnOrigin: '',
     cutAfter: null,
     chunkDelayMs: 0,
     close: () => new Promise((resolve) => server.close(() => resolve())),
   };
 
+  let issued = 0;
+  let registered = 0;
+  const issue = (res: ServerResponse) => {
+    issued++;
+    const token = `hf_oauth_${issued}`;
+    state.oauth.tokens.set(token, state.oauth.username);
+    const refresh = state.oauth.issueRefresh ? `refresh_${issued}` : undefined;
+    if (refresh) state.oauth.refreshTokens.add(refresh);
+    const expires = state.oauth.expiresIn;
+    send(res, 200, {
+      access_token: token,
+      token_type: 'bearer',
+      ...(refresh ? { refresh_token: refresh } : {}),
+      ...(expires !== null ? { expires_in: expires } : {}),
+    });
+  };
+
+  const oauth = async (req: IncomingMessage, res: ServerResponse, path: string, bearer: string | null) => {
+    const text = await readBody(req);
+    if (path === '/oauth/register') {
+      const body = JSON.parse(text) as { token_endpoint_auth_method?: string };
+      if (body.token_endpoint_auth_method !== 'none') return send(res, 400, { error: 'invalid_client_metadata' });
+      registered++;
+      const clientId = `client-${registered}`;
+      state.oauth.clients.add(clientId);
+      return send(res, 200, { client_id: clientId, client_secret_expires_at: 0, ...body });
+    }
+    if (path === '/oauth/userinfo') {
+      const username = bearer ? state.oauth.tokens.get(bearer) : undefined;
+      return username ? send(res, 200, { sub: '1', preferred_username: username }) : send(res, 401, {});
+    }
+    const form = new URLSearchParams(text);
+    if (state.oauth.refuseClients || !state.oauth.clients.has(form.get('client_id') ?? ''))
+      return send(res, 401, { error: 'invalid_client' });
+    if (path === '/oauth/device') {
+      const reply: Record<string, unknown> = {
+        device_code: 'device-code',
+        user_code: 'ABCD-EFGH',
+        verification_uri: `${state.origin}/oauth/device`,
+        expires_in: 300,
+        ...state.oauth.device,
+      };
+      return send(res, 200, reply);
+    }
+    if (path === '/oauth/token' && form.get('grant_type') === 'urn:ietf:params:oauth:grant-type:device_code') {
+      state.oauth.pollTimes.push(Date.now());
+      const next = state.oauth.polls.shift();
+      if (next === 'invalid_client') return send(res, 401, { error: next });
+      return next ? send(res, 400, { error: next, error_description: next }) : issue(res);
+    }
+    if (path === '/oauth/token' && form.get('grant_type') === 'refresh_token') {
+      const refresh = form.get('refresh_token') ?? '';
+      if (!state.oauth.refreshTokens.delete(refresh)) return send(res, 400, { error: 'invalid_grant' });
+      return issue(res);
+    }
+    send(res, 400, { error: 'unsupported_grant_type' });
+  };
+
   const handle = async (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? '/', 'http://x');
-    state.requests.push({ path: url.pathname, range: req.headers.range });
+    const authorization = req.headers.authorization;
+    state.requests.push({ method: req.method ?? '', path: url.pathname, range: req.headers.range, authorization });
+    const bearer = authorization?.match(/^Bearer (.+)$/)?.[1] ?? null;
+    if (url.pathname.startsWith('/oauth/')) return oauth(req, res, url.pathname, bearer);
+    // Like Hugging Face, a token it does not know is refused everywhere, even on public pages.
+    if (authorization && !(bearer && state.oauth.tokens.has(bearer))) return send(res, 401, {});
     const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
 
     if (parts[0] === 'api' && parts[1] === 'models') {
@@ -122,6 +220,8 @@ export async function startFakeHf(repos: FakeRepo[]): Promise<FakeHf> {
       const repo = byId.get(`${parts[0]}/${parts[1]}`);
       const path = parts.slice(4).join('/');
       if (!repo?.files.some((file) => file.path === path)) return send(res, 404, {});
+      if (repo.gated && !bearer) return send(res, 401, { error: 'Access to this model is restricted.' });
+      if (repo.gated && !repo.granted) return send(res, 403, { error: 'You are not in the authorized list.' });
       res.writeHead(302, { location: `${state.cdnOrigin || state.origin}/cdn/${repo.repoId}/${path}` });
       return res.end();
     }
@@ -160,6 +260,12 @@ export async function startFakeHf(repos: FakeRepo[]): Promise<FakeHf> {
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   state.origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   return state;
+}
+
+async function readBody(req: IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks).toString('utf8');
 }
 
 function send(res: ServerResponse, status: number, body: unknown): void {

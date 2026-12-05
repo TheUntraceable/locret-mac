@@ -7,6 +7,8 @@ export interface GgufSummary {
   /** A pooling type other than none means the model produces embeddings, not chat. */
   isEmbedding: boolean;
   isProjector: boolean;
+  /** A LoRA or other adapter: weights that only apply on top of a base model. */
+  isAdapter: boolean;
   chatTemplate: string | null;
 }
 
@@ -176,6 +178,7 @@ export function readGgufSummary(path: string): GgufSummary {
       contextLength: typeof contextLength === 'number' && contextLength > 0 ? contextLength : null,
       isEmbedding: typeof pooling === 'number' && pooling > 0,
       isProjector: architecture === 'clip' || text('general.type') === 'mmproj',
+      isAdapter: text('general.type') === 'adapter',
       chatTemplate: text('tokenizer.chat_template'),
     };
   } finally {

@@ -1,10 +1,11 @@
 import { statfsSync } from 'node:fs';
 import { cpus, totalmem } from 'node:os';
-import type { ModelKind, SearchIndexStatus } from '../shared/types';
+import type { HfPage, ModelKind, SearchIndexStatus } from '../shared/types';
 import { AppError } from './errors';
 import type { IpcRouter } from './ipc';
 import type { DownloadManager } from './models/downloads';
-import { resolveListing } from './models/hf';
+import { HF_ORIGIN, resolveListing } from './models/hf';
+import type { HfAccount } from './models/hf-auth';
 import type { NetworkPolicy } from './models/net';
 import type { ModelRegistry } from './models/registry';
 import type { LlamaRuntime } from './runtime/llama-runtime';
@@ -14,6 +15,7 @@ export interface ModelServices {
   downloads: DownloadManager;
   runtime: LlamaRuntime;
   policy: NetworkPolicy;
+  account: HfAccount;
   dataDir: string;
 }
 
@@ -34,7 +36,7 @@ export function embeddingModelStatus(services: ModelServices): SearchIndexStatus
 }
 
 export function registerModelHandlers(router: IpcRouter, services: ModelServices): void {
-  const { registry, downloads, runtime, policy, dataDir } = services;
+  const { registry, downloads, runtime, policy, account, dataDir } = services;
 
   router.handle('system:info', () => ({
     chip: cpus()[0]?.model ?? 'Unknown',
@@ -42,7 +44,9 @@ export function registerModelHandlers(router: IpcRouter, services: ModelServices
     freeDiskBytes: freeDiskBytes(dataDir),
   }));
 
-  router.handle('models:resolve', (request) => resolveListing(text(request, 'input', 2048), policy, totalmem()));
+  router.handle('models:resolve', (request) =>
+    resolveListing(text(request, 'input', 2048), policy, totalmem(), HF_ORIGIN, account),
+  );
   router.handle('models:list', () => registry.list());
   router.handle('models:delete', async (request) => {
     const modelId = text(request, 'modelId', 100);
@@ -62,6 +66,18 @@ export function registerModelHandlers(router: IpcRouter, services: ModelServices
   });
   router.handle('models:unload', () => runtime.unload());
   router.handle('models:runtime', () => runtime.state());
+
+  router.handle('hf:status', () => account.status());
+  router.handle('hf:sign-in', () => account.startSignIn());
+  router.handle('hf:cancel-sign-in', () => {
+    account.cancelSignIn();
+    return undefined;
+  });
+  router.handle('hf:sign-out', () => account.signOut());
+  router.handle('hf:open', async (request) => {
+    await account.open(hfPage(request));
+    return undefined;
+  });
 
   router.handle('downloads:list', () => downloads.list());
   router.handle('downloads:start', (request) => {
@@ -83,6 +99,13 @@ export function registerModelHandlers(router: IpcRouter, services: ModelServices
     await downloads.cancel(text(request, 'downloadId', 100));
     return undefined;
   });
+}
+
+function hfPage(request: unknown): HfPage {
+  const page = (request as { page?: unknown } | undefined)?.page;
+  if (page === 'sign-in' || page === 'connected-applications') return { page };
+  if (page === 'repo') return { page, repoId: text(request, 'repoId', 200) };
+  throw new AppError('invalid-request', 'page must be sign-in, connected-applications or repo');
 }
 
 function text(request: unknown, key: string, max: number): string {

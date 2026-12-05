@@ -2,6 +2,9 @@ import { useMemo } from 'react';
 import type {
   Download,
   DownloadProgress,
+  HfAccountStatus,
+  HfPage,
+  HfSignInState,
   Id,
   InstalledModel,
   ModelRuntimeState,
@@ -20,6 +23,9 @@ interface ModelsState {
   downloads: Loadable<Download[]>;
   system: SystemInfo | null;
   search: Loadable<SearchIndexStatus>;
+  hfAccount: HfAccountStatus | null;
+  /** The sign-in under way, or how the last one ended; null once seen through. */
+  hfSignIn: HfSignInState | null;
 }
 
 export const models = createStore<ModelsState>({
@@ -28,6 +34,8 @@ export const models = createStore<ModelsState>({
   downloads: { status: 'loading' },
   system: null,
   search: { status: 'loading' },
+  hfAccount: null,
+  hfSignIn: null,
 });
 
 async function load<K extends 'installed' | 'downloads' | 'search'>(
@@ -160,4 +168,57 @@ export function useChatModels(): InstalledModel[] {
     () => (installed.status === 'ready' ? installed.value.filter((model) => model.kind === 'chat') : []),
     [installed],
   );
+}
+
+export async function loadHfAccount() {
+  try {
+    const hfAccount = await call('hf:status');
+    models.set((state) => ({ ...state, hfAccount }));
+  } catch {
+    // The account section stays hidden; gated repos still say why they can't be listed.
+  }
+}
+
+export function applySignIn(hfSignIn: HfSignInState) {
+  models.set((state) => ({
+    ...state,
+    hfSignIn,
+    hfAccount: hfSignIn.status === 'signed-in' ? { signedIn: true, username: hfSignIn.username } : state.hfAccount,
+  }));
+}
+
+export async function startSignIn() {
+  try {
+    applySignIn(await call('hf:sign-in'));
+  } catch (error) {
+    applySignIn({ status: 'error', message: errorMessage(error) });
+  }
+}
+
+export async function cancelSignIn() {
+  models.set((state) => ({ ...state, hfSignIn: null }));
+  try {
+    await call('hf:cancel-sign-in');
+  } catch {
+    // Main drops a sign-in that is never finished once its code expires.
+  }
+}
+
+export async function signOut() {
+  try {
+    const hfAccount = await call('hf:sign-out');
+    models.set((state) => ({ ...state, hfAccount, hfSignIn: null }));
+    return true;
+  } catch (error) {
+    toast('Couldn’t sign out.', { description: errorMessage(error), tone: 'danger' });
+    return false;
+  }
+}
+
+export async function openHfPage(page: HfPage) {
+  try {
+    await call('hf:open', page);
+  } catch (error) {
+    toast('Couldn’t open Hugging Face.', { description: errorMessage(error), tone: 'danger' });
+  }
 }

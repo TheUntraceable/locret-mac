@@ -16,7 +16,10 @@ import type {
   GenerationFinished,
   GenerationMemorySaved,
   GenerationRecall,
-  HfRepoListing,
+  HfAccountStatus,
+  HfPage,
+  HfResolveResult,
+  HfSignInState,
   Id,
   ImportResult,
   InstalledModel,
@@ -89,12 +92,20 @@ export interface RequestMap {
   'system:info': Request<undefined, SystemInfo>;
 
   /** Accepts a repo URL, a file URL or `user/repo`. */
-  'models:resolve': Request<{ input: string }, HfRepoListing>;
+  'models:resolve': Request<{ input: string }, HfResolveResult>;
   'models:list': Request<undefined, InstalledModel[]>;
   'models:delete': Request<{ modelId: Id }, undefined>;
   'models:load': Request<{ modelId: Id; contextLength?: number }, ModelRuntimeState>;
   'models:unload': Request<undefined, ModelRuntimeState>;
   'models:runtime': Request<undefined, ModelRuntimeState>;
+
+  'hf:status': Request<undefined, HfAccountStatus>;
+  /** Starts the device flow and opens its page in the browser; the outcome arrives as `hf:sign-in`. */
+  'hf:sign-in': Request<undefined, HfSignInState>;
+  'hf:cancel-sign-in': Request<undefined, undefined>;
+  /** Forgets the token. Hugging Face has no way to revoke it from here; its settings page does. */
+  'hf:sign-out': Request<undefined, HfAccountStatus>;
+  'hf:open': Request<HfPage, undefined>;
 
   'downloads:list': Request<undefined, Download[]>;
   'downloads:start': Request<
@@ -180,6 +191,7 @@ export interface EventMap {
 
   'models:changed': InstalledModel[];
   'models:runtime': ModelRuntimeState;
+  'hf:sign-in': HfSignInState;
   'downloads:progress': DownloadProgress;
   'downloads:changed': Download;
 
@@ -228,6 +240,11 @@ export const REQUEST_CHANNELS = Object.keys({
   'models:load': 1,
   'models:unload': 1,
   'models:runtime': 1,
+  'hf:status': 1,
+  'hf:sign-in': 1,
+  'hf:cancel-sign-in': 1,
+  'hf:sign-out': 1,
+  'hf:open': 1,
   'downloads:list': 1,
   'downloads:start': 1,
   'downloads:pause': 1,
@@ -274,6 +291,7 @@ export const EVENT_CHANNELS = Object.keys({
   'settings:changed': 1,
   'models:changed': 1,
   'models:runtime': 1,
+  'hf:sign-in': 1,
   'downloads:progress': 1,
   'downloads:changed': 1,
   'chats:changed': 1,

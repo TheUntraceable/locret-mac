@@ -2,9 +2,11 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Download } from '../../shared/types';
+import { AppError } from '../errors';
 import { type FakeHf, type FakeRepo, ggufBytes, LOCAL_ONLY, startFakeHf } from '../test/fake-hf';
 import { tempDirs } from '../test/helpers';
 import { DownloadManager, displayNameFor } from './downloads';
+import type { HfCredentials } from './hf';
 import { ModelRegistry } from './registry';
 
 const tempDir = tempDirs();
@@ -16,6 +18,7 @@ const PROJECTOR = ggufBytes({ 'general.architecture': 'clip' }, 200 * 1024);
 const SHARD_1 = ggufBytes({ 'general.architecture': 'llama', 'general.name': 'Split' }, 300 * 1024);
 const SHARD_2 = Buffer.alloc(300 * 1024, 3);
 const EMBEDDER = ggufBytes({ 'general.architecture': 'bert', 'bert.pooling_type': { u32: 1 } }, 64 * 1024);
+const ADAPTER = ggufBytes({ 'general.architecture': 'qwen35', 'general.type': 'adapter' }, 64 * 1024);
 
 const REPOS: FakeRepo[] = [
   {
@@ -27,8 +30,12 @@ const REPOS: FakeRepo[] = [
       { path: 'split/S-Q8_0-00002-of-00002.gguf', bytes: SHARD_2 },
       { path: 'Bad-Q4_0.gguf', bytes: MODEL, sha256: 'f'.repeat(64) },
       { path: 'Embed-Q8_0.gguf', bytes: EMBEDDER },
+      { path: 'Tiny-LoRA-F16.gguf', bytes: ADAPTER },
+      // Named like a model; only its header says it is an adapter.
+      { path: 'Tiny-P3-F16.gguf', bytes: ADAPTER },
     ],
   },
+  { repoId: 'u/gated', gated: 'manual', granted: true, files: [{ path: 'Tiny-Q4_0.gguf', bytes: MODEL }] },
 ];
 
 let hf: FakeHf | null = null;
@@ -39,7 +46,7 @@ afterEach(async () => {
   hf = null;
 });
 
-async function setup(options: { dir?: string; freeDisk?: number } = {}) {
+async function setup(options: { dir?: string; freeDisk?: number; credentials?: HfCredentials } = {}) {
   hf ??= await startFakeHf(REPOS);
   const dir = options.dir ?? tempDir();
   const events: Download[] = [];
@@ -50,6 +57,7 @@ async function setup(options: { dir?: string; freeDisk?: number } = {}) {
     registry,
     policy: LOCAL_ONLY,
     origin: hf.origin,
+    credentials: options.credentials,
     freeDiskBytes: () => options.freeDisk ?? 1e12,
     onChanged: (download) => events.push(download),
     onProgress: () => {},
@@ -260,6 +268,24 @@ describe('DownloadManager', () => {
     await expect(start('missing.gguf')).rejects.toMatchObject({ code: 'not-found' });
     await expect(start('mmproj-Tiny-Q8_0.gguf')).rejects.toMatchObject({ code: 'not-found' });
     await expect(start('Tiny-Q4_0.gguf', 'Embed-Q8_0.gguf')).rejects.toMatchObject({ code: 'invalid-request' });
+    await expect(start('Tiny-LoRA-F16.gguf')).rejects.toMatchObject({ code: 'not-found' });
+  });
+
+  it('refuses to install a file whose header says it is an adapter, and deletes it', async () => {
+    const { dir, registry, manager, settled } = await setup();
+    const started = await manager.start({
+      kind: 'chat',
+      repoId: 'u/r',
+      revision: 'main',
+      filePath: 'Tiny-P3-F16.gguf',
+      projectorPath: null,
+    });
+    expect(await settled(started.id)).toMatchObject({
+      status: 'failed',
+      error: expect.stringContaining('LoRA adapter'),
+    });
+    expect(registry.list()).toEqual([]);
+    expect(existsSync(join(dir, 'models', 'u__r', 'Tiny-P3-F16.gguf'))).toBe(false);
   });
 
   it('rejects a repo id that is not exactly owner/name before any request is made', async () => {
@@ -271,5 +297,90 @@ describe('DownloadManager', () => {
       ).rejects.toMatchObject({ code: 'invalid-request' });
     }
     expect(hf.requests.length).toBe(before);
+  });
+});
+
+describe('gated downloads', () => {
+  let cdn: FakeHf | null = null;
+  afterEach(async () => {
+    await cdn?.close();
+    cdn = null;
+  });
+
+  function account() {
+    const state = { locked: false };
+    const credentials: HfCredentials = {
+      bearer: async () => {
+        if (state.locked) throw new AppError('locked', 'Locret is locked. Unlock it, then try again.');
+        return 'hf_oauth_secret';
+      },
+      rejected: async () => 'valid',
+    };
+    return { state, credentials };
+  }
+
+  async function gatedSetup(dir?: string) {
+    const { state, credentials } = account();
+    const context = await setup({ dir, credentials });
+    context.hf.oauth.tokens.set('hf_oauth_secret', 'owner');
+    cdn ??= await startFakeHf(REPOS);
+    context.hf.cdnOrigin = cdn.origin;
+    return { ...context, state, cdn };
+  }
+
+  const request = {
+    kind: 'chat',
+    repoId: 'u/gated',
+    revision: 'main',
+    filePath: 'Tiny-Q4_0.gguf',
+    projectorPath: null,
+  } as const;
+
+  it('need a signed-in account', async () => {
+    const { manager } = await setup();
+    await expect(manager.start(request)).rejects.toMatchObject({ message: expect.stringContaining('Sign in') });
+  });
+
+  it('send the token to huggingface.co only, and again on a resume after a restart', async () => {
+    const first = await gatedSetup();
+    first.cdn.cutAfter = 256 * 1024;
+    const started = await first.manager.start(request);
+    expect(await first.settled(started.id)).toMatchObject({ status: 'failed' });
+    const saved = readFileSync(join(first.dir, 'downloads.json'), 'utf8');
+    expect(JSON.parse(saved)[0]).toMatchObject({ repoId: 'u/gated', gated: true });
+    expect(saved).not.toContain('hf_oauth_secret');
+    await first.manager.shutdown();
+
+    const second = await gatedSetup(first.dir);
+    second.manager.resume(started.id);
+    expect(await second.settled(started.id)).toMatchObject({ status: 'completed' });
+    const resolves = second.hf.requests.filter((r) => r.path.includes('/resolve/'));
+    expect(resolves.map((r) => r.authorization)).toEqual(['Bearer hf_oauth_secret', 'Bearer hf_oauth_secret']);
+    expect(second.cdn.requests.map((r) => [r.range, r.authorization])).toEqual([
+      [undefined, undefined],
+      [expect.stringMatching(/^bytes=\d+-$/), undefined],
+    ]);
+  });
+
+  it('wait for unlock to go on, keeping what was downloaded', async () => {
+    const { manager, settled, state, cdn, registry } = await gatedSetup();
+    cdn.chunkDelayMs = 5;
+    const started = await manager.start(request);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const paused = await manager.pause(started.id);
+    expect(paused.receivedBytes).toBeGreaterThan(0);
+
+    state.locked = true;
+    manager.resume(started.id);
+    const failed = await settled(started.id);
+    expect(failed).toMatchObject({ status: 'failed', error: expect.stringContaining('Unlock') });
+    expect(failed.receivedBytes).toBe(paused.receivedBytes);
+
+    state.locked = false;
+    cdn.chunkDelayMs = 0;
+    manager.resume(started.id);
+    expect(await settled(started.id)).toMatchObject({ status: 'completed' });
+    expect(cdn.requests.at(-1)?.range).toBe(`bytes=${paused.receivedBytes}-`);
+    expect(registry.list()).toHaveLength(1);
   });
 });

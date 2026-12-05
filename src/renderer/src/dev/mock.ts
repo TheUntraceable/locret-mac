@@ -450,6 +450,8 @@ export async function installMock(params: URLSearchParams): Promise<void> {
   }
 
   // Models and downloads.
+  let hfUser: string | null = null;
+  let signInTimer: ReturnType<typeof setTimeout> | undefined;
   function fitFor(bytes: number): ModelFit {
     const ratio = bytes / MEMORY_BYTES;
     if (ratio < 0.35) return 'fits';
@@ -472,12 +474,6 @@ export async function installMock(params: URLSearchParams): Promise<void> {
     const repoId = match[1];
     const lower = repoId.toLowerCase();
     if (lower.includes('missing')) throw new MockError('not-found', `Hugging Face has no model called ${repoId}.`);
-    if (lower.includes('gated')) {
-      throw new MockError(
-        'auth-failed',
-        `${repoId} is gated on Hugging Face. Locret can’t sign in, so pick a copy that isn’t gated.`,
-      );
-    }
     if (lower.includes('offline'))
       throw new MockError('unavailable', 'Can’t reach Hugging Face. Check your connection and try again.');
     if (lower.includes('nogguf')) return { repoId, revision: 'main', files: [], projectors: [], recommendedPath: null };
@@ -860,7 +856,12 @@ export async function installMock(params: URLSearchParams): Promise<void> {
 
     'models:resolve': async ({ input }) => {
       await sleep(500);
-      return resolve(input);
+      const listing = resolve(input);
+      const lower = listing.repoId.toLowerCase();
+      if (lower.includes('gated') && (!hfUser || lower.includes('terms'))) {
+        return { status: 'gated', repoId: listing.repoId, access: hfUser ? 'no-access' : 'sign-in' };
+      }
+      return { status: 'found', listing };
     },
     'models:list': () => installed,
     'models:delete': ({ modelId }) => {
@@ -887,6 +888,25 @@ export async function installMock(params: URLSearchParams): Promise<void> {
       return { ...runtime, status: 'unloading' };
     },
     'models:runtime': () => runtime,
+
+    'hf:status': () => ({ signedIn: hfUser !== null, username: hfUser }),
+    'hf:sign-in': () => {
+      clearTimeout(signInTimer);
+      signInTimer = setTimeout(() => {
+        hfUser = 'owner';
+        emit('hf:sign-in', { status: 'signed-in', username: hfUser });
+      }, 4_000);
+      return { status: 'waiting', userCode: 'WDJB-MJHT', verificationUri: 'https://hf.co/oauth/device' };
+    },
+    'hf:cancel-sign-in': () => {
+      clearTimeout(signInTimer);
+      return undefined;
+    },
+    'hf:sign-out': () => {
+      hfUser = null;
+      return { signedIn: false, username: null };
+    },
+    'hf:open': () => undefined,
 
     'downloads:list': () => [...downloads.values()],
     'downloads:start': (request) => {

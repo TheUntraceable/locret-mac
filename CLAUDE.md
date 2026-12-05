@@ -17,8 +17,9 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
   key derivation and blob cipher in `seal.ts`, recovery shares: the slot in `recovery.ts`, the word format and Shamir
   split in `shares.ts`, the BIP39 list in `bip39-english.ts`), `ipc.ts` (router + locked guard), `core-handlers.ts` (vault and settings handlers), `window.ts` (window, `app://`
   protocol, renderer session), `paths.ts`
-- `src/main/models` — Hugging Face resolution (`hf.ts`), network allowlist (`net.ts`), downloads, installed-model
-  registry (`models.json`), GGUF header reader; `model-handlers.ts` registers their IPC
+- `src/main/models` — Hugging Face resolution (`hf.ts`), sign-in with Hugging Face (`hf-auth.ts`), network
+  allowlist (`net.ts`), downloads, installed-model registry (`models.json`), GGUF header reader;
+  `model-handlers.ts` registers their IPC
 - `src/main/runtime` — `ModelRuntime` (`types.ts`) and its llama-server implementation: one chat server, one embedding
   server started on first use. Generation code programs against `ModelRuntime`, never against llama-server directly
 - `src/main/chat` — chat and project storage (`store.ts`), the reply loop (`generation.ts`, one reply at a time), prompt assembly
@@ -86,11 +87,25 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
 - Verify (`vault/verify.ts`) checkpoints the WAL, checks every page's HMAC itself (this build has no `sqlite_dbpage`
   or `cipher_integrity_check`, and `integrity_check` never reads free pages), then `integrity_check` and
   `foreign_key_check`. The page layout it assumes is SQLCipher 4's; tests fail if the library's changes.
-- Network: only huggingface.co, only from main, only for downloads the user asked for. No telemetry, update checks,
+- Network: only huggingface.co, only from main, only for downloads the user asked for and a sign-in the user
+  started. No telemetry, update checks,
   remote fonts or assets. The renderer session cancels every request that is not `app://locret` (or Vite in dev); keep it
   that way. Every request and every redirect hop goes through `openUrl` with `HUGGING_FACE_ONLY` (HTTPS, default port,
   `huggingface.co`/`hf.co` and their subdomains); never `fetch` or `https` directly. Downloads are pinned to the commit
   hash and must match Hugging Face's published SHA-256 before they are installed.
+- Hugging Face sign-in (`models/hf-auth.ts`, opt-in): OAuth device flow (RFC 8628) as a public client Locret
+  registers for itself (RFC 7591) on the first sign-in; scope `openid profile gated-repos` and nothing broader.
+  Client id, tokens and username live only in vault.db (`hf_client_id`, `hf_account` meta rows), are read from
+  there per request and never cached, logged, put in an error message or sent over IPC: the renderer sees only
+  signed in or not, the username, and the device flow's user code and page. A lock cancels a sign-in in progress
+  and nothing written after it lands. The token goes only on requests for a gated repo, and only to the origin
+  the request started at: `openUrl` drops it on any redirect hop to another origin (subdomains included) and
+  never sends it again in that chain. Ungated repos, and the call that finds out whether a repo is gated, go
+  without it. A POST is never replayed on a redirect. Main opens pages in the browser (`shell.openExternal`)
+  only after the `HUGGING_FACE_ONLY` check, and only ones it builds from a fixed target or a repo id; the
+  renderer has no channel that takes a URL. Gated downloads already streaming carry on through a lock; any new
+  request for one fails until unlock, its partial file kept. Sign-out forgets the tokens (Hugging Face has no
+  revocation endpoint; its connected-applications page revokes) and keeps the client id.
 - llama-server: listens only on a UNIX socket in `<data>/run` (0700), falling back to 127.0.0.1 only when the socket
   path is too long; per-process API key passed through fd 3, never argv, env or a file. Spawned with a scrubbed env
   (it honours `LLAMA_ARG_*`, which could enable log files or slot saving) and `--no-webui --offline --no-slots

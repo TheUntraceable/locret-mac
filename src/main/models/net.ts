@@ -36,24 +36,38 @@ const OFFLINE_CODES = new Set([
 export interface OpenOptions {
   policy: NetworkPolicy;
   headers?: Record<string, string>;
+  /** Sent only while the request stays on the origin it started at; see openUrl. */
+  bearer?: string;
+  /** A body makes the request a POST. */
+  form?: Record<string, string>;
+  json?: unknown;
   signal?: AbortSignal;
 }
 
 /**
- * GET that follows redirects itself so every hop is checked against the policy before any
- * connection is made to it. Resolves with the first non-redirect response; the caller consumes it.
+ * GET, or POST when there is a body, that follows redirects itself so every hop is checked against the policy before
+ * any connection is made to it. Resolves with the first non-redirect response; the caller consumes it.
  */
 export async function openUrl(url: string, options: OpenOptions): Promise<IncomingMessage> {
   let current = new URL(url);
+  const origin = current.origin;
+  // Downloads redirect to storage hosts with signed URLs. The token is for huggingface.co alone, so it is
+  // never sent to another host, a subdomain included, nor again if a later hop comes back.
+  let bearer = options.bearer;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     if (!options.policy.allows(current)) {
       throw new AppError('unavailable', `Locret only downloads from Hugging Face; refused ${current.host}`);
     }
-    const response = await get(current, options);
+    if (current.origin !== origin) bearer = undefined;
+    const response = await send(current, options, bearer);
     const status = response.statusCode ?? 0;
     const location = response.headers.location;
     if (status >= 300 && status < 400 && location) {
       response.resume();
+      // A POST carries a device code or a refresh token; it is never replayed somewhere else.
+      if (options.form || options.json !== undefined) {
+        throw new AppError('unavailable', 'Hugging Face sent a reply Locret could not read');
+      }
       current = new URL(location, current);
       continue;
     }
@@ -62,14 +76,25 @@ export async function openUrl(url: string, options: OpenOptions): Promise<Incomi
   throw new AppError('unavailable', 'Hugging Face redirected too many times');
 }
 
-function get(url: URL, options: OpenOptions): Promise<IncomingMessage> {
-  const send = url.protocol === 'https:' ? httpsRequest : httpRequest;
+function send(url: URL, options: OpenOptions, bearer: string | undefined): Promise<IncomingMessage> {
+  const request = url.protocol === 'https:' ? httpsRequest : httpRequest;
+  const headers: Record<string, string> = { ...HEADERS, ...options.headers };
+  if (bearer) headers.authorization = `Bearer ${bearer}`;
+  let body: string | null = null;
+  if (options.form) {
+    body = new URLSearchParams(options.form).toString();
+    headers['content-type'] = 'application/x-www-form-urlencoded';
+  } else if (options.json !== undefined) {
+    body = JSON.stringify(options.json);
+    headers['content-type'] = 'application/json';
+  }
+  if (body !== null) headers['content-length'] = String(Buffer.byteLength(body));
   return new Promise((resolve, reject) => {
-    const req = send(url, { method: 'GET', headers: { ...HEADERS, ...options.headers }, signal: options.signal });
+    const req = request(url, { method: body === null ? 'GET' : 'POST', headers, signal: options.signal });
     req.on('response', resolve);
     req.on('error', (error: NodeJS.ErrnoException) => reject(networkError(error, options.signal)));
     req.setTimeout(30_000, () => req.destroy(Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' })));
-    req.end();
+    req.end(body ?? undefined);
   });
 }
 

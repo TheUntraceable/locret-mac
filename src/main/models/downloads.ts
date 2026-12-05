@@ -15,7 +15,18 @@ import type { Download, DownloadProgress, DownloadStatus, Id, ModelKind } from '
 import { AppError } from '../errors';
 import { ensurePrivateDir, writePrivateFile } from '../private-files';
 import { readGgufSummary, templateSupportsReasoning } from './gguf';
-import { fetchRepoTree, HF_ORIGIN, isProjector, isRepoId, parseQuantization, quoteRepo, shardPaths } from './hf';
+import {
+  fetchRepoTree,
+  HF_ORIGIN,
+  type HfCredentials,
+  isAdapter,
+  isProjector,
+  isRepoId,
+  openGated,
+  parseQuantization,
+  resolveUrl,
+  shardPaths,
+} from './hf';
 import { type NetworkPolicy, networkError, openUrl } from './net';
 import type { ModelRegistry } from './registry';
 
@@ -43,6 +54,8 @@ interface DownloadRecord {
   revision: string;
   filePath: string;
   projectorPath: string | null;
+  /** Kept so a resume, even after a restart, sends the account's token; absent in records from before. */
+  gated?: boolean;
   files: DownloadFile[];
   status: DownloadStatus;
   error: string | null;
@@ -57,6 +70,7 @@ export interface DownloadManagerOptions {
   registry: ModelRegistry;
   policy: NetworkPolicy;
   origin?: string;
+  credentials?: HfCredentials;
   freeDiskBytes: () => number;
   onChanged: (download: Download) => void;
   onProgress: (progress: DownloadProgress) => void;
@@ -115,7 +129,13 @@ export class DownloadManager {
       throw new AppError('invalid-request', 'This model is already installed');
     }
 
-    const tree = await fetchRepoTree(request.repoId, request.revision, this.options.policy, this.options.origin);
+    const tree = await fetchRepoTree(
+      request.repoId,
+      request.revision,
+      this.options.policy,
+      this.options.origin,
+      this.options.credentials,
+    );
     const byPath = new Map(tree.files.map((file) => [file.path, file]));
     const describe = (path: string, projector: boolean): DownloadFile => {
       const file = byPath.get(path);
@@ -124,7 +144,7 @@ export class DownloadManager {
       return { path, size: file.size, sha256: file.sha256, projector };
     };
     const first = byPath.get(request.filePath);
-    if (!first || !/\.gguf$/i.test(request.filePath) || isProjector(request.filePath)) {
+    if (!first || !/\.gguf$/i.test(request.filePath) || isProjector(request.filePath) || isAdapter(request.filePath)) {
       throw new AppError('not-found', `${request.filePath} is not a GGUF model in ${request.repoId}`);
     }
     const shardCount = Number(request.filePath.match(/-\d{5}-of-(\d{5})\.gguf$/i)?.[1] ?? 1);
@@ -152,6 +172,7 @@ export class DownloadManager {
       revision: tree.commit,
       filePath: request.filePath,
       projectorPath: request.projectorPath,
+      gated: tree.gated,
       files,
       status: 'queued',
       error: null,
@@ -272,17 +293,17 @@ export class DownloadManager {
     }
     if (have === file.size) return;
 
-    const url = `${this.options.origin ?? HF_ORIGIN}/${quoteRepo(record.repoId)}/resolve/${record.revision}/${file.path
-      .split('/')
-      .map(encodeURIComponent)
-      .join('/')}`;
+    const origin = this.options.origin ?? HF_ORIGIN;
+    const url = resolveUrl(origin, record.repoId, record.revision, file.path);
+    const headers: Record<string, string> = have > 0 ? { range: `bytes=${have}-` } : {};
+    const options = { policy: this.options.policy, signal, headers };
     let response: Awaited<ReturnType<typeof openUrl>>;
     try {
-      response = await openUrl(url, {
-        policy: this.options.policy,
-        signal,
-        headers: have > 0 ? { range: `bytes=${have}-` } : {},
-      });
+      // A transfer already streaming when the vault locks carries on (the storage host needs no token);
+      // a gated file that starts afterwards fails until unlock, its partial file kept for the retry.
+      response = record.gated
+        ? await openGated(url, record.repoId, this.options.credentials, origin, options)
+        : await openUrl(url, options);
     } catch (error) {
       throw networkError(error as NodeJS.ErrnoException, signal);
     }
@@ -356,6 +377,13 @@ export class DownloadManager {
     } catch {
       for (const name of names) rmSync(join(target, name), { force: true });
       throw new AppError('corrupt', 'The downloaded file is not a readable GGUF model');
+    }
+    if (summary.isAdapter) {
+      for (const name of names) rmSync(join(target, name), { force: true });
+      throw new AppError(
+        'invalid-request',
+        'The downloaded file is a LoRA adapter, not a model, so it can’t run on its own. It was deleted.',
+      );
     }
     const kind: ModelKind = summary.isEmbedding ? 'embedding' : record.kind;
     registry.add({

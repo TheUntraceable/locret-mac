@@ -5,7 +5,9 @@ import { applyMemorySaved, applyRecall, finishReply, live, pushDelta, resumeRepl
 import {
   applyDownloadChanged,
   applyDownloadProgress,
+  applySignIn,
   loadDownloads,
+  loadHfAccount,
   loadInstalled,
   loadRuntime,
   loadSearchStatus,
@@ -27,6 +29,7 @@ export function subscribeToMain(): () => void {
     on('models:runtime', setRuntime),
     on('downloads:progress', applyDownloadProgress),
     on('downloads:changed', applyDownloadChanged),
+    on('hf:sign-in', applySignIn),
     on('chats:changed', applyChatChanged),
     on('projects:changed', applyProjectChanged),
     on('sealed:changed', applySealedChanged),
@@ -73,6 +76,7 @@ export async function loadSession({ land = true } = {}) {
     loadInstalled(),
     loadRuntime(),
     loadDownloads(),
+    loadHfAccount(),
     loadSearchStatus(),
     loadSystem(),
   ]);

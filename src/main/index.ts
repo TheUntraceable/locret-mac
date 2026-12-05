@@ -1,5 +1,14 @@
 import { join } from 'node:path';
-import { app, type BrowserWindow, dialog, ipcMain, nativeTheme, type OpenDialogOptions, powerMonitor } from 'electron';
+import {
+  app,
+  type BrowserWindow,
+  dialog,
+  ipcMain,
+  nativeTheme,
+  type OpenDialogOptions,
+  powerMonitor,
+  shell,
+} from 'electron';
 import { Generations } from './chat/generation';
 import { IncognitoChats } from './chat/incognito';
 import { SealedChats } from './chat/sealed';
@@ -10,6 +19,7 @@ import { IpcRouter } from './ipc';
 import { installMenu, popupOn } from './menu';
 import { embeddingModelStatus, freeDiskBytes, registerModelHandlers } from './model-handlers';
 import { DownloadManager } from './models/downloads';
+import { HfAccount } from './models/hf-auth';
 import { HUGGING_FACE_ONLY } from './models/net';
 import { ModelRegistry } from './models/registry';
 import { NativeMenus } from './native-menu';
@@ -72,17 +82,24 @@ async function start(): Promise<void> {
   const runDir = join(dataDir, 'run');
   cleanupStaleServers(runDir);
   const registry = new ModelRegistry(join(dataDir, 'models.json'), join(dataDir, 'models'));
+  const account = new HfAccount({
+    vault,
+    policy: HUGGING_FACE_ONLY,
+    openExternal: (url) => shell.openExternal(url),
+    emit: (state) => router.emit('hf:sign-in', state),
+  });
   const downloads = new DownloadManager({
     stateFile: join(dataDir, 'downloads.json'),
     partialRoot: join(dataDir, 'downloads'),
     registry,
     policy: HUGGING_FACE_ONLY,
+    credentials: account,
     freeDiskBytes: () => freeDiskBytes(dataDir),
     onChanged: (download) => router.emit('downloads:changed', download),
     onProgress: (progress) => router.emit('downloads:progress', progress),
   });
   const runtime = new LlamaRuntime({ binary: bundledBinary('llama-server', 'llama-server'), runDir, registry });
-  registerModelHandlers(router, { registry, downloads, runtime, policy: HUGGING_FACE_ONLY, dataDir });
+  registerModelHandlers(router, { registry, downloads, runtime, policy: HUGGING_FACE_ONLY, account, dataDir });
   registry.onChange((models) => router.emit('models:changed', models));
   runtime.onState((state) => router.emit('models:runtime', state));
 
@@ -120,7 +137,8 @@ async function start(): Promise<void> {
       const record = registry.records().find((candidate) => candidate.kind === 'embedding');
       return record ? `${record.repoId}@${record.revision}/${record.files[0]}` : null;
     },
-    modelState: () => embeddingModelStatus({ registry, downloads, runtime, policy: HUGGING_FACE_ONLY, dataDir }),
+    modelState: () =>
+      embeddingModelStatus({ registry, downloads, runtime, policy: HUGGING_FACE_ONLY, account, dataDir }),
     emit: (status) => router.emit('search:status', status),
   });
   const memories = new MemoryStore(
@@ -167,6 +185,7 @@ async function start(): Promise<void> {
   vault.onLock(() => runtime.wipeConversationState());
   vault.onLock(() => recovery.onLock());
   vault.onLock(() => menus.onLock());
+  vault.onLock(() => account.onLock());
   // Children outlive their parent on macOS; whatever way the main process ends, the servers end with it.
   process.once('exit', () => runtime.shutdown());
 

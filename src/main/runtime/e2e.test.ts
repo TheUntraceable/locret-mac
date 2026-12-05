@@ -120,7 +120,9 @@ describe.skipIf(process.env.LOCRET_E2E !== '1')('end to end with Hugging Face an
     log('data dir', DATA_DIR, 'binary', BINARY);
     log('llama-server processes before', llamaServerPids());
 
-    const listing = await resolveListing(CHAT_REPO, HUGGING_FACE_ONLY, totalmem());
+    const resolved = await resolveListing(CHAT_REPO, HUGGING_FACE_ONLY, totalmem());
+    if (resolved.status !== 'found') throw new Error(`${CHAT_REPO} is gated`);
+    const { listing } = resolved;
     log('resolved', listing.repoId, '@', listing.revision, 'recommended', listing.recommendedPath);
     for (const file of [...listing.files, ...listing.projectors]) {
       log('  ', file.path, `${(file.sizeBytes / 1e6).toFixed(0)} MB`, file.quantization, file.fit);

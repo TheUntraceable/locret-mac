@@ -80,4 +80,51 @@ describe('openUrl', () => {
       message: expect.stringContaining('refused example.com'),
     });
   });
+
+  it('sends the token only to the origin it started at, never across a redirect, even back again', async () => {
+    const seen: [string, string | undefined][] = [];
+    let home = '';
+    const storage = await listen((req, res) => {
+      seen.push([`storage${req.url}`, req.headers.authorization]);
+      res.writeHead(302, { location: `${home}/back` });
+      res.end();
+    });
+    home = await listen((req, res) => {
+      seen.push([`home${req.url}`, req.headers.authorization]);
+      if (req.url === '/start') {
+        res.writeHead(302, { location: '/moved' });
+      } else if (req.url === '/moved') {
+        res.writeHead(302, { location: `${storage}/signed` });
+      }
+      res.end('ok');
+    });
+    const response = await openUrl(`${home}/start`, { policy: LOCAL_ONLY, bearer: 'hf_oauth_secret' });
+    response.resume();
+    expect(seen).toEqual([
+      ['home/start', 'Bearer hf_oauth_secret'],
+      ['home/moved', 'Bearer hf_oauth_secret'],
+      ['storage/signed', undefined],
+      ['home/back', undefined],
+    ]);
+  });
+
+  it('posts a body and refuses to replay it on a redirect', async () => {
+    const bodies: string[] = [];
+    const origin = await listen(async (req, res) => {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      bodies.push(`${req.method} ${req.url} ${req.headers['content-type']} ${body}`);
+      if (req.url === '/moved') {
+        res.writeHead(307, { location: '/elsewhere' });
+      }
+      res.end('{}');
+    });
+    const response = await openUrl(`${origin}/token`, { policy: LOCAL_ONLY, form: { device_code: 'a b&c' } });
+    response.resume();
+    await expect(openUrl(`${origin}/moved`, { policy: LOCAL_ONLY, json: { a: 1 } })).rejects.toThrow();
+    expect(bodies).toEqual([
+      'POST /token application/x-www-form-urlencoded device_code=a+b%26c',
+      'POST /moved application/json {"a":1}',
+    ]);
+  });
 });
