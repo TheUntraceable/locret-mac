@@ -8,8 +8,11 @@ import {
   Copy,
   Gauge,
   History,
+  LoaderCircle,
   Pencil,
   RotateCcw,
+  Square,
+  Volume2,
 } from 'lucide-react';
 import { memo, useState } from 'react';
 import type { Id, MemoryItem, Message, RecallSource } from '../../../shared/types';
@@ -26,6 +29,7 @@ import { updateChat } from '../state/chats';
 import { conversations, focusMessage, retryMessage, switchVersion } from '../state/conversations';
 import { thinkingTimes, useLiveReply } from '../state/live';
 import { models, useChatModels } from '../state/models';
+import { readAloud, speech, stopSpeech, useCanSpeak } from '../state/speech';
 import { openChat } from '../state/ui';
 import { Markdown } from '../typeset/markdown';
 import { MessageAttachments } from './attachments';
@@ -80,6 +84,7 @@ function AssistantMessage({ message, latest }: MessageProps) {
   const reasoning = streaming && reply ? reply.reasoning : (message.reasoning ?? '');
   const answering = content.length > 0;
   const [showStats, setShowStats] = useState(false);
+  const speaking = useStore(speech, (state) => state?.messageId === message.id);
   const notes = replyNotes(message, settings, nextModel?.reasoning ?? false);
 
   return (
@@ -104,13 +109,14 @@ function AssistantMessage({ message, latest }: MessageProps) {
         <SavedMemory key={memory.id} memory={memory} />
       ))}
       {streaming ? (
-        <Pending started={answering || reasoning !== ''} />
+        <Pending started={answering || reasoning !== ''} stopReading={speaking} />
       ) : (
         <>
           <div
-            className={`-ml-1.5 mt-1 flex items-center gap-0.5 transition-opacity duration-(--duration-fast) ${latest ? '' : 'opacity-0 focus-within:opacity-100 group-hover:opacity-100'}`}
+            className={`-ml-1.5 mt-1 flex items-center gap-0.5 transition-opacity duration-(--duration-fast) ${latest || speaking ? '' : 'opacity-0 focus-within:opacity-100 group-hover:opacity-100'}`}
           >
             {answering && <CopyButton text={content} />}
+            {answering && <ReadAloudButton message={message} />}
             {/* A note about how the reply ended already offers Retry beside it. */}
             {!notes.some((note) => note.retry) && <RetryButton message={message} />}
             <VersionSwitch message={message} />
@@ -137,7 +143,7 @@ function AssistantMessage({ message, latest }: MessageProps) {
  * Before the first token, a reply may be waiting for its model to load, which takes seconds (minutes
  * for a large model the first time); main says so through the runtime state.
  */
-function Pending({ started }: { started: boolean }) {
+function Pending({ started, stopReading }: { started: boolean; stopReading: boolean }) {
   const loading = useStore(models, (state) =>
     !started && state.runtime?.status === 'loading' ? state.runtime.modelId : null,
   );
@@ -147,6 +153,11 @@ function Pending({ started }: { started: boolean }) {
     <div className="flex h-8 items-center gap-2.5">
       <span className="live-mark" role="img" aria-label="Writing" />
       {loading && <span className="text-muted text-sm">Loading {name ?? 'the model'}…</span>}
+      {started && stopReading && (
+        <IconButton label="Stop reading" size="sm" onClick={stopSpeech}>
+          <Square size={11} strokeWidth={0} fill="currentColor" aria-hidden />
+        </IconButton>
+      )}
     </div>
   );
 }
@@ -216,6 +227,31 @@ function CopyButton({ text }: { text: string }) {
       }}
     >
       {copied ? <Check {...ICON_SM} /> : <Copy {...ICON_SM} />}
+    </IconButton>
+  );
+}
+
+/** Reads the reply in the owner's voice; not offered until there is one (Settings › Voice). */
+function ReadAloudButton({ message }: { message: Message }) {
+  const canSpeak = useCanSpeak();
+  const state = useStore(speech, (current) =>
+    current?.messageId !== message.id ? 'idle' : current.starting ? 'starting' : 'speaking',
+  );
+  if (!canSpeak) return null;
+  return (
+    <IconButton
+      label={state === 'idle' ? 'Read aloud' : 'Stop reading'}
+      size="sm"
+      active={state !== 'idle'}
+      onClick={() => (state === 'idle' ? void readAloud(message.chatId, message.id) : stopSpeech())}
+    >
+      {state === 'idle' ? (
+        <Volume2 {...ICON_SM} />
+      ) : state === 'starting' ? (
+        <LoaderCircle {...ICON_SM} className="animate-spin" />
+      ) : (
+        <Square size={11} strokeWidth={0} fill="currentColor" aria-hidden />
+      )}
     </IconButton>
   );
 }

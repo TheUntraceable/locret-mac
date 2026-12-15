@@ -445,7 +445,7 @@ function downloadStatus(download: Download): string {
   }
 }
 
-function DownloadControls({ download }: { download: Download }) {
+export function DownloadControls({ download }: { download: Download }) {
   return (
     <div className="flex items-center gap-1">
       {download.status === 'downloading' && (
@@ -473,14 +473,14 @@ function DownloadControls({ download }: { download: Download }) {
   );
 }
 
-function DownloadProgress({ download }: { download: Download }) {
+export function DownloadProgress({ download }: { download: Download }) {
   const fraction = download.totalBytes > 0 ? (download.receivedBytes / download.totalBytes) * 100 : null;
   const failed = download.status === 'failed';
   return (
     <>
       <Progress
         value={download.status === 'verifying' || download.status === 'queued' ? null : fraction}
-        label={`Downloading ${fileName(download.filePath)}`}
+        label={`Downloading ${download.kind === 'voice' ? 'the voice model' : fileName(download.filePath)}`}
         className="mt-3"
       />
       <p className={`mt-2 text-xs tabular-nums ${failed ? 'text-danger-fg' : 'text-muted'}`}>

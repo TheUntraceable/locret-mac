@@ -12,6 +12,7 @@ export const replyQueue = createReplyQueue({
       chatId,
       message.text.trim(),
       message.attachments.map((attachment) => attachment.id),
+      true,
     ),
   stop: (chatId) => stopGeneration(chatId),
   discard: (attachments) => {

@@ -138,6 +138,8 @@ export interface Settings {
   expandedProjects?: Id[];
   /** Absent means 'locret'. 'macos' borrows the system's sidebar material, typefaces, accent colour and menus. */
   appearance?: Appearance;
+  /** Each new reply is read aloud as it is written, once there is a voice to read it in. */
+  speakReplies?: boolean;
 }
 
 export const APPEARANCES = ['locret', 'macos'] as const;
@@ -166,7 +168,8 @@ export const NATIVE_MENU_LIMITS = {
 
 // Models and downloads (installed list and files are unencrypted by design)
 
-export type ModelKind = 'chat' | 'embedding';
+/** `voice` speaks replies; it is several files that only native/locret-voice reads, and there is just the one. */
+export type ModelKind = 'chat' | 'embedding' | 'voice';
 
 export type ModelFit = 'recommended' | 'fits' | 'tight' | 'too-large';
 
@@ -224,6 +227,18 @@ export const DEFAULT_EMBEDDING_MODEL = {
   filePath: 'embeddinggemma-2-Q8_0.gguf',
   sizeBytes: 309_855_456,
   dimensions: 768,
+} as const;
+
+/**
+ * The model that speaks replies; install it with `downloads:start` and `kind: 'voice'`. Main fetches the files
+ * it pins by hash (`VOICE_MODEL_FILES`), whatever else the request says.
+ */
+export const VOICE_MODEL = {
+  repoId: 'mlx-community/Ming-3.0-tts-0.5B-bf16',
+  revision: '283b3c342c6fb69a7a87832c97f9799567efe05d',
+  filePath: 'model.safetensors',
+  displayName: 'Ming 3.0',
+  sizeBytes: 2_998_207_914,
 } as const;
 
 export interface InstalledModel {
@@ -529,6 +544,37 @@ export const ATTACHMENT_LIMITS = {
  * model server decodes it without help, and no tag from the original file (title, device, place) is kept.
  */
 export const AUDIO_FORMAT = { sampleRate: 16_000, channels: 1, bitsPerSample: 16, headerBytes: 44 } as const;
+
+/** Recordings of the owner's voice and the speech made from them: the same kind of WAV, at the voice model's rate. */
+export const VOICE_FORMAT = { ...AUDIO_FORMAT, sampleRate: 44_100 } as const;
+
+export const VOICE_LIMITS = {
+  recordings: 20,
+  /** As recorded, before the silence at either end is taken off. */
+  rawSeconds: 60,
+  minSeconds: 3,
+  /** The voice model holds the recording and what it is saying in one small window; longer leaves too little of it. */
+  maxSeconds: 20,
+  transcriptChars: 600,
+} as const;
+
+/** One recording of the owner's voice and what is said in it. Its sound is fetched with `voice:audio`. */
+export interface VoiceRecording {
+  id: Id;
+  transcript: string;
+  seconds: number;
+  createdAt: Timestamp;
+  /** The one whose manner is imitated; the others still steady what the voice sounds like. Exactly one is. */
+  chosen: boolean;
+}
+
+/** What `speech:start` reads aloud: a message, finished or still being written, or a set line to try the voice. */
+export type SpeechSource = { messageId: Id } | { sample: true };
+
+/** The next stretch of speech: 16-bit little-endian mono samples at `VOICE_FORMAT.sampleRate`. */
+export interface SpeechChunk {
+  samples: Uint8Array;
+}
 
 /** Bytes of one second of `AUDIO_FORMAT`. */
 export const AUDIO_BYTES_PER_SECOND =

@@ -22,6 +22,7 @@ const VALIDATORS: { [K in keyof Settings]-?: (value: unknown) => value is Settin
     value.length <= PROJECT_LIMITS.count &&
     value.every((id) => typeof id === 'string' && id.length > 0 && id.length <= 100),
   appearance: (value): value is Appearance => (APPEARANCES as readonly unknown[]).includes(value),
+  speakReplies: (value): value is boolean => typeof value === 'boolean',
 };
 
 /** Plain JSON, deliberately outside the vault: nothing stored here may describe chat content. */

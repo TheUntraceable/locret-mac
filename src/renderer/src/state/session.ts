@@ -20,6 +20,7 @@ import { applyProjectChanged, loadProjects } from './projects';
 import { replyQueue } from './queue';
 import { applySealedChanged, loadSealed } from './sealed';
 import { loadSettings, setSettings } from './settings';
+import { loadVoice, stopSpeechElsewhere } from './speech';
 import { openChat, ui } from './ui';
 
 export function subscribeToMain(): () => void {
@@ -40,6 +41,7 @@ export function subscribeToMain(): () => void {
     // After finishReply, so the reply no longer counts as being written when the next message goes.
     on('generation:finished', ({ chatId, message }) => replyQueue.finished(chatId, message.status)),
     on('search:status', setSearchStatus),
+    ui.subscribe(stopSpeechElsewhere),
   ];
   return () => {
     for (const off of unsubscribe) off();
@@ -79,6 +81,7 @@ export async function loadSession({ land = true } = {}) {
     loadHfAccount(),
     loadSearchStatus(),
     loadSystem(),
+    loadVoice(),
   ]);
   if (land) landInContext();
 }

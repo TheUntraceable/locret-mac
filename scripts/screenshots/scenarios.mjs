@@ -591,6 +591,37 @@ export const scenarios = [
     },
   },
   {
+    // Recordings listed, one recorded from the passage shown (the fake microphone hums), and a line tried.
+    name: 'voice',
+    query: 'voice=ready',
+    steps: async (page) => {
+      await page.key(',', ['meta']);
+      await page.click({ text: 'Voice', selector: '[role=tab]' });
+      await page.shot('ready');
+      await page.click({ text: 'Play', selector: 'main button' });
+      await page.waitFor(`[...document.querySelectorAll('main button')].some((b) => b.textContent === 'Stop')`);
+      await page.shot('speaking');
+      await page.click({ text: 'Add recording', selector: 'main button' });
+      await page.wait(400);
+      await page.shot('passage');
+      await page.click({ text: 'Record', selector: '[role=dialog] button' });
+      await page.waitFor(`document.querySelector('[role=dialog] [role=status]')`);
+      await page.wait(1500);
+      await page.shot('recording');
+      await page.click({ text: 'Done', selector: '[role=dialog] button' });
+      await page.waitFor(`document.querySelectorAll('main section li').length === 3`);
+    },
+  },
+  {
+    name: 'read-aloud',
+    query: 'voice=ready',
+    steps: async (page) => {
+      await page.click('[aria-label="Read aloud"]');
+      await page.waitFor(`document.querySelector('[aria-label="Stop reading"]')`);
+      await page.wait(700);
+    },
+  },
+  {
     name: 'vision-warning',
     steps: async (page) => {
       await page.key('n', ['meta']);
@@ -666,13 +697,15 @@ export const scenarios = [
       await page.wait(900);
     },
   },
-  ...['General', 'Instructions', 'Memory', 'Search and recall', 'Vault', 'Security', 'About'].map((section) => ({
-    name: `settings-${section.toLowerCase().replaceAll(' ', '-')}`,
-    steps: async (page) => {
-      await page.key(',', ['meta']);
-      await page.click({ text: section, selector: '[role=tab]' });
-    },
-  })),
+  ...['General', 'Instructions', 'Memory', 'Voice', 'Search and recall', 'Vault', 'Security', 'About'].map(
+    (section) => ({
+      name: `settings-${section.toLowerCase().replaceAll(' ', '-')}`,
+      steps: async (page) => {
+        await page.key(',', ['meta']);
+        await page.click({ text: section, selector: '[role=tab]' });
+      },
+    }),
+  ),
   ...[
     ['settings-security-v1', 'key=v1'],
     ['settings-security-dev-key', 'key=software'],

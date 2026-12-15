@@ -29,11 +29,13 @@ import { loadSettings, settings, updateSettings } from '../state/settings';
 import { navigate, openChat, type SettingsSection, setVaultDialog } from '../state/ui';
 import { memoryLength, placeMemory } from './memory-list';
 import { CheckSharesDialog, CreateSharesDialog } from './recovery-dialogs';
+import { Voice } from './Voice';
 
 const SECTIONS: { id: SettingsSection; label: string }[] = [
   { id: 'general', label: 'General' },
   { id: 'instructions', label: 'Instructions' },
   { id: 'memory', label: 'Memory' },
+  { id: 'voice', label: 'Voice' },
   { id: 'search', label: 'Search and recall' },
   { id: 'vault', label: 'Vault' },
   { id: 'security', label: 'Security' },
@@ -77,6 +79,9 @@ export function SettingsScreen({ section }: { section: SettingsSection }) {
             <Tabs.Panel value="memory">
               <Memory />
             </Tabs.Panel>
+            <Tabs.Panel value="voice">
+              <Voice />
+            </Tabs.Panel>
             <Tabs.Panel value="search">
               <SearchAndRecall />
             </Tabs.Panel>
@@ -96,7 +101,7 @@ export function SettingsScreen({ section }: { section: SettingsSection }) {
   );
 }
 
-function Heading({ title, body }: { title: string; body?: ReactNode }) {
+export function Heading({ title, body }: { title: string; body?: ReactNode }) {
   return (
     <div className="mb-5">
       <h2 className="font-semibold text-fg text-xl tracking-[-0.01em]">{title}</h2>
@@ -105,11 +110,11 @@ function Heading({ title, body }: { title: string; body?: ReactNode }) {
   );
 }
 
-function Group({ children }: { children: ReactNode }) {
+export function Group({ children }: { children: ReactNode }) {
   return <div className="divide-y divide-border rounded-card border border-border bg-surface">{children}</div>;
 }
 
-function Row({ label, description, children }: { label: string; description?: ReactNode; children: ReactNode }) {
+export function Row({ label, description, children }: { label: string; description?: ReactNode; children: ReactNode }) {
   return (
     <div className="flex items-center justify-between gap-6 px-4 py-3.5">
       <div className="min-w-0">

@@ -39,12 +39,15 @@ import type {
   SearchIndexStatus,
   SearchResults,
   Settings,
+  SpeechChunk,
+  SpeechSource,
   StartedGeneration,
   SystemInfo,
   VaultInfo,
   VaultState,
   VaultStatus,
   VaultVerifyResult,
+  VoiceRecording,
 } from './types';
 
 type Request<Req, Res> = { req: Req; res: Res };
@@ -182,6 +185,23 @@ export interface RequestMap {
   'projects:delete': Request<{ projectId: Id; deleteChats?: boolean }, undefined>;
   /** A project's chats that have messages and are not archived, newest first; starred ones included. */
   'projects:chats': Request<{ projectId: Id; cursor?: string; limit?: number }, Page<ChatSummary>>;
+
+  /** The owner's recordings of their own voice, oldest first. Each change answers with the new list. */
+  'voice:list': Request<undefined, VoiceRecording[]>;
+  /** `bytes` is a `VOICE_FORMAT` WAV and `transcript` exactly what is said in it. The first one added is chosen. */
+  'voice:add': Request<{ bytes: Uint8Array; transcript: string }, VoiceRecording[]>;
+  'voice:choose': Request<{ recordingId: Id }, VoiceRecording[]>;
+  'voice:delete': Request<{ recordingId: Id }, VoiceRecording[]>;
+  'voice:audio': Request<{ recordingId: Id }, { bytes: Uint8Array }>;
+
+  /** Begins reading something aloud, in place of whatever was being read. The sound is pulled with `speech:next`. */
+  'speech:start': Request<SpeechSource, { speechId: Id }>;
+  /**
+   * The next stretch of speech once it is ready, or null at the end (or once stopped). Ask again only as
+   * playback nears the end of what it has: nothing is made that was not asked for.
+   */
+  'speech:next': Request<{ speechId: Id }, SpeechChunk | null>;
+  'speech:stop': Request<{ speechId: Id }, undefined>;
 }
 
 /** Every main → renderer event. */
@@ -284,6 +304,14 @@ export const REQUEST_CHANNELS = Object.keys({
   'projects:update': 1,
   'projects:delete': 1,
   'projects:chats': 1,
+  'voice:list': 1,
+  'voice:add': 1,
+  'voice:choose': 1,
+  'voice:delete': 1,
+  'voice:audio': 1,
+  'speech:start': 1,
+  'speech:next': 1,
+  'speech:stop': 1,
 } satisfies Record<RequestChannel, 1>) as RequestChannel[];
 
 export const EVENT_CHANNELS = Object.keys({

@@ -102,7 +102,7 @@ export class LlamaRuntime implements ModelRuntime {
   async load(modelId: Id, contextLength?: number): Promise<ModelRuntimeState> {
     const record = this.options.registry.get(modelId);
     if (!record) throw new AppError('not-found', 'That model is not installed, or its file is missing');
-    if (record.kind !== 'chat') throw new AppError('invalid-request', 'Embedding models cannot be loaded for chat');
+    if (record.kind !== 'chat') throw new AppError('invalid-request', 'Only chat models can be loaded for chat');
     const trained = record.maxContextLength;
     const context = contextLength ?? Math.min(DEFAULT_CONTEXT_LENGTH, trained ?? DEFAULT_CONTEXT_LENGTH);
     if (!Number.isInteger(context) || context < MIN_CONTEXT_LENGTH || (trained !== null && context > trained)) {

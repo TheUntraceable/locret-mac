@@ -204,6 +204,20 @@ export const MIGRATIONS: readonly ((db: VaultDatabase) => void)[] = [
       CREATE INDEX attachments_chat ON attachments (chat_id);
     `);
   },
+  // Recordings of the owner's voice, which replies are read aloud in. `audio` is a VOICE_FORMAT WAV.
+  (db) => {
+    db.exec(`
+      CREATE TABLE voice_recordings (
+        id TEXT PRIMARY KEY,
+        transcript TEXT NOT NULL,
+        seconds REAL NOT NULL,
+        created_at INTEGER NOT NULL,
+        chosen INTEGER NOT NULL DEFAULT 0 CHECK (chosen IN (0, 1)),
+        audio BLOB NOT NULL
+      ) STRICT;
+      CREATE UNIQUE INDEX voice_recordings_chosen ON voice_recordings (chosen) WHERE chosen = 1;
+    `);
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

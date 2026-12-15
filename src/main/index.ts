@@ -31,6 +31,10 @@ import { registerSearchHandlers } from './search/handlers';
 import { MemoryStore } from './search/memories';
 import { SearchIndex } from './search/search-index';
 import { SettingsStore } from './settings';
+import { registerSpeechHandlers } from './speech/handlers';
+import { Speaker } from './speech/speaker';
+import { VoiceHelper } from './speech/voice-helper';
+import { VoiceStore } from './speech/voices';
 import { AutoLock } from './vault/auto-lock';
 import { type KeyAgreementProvider, SecureEnclaveKeyProvider } from './vault/key-provider';
 import { Recovery } from './vault/recovery';
@@ -158,7 +162,18 @@ async function start(): Promise<void> {
     emit: (event, payload) => router.emit(event, payload),
     search,
     memories,
+    onChatEnd: (chatId) => speaker.chatEnded(chatId),
   });
+  const voices = new VoiceStore(() => vault.database);
+  const speaker = new Speaker({
+    voices,
+    models: registry,
+    replies: generations,
+    autoLock,
+    open: (setup) => new VoiceHelper(bundledBinary('locret-voice', 'locret-voice'), setup),
+  });
+  registry.onChange(() => speaker.modelsChanged());
+  registerSpeechHandlers(router, { voices, speaker });
   registerSearchHandlers(router, { search, memories });
   const menus = new NativeMenus(popupOn(() => window));
   router.handle('menu:popup', (request) => menus.popup(request));
@@ -181,6 +196,7 @@ async function start(): Promise<void> {
   });
   // Lock hooks run in order: the reply in progress is stored before the open sealed chat is written and
   // closed, and both before the runtime kills the server under them.
+  vault.onLock(() => speaker.reset());
   vault.onLock(() => generations.onLock());
   vault.onLock(() => incognito.discard());
   vault.onLock(() => sealed.onLock());
@@ -190,7 +206,10 @@ async function start(): Promise<void> {
   vault.onLock(() => menus.onLock());
   vault.onLock(() => account.onLock());
   // Children outlive their parent on macOS; whatever way the main process ends, the servers end with it.
-  process.once('exit', () => runtime.shutdown());
+  process.once('exit', () => {
+    speaker.reset();
+    runtime.shutdown();
+  });
 
   // Untouched until the macOS appearance first asks for it, so the Locret appearance's window stays as it was.
   let translucent = false;

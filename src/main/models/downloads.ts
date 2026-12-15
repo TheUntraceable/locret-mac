@@ -11,7 +11,14 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import type { Download, DownloadProgress, DownloadStatus, Id, ModelKind } from '../../shared/types';
+import {
+  type Download,
+  type DownloadProgress,
+  type DownloadStatus,
+  type Id,
+  type ModelKind,
+  VOICE_MODEL,
+} from '../../shared/types';
 import { AppError } from '../errors';
 import { ensurePrivateDir, writePrivateFile } from '../private-files';
 import { readGgufSummary, templateSupportsReasoning } from './gguf';
@@ -73,6 +80,8 @@ export interface DownloadManagerOptions {
   origin?: string;
   credentials?: HfCredentials;
   freeDiskBytes: () => number;
+  /** Stands in for `VOICE_MODEL_FILES` in tests. */
+  voiceFiles?: readonly { path: string; size: number; sha256: string }[];
   onChanged: (download: Download) => void;
   onProgress: (progress: DownloadProgress) => void;
   progressIntervalMs?: number;
@@ -82,6 +91,31 @@ export interface DownloadManagerOptions {
 const DISK_MARGIN = 2 * 1024 ** 3;
 const HASH_MISMATCH =
   'The downloaded file did not match the checksum Hugging Face publishes, so it was deleted. Try downloading it again.';
+
+/** What native/locret-voice reads of `VOICE_MODEL`, at its pinned commit; the weights are first, as in any install. */
+export const VOICE_MODEL_FILES = [
+  {
+    path: 'model.safetensors',
+    size: 2_959_055_287,
+    sha256: '16a7086c992a6eab7d855df90c9c2edbb0f4f3a702b3cd697f6011e198d0c8b4',
+  },
+  {
+    path: 'campplus.safetensors',
+    size: 27_699_096,
+    sha256: 'a479586bd8f8f96cdb414eaa2fa07c6cd54d6d1636562e2d75a0211cb3b0a6fd',
+  },
+  {
+    path: 'tokenizer.json',
+    size: 11_431_389,
+    sha256: '87d54ca3b44ea2f822ba39a0a45cb1b61644bd6606d9d3536dea75367bffb06d',
+  },
+  {
+    path: 'tokenizer_config.json',
+    size: 16_260,
+    sha256: '12d6162c815edef24f8606e65b60d43fe0d92b0a4e150a0db8fa01c523aaf36a',
+  },
+  { path: 'config.json', size: 5882, sha256: '6205fe41f5f7591e2f0d666b20464a79a983097f67e91341bfad159edca1d33e' },
+] as const;
 
 /**
  * One download runs at a time; others wait as queued. A download is the model (all shards) plus its
@@ -163,6 +197,30 @@ export class DownloadManager {
       files.push(describe(request.projectorPath, true));
     }
 
+    return this.#enqueue(request, tree.commit, tree.gated, files);
+  }
+
+  /** The voice model, whose files and hashes are pinned here, so Hugging Face is not asked what is in the repo. */
+  async startVoice(): Promise<Download> {
+    const { repoId, revision, filePath } = VOICE_MODEL;
+    const existing = this.#records.find((record) => record.kind === 'voice');
+    if (existing) {
+      if (existing.status === 'paused' || existing.status === 'failed') return this.resume(existing.id);
+      return this.#view(existing);
+    }
+    if (this.options.registry.find(repoId, filePath)) {
+      throw new AppError('invalid-request', 'This model is already installed');
+    }
+    const files = (this.options.voiceFiles ?? VOICE_MODEL_FILES).map((file) => ({ ...file, projector: false }));
+    return this.#enqueue({ kind: 'voice', repoId, filePath, projectorPath: null }, revision, false, files);
+  }
+
+  #enqueue(
+    request: Omit<DownloadRequest, 'revision'>,
+    commit: string,
+    gated: boolean,
+    files: DownloadFile[],
+  ): Download {
     const total = files.reduce((sum, file) => sum + file.size, 0);
     const free = this.options.freeDiskBytes();
     if (total + DISK_MARGIN > free) {
@@ -176,10 +234,10 @@ export class DownloadManager {
       id: randomUUID(),
       kind: request.kind,
       repoId: request.repoId,
-      revision: tree.commit,
+      revision: commit,
       filePath: request.filePath,
       projectorPath: request.projectorPath,
-      gated: tree.gated,
+      gated,
       files,
       status: 'queued',
       error: null,
@@ -376,6 +434,27 @@ export class DownloadManager {
     for (const [index, name] of names.entries()) renameSync(join(dir, `${index}.part`), join(target, name));
     rmSync(dir, { recursive: true, force: true });
 
+    if (record.kind === 'voice') {
+      // Every file matched a hash pinned in this build, so there is nothing to find out about them.
+      registry.add({
+        id: randomUUID(),
+        kind: 'voice',
+        repoId: record.repoId,
+        revision: record.revision,
+        dir: modelDir,
+        files: names,
+        projector: null,
+        sizeBytes: this.#total(record),
+        quantization: null,
+        displayName: VOICE_MODEL.displayName,
+        architecture: null,
+        maxContextLength: null,
+        reasoning: false,
+        installedAt: Date.now(),
+      });
+      this.#completed(record);
+      return;
+    }
     const modelFiles = names.filter((_, index) => !record.files[index]?.projector);
     const projector = names.find((_, index) => record.files[index]?.projector) ?? null;
     let summary: ReturnType<typeof readGgufSummary>;
@@ -410,6 +489,10 @@ export class DownloadManager {
       reasoning: templateSupportsReasoning(summary.chatTemplate),
       installedAt: Date.now(),
     });
+    this.#completed(record);
+  }
+
+  #completed(record: DownloadRecord): void {
     this.#records = this.#records.filter((other) => other.id !== record.id);
     record.status = 'completed';
     this.#save();

@@ -70,7 +70,7 @@ describe('migration to projects', () => {
     raw.pragma('legacy = 4');
     raw.key(Buffer.concat([Buffer.from('raw:bin:'), key]));
     raw.exec(
-      'DROP TABLE sealed_chats; DROP INDEX chats_project; ALTER TABLE chats DROP COLUMN project_id; DROP TABLE projects;',
+      'DROP TABLE voice_recordings; DROP TABLE sealed_chats; DROP INDEX chats_project; ALTER TABLE chats DROP COLUMN project_id; DROP TABLE projects;',
     );
     raw.pragma('user_version = 3');
     const shipped = new Database(':memory:');
@@ -90,7 +90,7 @@ describe('migration to projects', () => {
 
     await h.vault.unlock();
     const db = h.vault.database;
-    expect(db.pragma('user_version', { simple: true })).toBe(6);
+    expect(db.pragma('user_version', { simple: true })).toBe(MIGRATIONS.length);
     const after = dump(db);
     expect(after.chats).toEqual((before.chats as object[]).map((chat) => ({ ...chat, project_id: null })));
     for (const table of tables.filter((name) => name !== 'chats')) expect(after[table]).toEqual(before[table]);

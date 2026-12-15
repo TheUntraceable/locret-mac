@@ -1,4 +1,4 @@
-import { ATTACHMENT_LIMITS, AUDIO_BYTES_PER_SECOND, AUDIO_FORMAT } from '../../shared/types';
+import { ATTACHMENT_LIMITS, AUDIO_BYTES_PER_SECOND, AUDIO_FORMAT, type VOICE_FORMAT } from '../../shared/types';
 import { AppError } from '../errors';
 import { convertAudio } from './audio-helper';
 import { convertImage } from './image-helper';
@@ -185,14 +185,18 @@ function tooLong(quoted: string, seconds: number | null): AppError {
 }
 
 /**
- * Seconds of sound if the bytes are exactly `AUDIO_FORMAT` (the header, then samples to the end of the file
+ * Seconds of sound if the bytes are exactly `format` (the header, then samples to the end of the file
  * and nothing else), or null. Such a file has no room for tags, and the model server reads it as is.
  */
-export function storedAudioSeconds(bytes: Uint8Array): number | null {
-  const { headerBytes, sampleRate, channels, bitsPerSample } = AUDIO_FORMAT;
+export function storedAudioSeconds(
+  bytes: Uint8Array,
+  format: typeof AUDIO_FORMAT | typeof VOICE_FORMAT = AUDIO_FORMAT,
+): number | null {
+  const { headerBytes, sampleRate, channels, bitsPerSample } = format;
   if (bytes.length < headerBytes) return null;
   const data = view(bytes);
   const blockAlign = (channels * bitsPerSample) / 8;
+  const bytesPerSecond = sampleRate * blockAlign;
   const dataBytes = bytes.length - headerBytes;
   const ok =
     latin1(bytes, 0, 4) === 'RIFF' &&
@@ -202,13 +206,13 @@ export function storedAudioSeconds(bytes: Uint8Array): number | null {
     data.getUint16(20, true) === 1 &&
     data.getUint16(22, true) === channels &&
     data.getUint32(24, true) === sampleRate &&
-    data.getUint32(28, true) === AUDIO_BYTES_PER_SECOND &&
+    data.getUint32(28, true) === bytesPerSecond &&
     data.getUint16(32, true) === blockAlign &&
     data.getUint16(34, true) === bitsPerSample &&
     latin1(bytes, 36, 40) === 'data' &&
     data.getUint32(40, true) === dataBytes &&
     dataBytes % blockAlign === 0;
-  return ok ? dataBytes / AUDIO_BYTES_PER_SECOND : null;
+  return ok ? dataBytes / bytesPerSecond : null;
 }
 
 /** Length of a stored audio attachment, from its size alone. */

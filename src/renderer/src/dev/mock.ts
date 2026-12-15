@@ -30,7 +30,12 @@ import {
   type SearchIndexStatus,
   type Settings,
   type VaultState,
+  VOICE_FORMAT,
+  VOICE_MODEL,
+  type VoiceRecording,
 } from '../../../shared/types';
+import { encodeWav } from '../chat/wav';
+import { PASSAGES } from '../settings/voice-files';
 import {
   AUDIO_MODEL,
   ago,
@@ -74,6 +79,29 @@ declare global {
 }
 
 const GB = 1_000_000_000;
+const VOICE_INSTALLED: InstalledModel = {
+  id: 'model-voice',
+  kind: 'voice',
+  repoId: VOICE_MODEL.repoId,
+  fileName: VOICE_MODEL.filePath,
+  displayName: VOICE_MODEL.displayName,
+  sizeBytes: VOICE_MODEL.sizeBytes,
+  quantization: null,
+  vision: false,
+  audio: false,
+  reasoning: false,
+  maxContextLength: null,
+  installedAt: 0,
+};
+
+/** A quiet hum standing in for speech, as bare samples or as a recording's WAV. */
+function tone(seconds: number, wav: boolean): Uint8Array {
+  const samples = new Float32Array(Math.round(seconds * VOICE_FORMAT.sampleRate)).map(
+    (_, index) => Math.sin((index * 2 * Math.PI * 180) / VOICE_FORMAT.sampleRate) * 0.05,
+  );
+  const bytes = encodeWav(samples, VOICE_FORMAT.sampleRate);
+  return wav ? bytes : bytes.slice(VOICE_FORMAT.headerBytes);
+}
 const MEMORY_BYTES = 36 * 1024 ** 3;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 let idCounter = 0;
@@ -138,6 +166,20 @@ export async function installMock(params: URLSearchParams): Promise<void> {
     params.get('downloads') === 'none' ? [] : seed.downloads.map((d) => [d.id, d]),
   );
   let memory: MemoryItem[] = seed.memory;
+  // `voice=ready` has the voice model and two recordings of the owner; `voice=model` the model alone.
+  const voiceParam = params.get('voice');
+  if (voiceParam === 'ready' || voiceParam === 'model') installed = [...installed, VOICE_INSTALLED];
+  let recordings: VoiceRecording[] =
+    voiceParam === 'ready'
+      ? PASSAGES.slice(0, 2).map((transcript, index) => ({
+          id: `voice-${index}`,
+          transcript,
+          seconds: 9.4 - index * 1.2,
+          createdAt: ago(1),
+          chosen: index === 0,
+        }))
+      : [];
+  let speechPassages = 0;
   // `projects=some` files a few seeded chats in three projects; `projects=many` adds five more.
   const projectsParam = params.get('projects');
   const seededProjects =
@@ -939,6 +981,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
 
     'downloads:list': () => [...downloads.values()],
     'downloads:start': (request) => {
+      const voiceBytes = request.kind === 'voice' ? VOICE_MODEL.sizeBytes : null;
       const listing = resolve(request.repoId);
       const file = listing.files.find((f) => f.path === request.filePath);
       const projector = listing.projectors.find((p) => p.path === request.projectorPath);
@@ -950,7 +993,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
         projectorPath: request.projectorPath,
         status: 'downloading',
         receivedBytes: 0,
-        totalBytes: (file?.sizeBytes ?? MODELS.embedding.sizeBytes) + (projector?.sizeBytes ?? 0),
+        totalBytes: voiceBytes ?? (file?.sizeBytes ?? MODELS.embedding.sizeBytes) + (projector?.sizeBytes ?? 0),
         bytesPerSecond: null,
         error: null,
         startedAt: Date.now(),
@@ -1328,6 +1371,38 @@ export async function installMock(params: URLSearchParams): Promise<void> {
     'instructions:set': ({ text }) => {
       instructions = text;
       return { text };
+    },
+
+    'voice:list': () => [...recordings],
+    'voice:add': ({ bytes, transcript }) => {
+      const seconds = (bytes.byteLength - VOICE_FORMAT.headerBytes) / (VOICE_FORMAT.sampleRate * 2);
+      const chosen = recordings.length === 0;
+      recordings = [...recordings, { id: newId('voice'), transcript, seconds, createdAt: Date.now(), chosen }];
+      return recordings;
+    },
+    'voice:choose': ({ recordingId }) => {
+      recordings = recordings.map((item) => ({ ...item, chosen: item.id === recordingId }));
+      return recordings;
+    },
+    'voice:delete': ({ recordingId }) => {
+      recordings = recordings.filter((item) => item.id !== recordingId);
+      if (!recordings.some((item) => item.chosen)) {
+        recordings = recordings.map((item, index) => ({ ...item, chosen: index === 0 }));
+      }
+      return recordings;
+    },
+    'voice:audio': () => ({ bytes: tone(2, true) }),
+    'speech:start': () => {
+      speechPassages = 4;
+      return { speechId: newId('speech') };
+    },
+    'speech:next': async () => {
+      await sleep(400);
+      return speechPassages-- > 0 ? { samples: tone(1.5, false) } : null;
+    },
+    'speech:stop': () => {
+      speechPassages = 0;
+      return undefined;
     },
 
     'projects:list': () =>

@@ -1,6 +1,6 @@
 import { statfsSync } from 'node:fs';
 import { cpus, totalmem } from 'node:os';
-import type { HfPage, ModelKind, SearchIndexStatus } from '../shared/types';
+import type { HfPage, SearchIndexStatus } from '../shared/types';
 import { AppError } from './errors';
 import type { IpcRouter } from './ipc';
 import type { DownloadManager } from './models/downloads';
@@ -82,11 +82,12 @@ export function registerModelHandlers(router: IpcRouter, services: ModelServices
   router.handle('downloads:list', () => downloads.list());
   router.handle('downloads:start', (request) => {
     const kind = (request as { kind?: unknown })?.kind;
-    if (kind !== 'chat' && kind !== 'embedding')
-      throw new AppError('invalid-request', 'kind must be chat or embedding');
+    if (kind !== 'chat' && kind !== 'embedding' && kind !== 'voice')
+      throw new AppError('invalid-request', 'kind must be chat, embedding or voice');
+    if (kind === 'voice') return downloads.startVoice();
     const projector = (request as { projectorPath?: unknown }).projectorPath;
     return downloads.start({
-      kind: kind as ModelKind,
+      kind,
       repoId: text(request, 'repoId', 200),
       revision: text(request, 'revision', 200),
       filePath: text(request, 'filePath', 1000),

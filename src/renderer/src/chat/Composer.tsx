@@ -399,7 +399,7 @@ const LEVEL_BARS = [
 ];
 
 /** That the microphone is live, for how long, and that it hears something. */
-function RecordingStatus({ state }: { state: RecordingState }) {
+export function RecordingStatus({ state }: { state: RecordingState }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 250);

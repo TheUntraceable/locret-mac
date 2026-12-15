@@ -5,6 +5,7 @@ import { applyStarted, mergeBranchPage, siblingStep } from '../lib/branches';
 import { createStore } from '../lib/store';
 import { rememberChat } from './chats';
 import { generationFor, resumeReply, trackStarted } from './live';
+import { replyBegan, stopSpeech } from './speech';
 
 export interface Conversation {
   chatId: Id;
@@ -148,17 +149,19 @@ export async function createChat(
   }
 }
 
-function started(chatId: Id, result: StartedGeneration, replaces: Id | null) {
+function started(chatId: Id, result: StartedGeneration, replaces: Id | null, queued = false) {
   patch(chatId, (current) => ({
     messages: applyStarted(current.messages, result, replaces),
     chat: current.chat && { ...current.chat, activeLeafId: result.assistantMessage.id },
   }));
   trackStarted(result);
+  replyBegan(chatId, result.assistantMessage.id, queued);
 }
 
-export async function sendMessage(chatId: Id, content: string, attachmentIds: Id[]): Promise<boolean> {
+/** `queued`: it waited for the reply before it, which may still be being read aloud. */
+export async function sendMessage(chatId: Id, content: string, attachmentIds: Id[], queued = false): Promise<boolean> {
   try {
-    started(chatId, await call('messages:send', { chatId, content, attachmentIds }), null);
+    started(chatId, await call('messages:send', { chatId, content, attachmentIds }), null, queued);
     return true;
   } catch (error) {
     toast('Couldn’t send your message.', { description: errorMessage(error), tone: 'danger' });
@@ -191,6 +194,7 @@ export async function retryMessage(chatId: Id, messageId: Id, modelId?: Id) {
 }
 
 export async function stopGeneration(chatId: Id) {
+  stopSpeech();
   const generationId = generationFor(chatId);
   if (!generationId) return;
   try {

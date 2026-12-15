@@ -36,6 +36,8 @@ export interface GenerationOptions {
   emit: <E extends EventChannel>(event: E, payload: EventMap[E]) => void;
   search: SearchIndex;
   memories: MemoryStore;
+  /** A chat is being deleted or closed: whatever else is being done with its text must end too. */
+  onChatEnd?: (chatId: Id) => void;
   /**
    * Longest a reply waits for the query embedding that recall needs, counted from the start (it runs while
    * the model loads). Warm, it takes 5-10 ms; starting the embedding server takes about 600 ms.
@@ -180,6 +182,18 @@ export class Generations {
     return this.#start(store, chat, model, null, original.parentId, modelId);
   }
 
+  /** A reply's text as far as it has been written, for reading aloud. Throws once the message is gone. */
+  replyText(messageId: Id): { chatId: Id; content: string; finished: boolean; private: boolean } {
+    const store = this.#storeOf(messageId);
+    const running = this.#running;
+    if (running && !running.closed && running.messageId === messageId) {
+      return { chatId: running.chatId, content: running.content, finished: false, private: store.kind !== 'vault' };
+    }
+    const { chatId, role, content, status } = store.getMessage(messageId);
+    if (role !== 'assistant') throw new AppError('invalid-request', 'Only replies can be read aloud');
+    return { chatId, content, finished: status !== 'streaming', private: store.kind !== 'vault' };
+  }
+
   #storeOf(messageId: Id): ChatStore {
     const { incognito, sealed } = this.options;
     if (incognito.hasMessage(messageId)) return incognito.store;
@@ -196,6 +210,7 @@ export class Generations {
 
   /** Before a chat is deleted: its reply ends without writing anything more. */
   cancelChat(chatId: Id): void {
+    this.options.onChatEnd?.(chatId);
     const running = this.#running;
     if (!running || running.chatId !== chatId) return;
     running.closed = true;
@@ -214,6 +229,7 @@ export class Generations {
 
   /** The same for one chat, as a sealed chat closes: its reply is stored, as far as it got, before it is written. */
   endChat(chatId: Id): void {
+    this.options.onChatEnd?.(chatId);
     const running = this.#running;
     if (running?.chatId === chatId) this.#endNow(running);
   }

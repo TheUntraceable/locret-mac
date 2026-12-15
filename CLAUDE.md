@@ -30,6 +30,10 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
 - `src/main/search` — chunking and Markdown-to-text (`text.ts`), the keyword (FTS5) and vector index with its
   background embedding loop, hybrid search and recall selection (`search-index.ts`), in-memory vectors
   (`vectors.ts`), saved memories and the `save_memory` tool (`memories.ts`); `handlers.ts` registers their IPC
+- `src/main/speech` — replies read aloud in the owner's voice: their recordings (`voices.ts`), Markdown to what is
+  said (`spoken-text.ts`, `numbers.ts`), one reply at a time (`speaker.ts`), the helper's caller
+  (`voice-helper.ts`); `handlers.ts` registers their IPC. The renderer side is `state/speech.ts` (pulls passages with
+  `speech:next` and plays them) and `settings/Voice.tsx`
 - `src/preload` — exposes `window.locret` (`invoke`, `on`) with a channel allowlist; nothing else
 - `src/renderer` — React UI; talks to main only through `call()` in `src/ipc.ts`. `projects/` holds the project page,
   its delete dialog and the chat menus' Move to project; the sidebar's Projects and Sealed sections are in
@@ -45,6 +49,11 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
 - `native/locret-audio` — Swift AudioToolbox helper that turns M4A, MP3, AIFF, FLAC, CAF, Ogg and any WAV into
   the one stored form (`AUDIO_FORMAT`: 16 kHz mono 16-bit WAV, a 44-byte header and samples, nothing else), built
   to `resources/bin/locret-audio/locret-audio`; spawned by `src/main/chat/audio-helper.ts`
+- `native/locret-voice` — Swift package over `mlx-audio-swift` (pinned) that runs the voice model, Ming 3.0, built to
+  `resources/bin/locret-voice/`; spawned by `src/main/speech/voice-helper.ts` and kept running between passages.
+  Built without Xcode, so its Metal shaders come from `scripts/fetch-mlx-metallib.mjs` (pinned wheel + SHA-256),
+  which must be the MLX version in `Package.resolved`: bump the two together. `build.sh` corrects one line of the
+  pinned checkout (Ming's length limit, which cut sentences off) and fails if that line has moved
 - `scripts/fetch-llama-server.mjs` — places a pinned llama.cpp release (tag + SHA-256) in `resources/bin/llama-server/`;
   part of `build:native`. Bump both constants together. `--local-build <checkout>` puts a build from source there
   instead, for development while no release has a change the app needs (stamped with its commit, announced on
@@ -191,9 +200,18 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
 - Microphone (`src/main/microphone.ts`, `chat/recorder.ts`): the renderer session refuses every permission except
   audio capture for the app's own page, in the main frame, while unlocked; camera, screen, and a request for
   audio with video stay refused. Recording starts only from the composer's Record button (shown when the chat's
-  model hears audio), is always visible while it runs, stops when the chat is left, and lives only in renderer
-  memory until it is attached through `attachments:add` like any file; a lock discards the page and the stream.
+  model hears audio) or the one in Settings › Voice, is always visible while it runs, stops when the chat is left, and lives only in renderer
+  memory until it is attached through `attachments:add` like any file, or saved through `voice:add`; a lock discards the page and the stream.
   CSP allows `media-src blob:` only so a stored recording can be played back. No new IPC channel.
+- Speech: the owner's recordings and the words said in them live only in vault.db (`voice_recordings`); they and the
+  text being spoken reach `locret-voice` only over stdin, and sound comes back only over stdout. No argv, an empty
+  env, and a sandbox that denies network and file writes before reading, with one exception: macOS's own cache of
+  compiled Metal shaders (`com.apple.metal*` in the user cache folder), without which each start takes 12 s longer.
+  Nothing spoken is stored. The helper holds conversation text, so it is killed on lock (the first lock hook), quit,
+  the end of an incognito or sealed chat it read from, any change to the recordings or the model, and after two idle
+  minutes (it uses about 3 GB). The renderer pulls passages; a minute without a pull ends the speech, so a stuck
+  renderer cannot hold auto-lock off. The voice model's files are named, sized and hashed in main
+  (`VOICE_MODEL_FILES`), since Hugging Face publishes no SHA-256 for its small ones; the renderer cannot ask for others.
 - Image conversion: HEIC, AVIF, TIFF, and JPEGs carrying EXIF/XMP/IPTC, go through `locret-image` and only its
   output is stored: primary frame, upright, sRGB, at most 2048 px on the long edge, no source metadata (GPS
   included). Bytes travel only over stdin/stdout; no argv, an empty env, a 15 s kill timer. The helper puts itself

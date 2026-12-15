@@ -1,11 +1,12 @@
+import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { Download } from '../../shared/types';
+import { type Download, VOICE_MODEL } from '../../shared/types';
 import { AppError } from '../errors';
 import { type FakeHf, type FakeRepo, ggufBytes, LOCAL_ONLY, startFakeHf } from '../test/fake-hf';
 import { tempDirs } from '../test/helpers';
-import { DownloadManager, displayNameFor } from './downloads';
+import { DownloadManager, displayNameFor, VOICE_MODEL_FILES } from './downloads';
 import type { HfCredentials } from './hf';
 import { ModelRegistry } from './registry';
 
@@ -19,6 +20,12 @@ const SHARD_1 = ggufBytes({ 'general.architecture': 'llama', 'general.name': 'Sp
 const SHARD_2 = Buffer.alloc(300 * 1024, 3);
 const EMBEDDER = ggufBytes({ 'general.architecture': 'bert', 'bert.pooling_type': { u32: 1 } }, 64 * 1024);
 const ADAPTER = ggufBytes({ 'general.architecture': 'qwen35', 'general.type': 'adapter' }, 64 * 1024);
+
+const VOICE_CONFIG = Buffer.from('{}');
+const VOICE_FILES = [
+  { path: 'model.safetensors', bytes: SHARD_2 },
+  { path: 'config.json', bytes: VOICE_CONFIG },
+].map(({ path, bytes }) => ({ path, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') }));
 
 const REPOS: FakeRepo[] = [
   {
@@ -35,6 +42,13 @@ const REPOS: FakeRepo[] = [
       { path: 'Tiny-P3-F16.gguf', bytes: ADAPTER },
     ],
   },
+  {
+    repoId: VOICE_MODEL.repoId,
+    files: [
+      { path: 'model.safetensors', bytes: SHARD_2 },
+      { path: 'config.json', bytes: VOICE_CONFIG },
+    ],
+  },
   { repoId: 'u/gated', gated: 'manual', granted: true, files: [{ path: 'Tiny-Q4_0.gguf', bytes: MODEL }] },
 ];
 
@@ -46,7 +60,9 @@ afterEach(async () => {
   hf = null;
 });
 
-async function setup(options: { dir?: string; freeDisk?: number; credentials?: HfCredentials } = {}) {
+async function setup(
+  options: { dir?: string; freeDisk?: number; credentials?: HfCredentials; voiceFiles?: typeof VOICE_FILES } = {},
+) {
   hf ??= await startFakeHf(REPOS);
   const dir = options.dir ?? tempDir();
   const events: Download[] = [];
@@ -58,6 +74,7 @@ async function setup(options: { dir?: string; freeDisk?: number; credentials?: H
     policy: LOCAL_ONLY,
     origin: hf.origin,
     credentials: options.credentials,
+    voiceFiles: options.voiceFiles ?? VOICE_FILES,
     freeDiskBytes: () => options.freeDisk ?? 1e12,
     onChanged: (download) => events.push(download),
     onProgress: () => {},
@@ -286,6 +303,43 @@ describe('DownloadManager', () => {
     });
     expect(registry.list()).toEqual([]);
     expect(existsSync(join(dir, 'models', 'u__r', 'Tiny-P3-F16.gguf'))).toBe(false);
+  });
+
+  it('installs the voice model from its pinned files, without asking what is in the repo', async () => {
+    const { dir, hf, registry, manager, settled } = await setup();
+    const before = hf.requests.length;
+    const download = await manager.startVoice();
+    expect(await settled(download.id)).toMatchObject({ kind: 'voice', status: 'completed' });
+    const asked = hf.requests.slice(before).map((request) => request.path);
+    expect(asked.some((path) => path.startsWith('/api/'))).toBe(false);
+    expect(
+      asked.filter((path) => path.includes('/resolve/')).every((path) => path.includes(VOICE_MODEL.revision)),
+    ).toBe(true);
+    const [record] = registry.records();
+    expect(record).toMatchObject({
+      kind: 'voice',
+      files: ['model.safetensors', 'config.json'],
+      displayName: VOICE_MODEL.displayName,
+      sizeBytes: SHARD_2.length + VOICE_CONFIG.length,
+    });
+    await expect(manager.startVoice()).rejects.toThrow(/already installed/);
+    // Still there when the app starts again.
+    expect(new ModelRegistry(join(dir, 'models.json'), join(dir, 'models')).list()).toHaveLength(1);
+  });
+
+  it('refuses a voice model file that is not the pinned one', async () => {
+    const [weights, config] = VOICE_FILES;
+    const { registry, manager, settled } = await setup({
+      voiceFiles: [weights, { ...config, sha256: 'f'.repeat(64) }] as typeof VOICE_FILES,
+    });
+    const download = await manager.startVoice();
+    expect(await settled(download.id)).toMatchObject({ status: 'failed', error: expect.stringContaining('checksum') });
+    expect(registry.list()).toEqual([]);
+  });
+
+  it('pins files that add up to the size people are told', () => {
+    expect(VOICE_MODEL_FILES.reduce((sum, file) => sum + file.size, 0)).toBe(VOICE_MODEL.sizeBytes);
+    expect(VOICE_MODEL_FILES[0].path).toBe(VOICE_MODEL.filePath);
   });
 
   it('rejects a repo id that is not exactly owner/name before any request is made', async () => {

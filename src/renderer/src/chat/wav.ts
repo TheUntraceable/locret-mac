@@ -1,8 +1,11 @@
-import { AUDIO_BYTES_PER_SECOND, AUDIO_FORMAT } from '../../../shared/types';
+import { AUDIO_FORMAT } from '../../../shared/types';
 
-/** Mono samples at `AUDIO_FORMAT.sampleRate`, as the WAV file main stores as it is (see `AUDIO_FORMAT`). */
-export function encodeWav(samples: Float32Array): Uint8Array<ArrayBuffer> {
-  const { headerBytes, sampleRate, channels, bitsPerSample } = AUDIO_FORMAT;
+/** Mono samples at `sampleRate`, as the WAV file main takes (see `AUDIO_FORMAT` and `VOICE_FORMAT`). */
+export function encodeWav(
+  samples: Float32Array,
+  sampleRate: number = AUDIO_FORMAT.sampleRate,
+): Uint8Array<ArrayBuffer> {
+  const { headerBytes, channels, bitsPerSample } = AUDIO_FORMAT;
   const dataBytes = samples.length * 2;
   const bytes = new Uint8Array(headerBytes + dataBytes);
   const view = new DataView(bytes.buffer);
@@ -16,7 +19,7 @@ export function encodeWav(samples: Float32Array): Uint8Array<ArrayBuffer> {
   view.setUint16(20, 1, true);
   view.setUint16(22, channels, true);
   view.setUint32(24, sampleRate, true);
-  view.setUint32(28, AUDIO_BYTES_PER_SECOND, true);
+  view.setUint32(28, (sampleRate * channels * bitsPerSample) / 8, true);
   view.setUint16(32, (channels * bitsPerSample) / 8, true);
   view.setUint16(34, bitsPerSample, true);
   ascii(36, 'data');

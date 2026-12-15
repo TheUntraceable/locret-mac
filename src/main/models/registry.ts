@@ -161,7 +161,7 @@ function load(file: string): ModelRecord[] {
       typeof entry === 'object' &&
       entry !== null &&
       typeof entry.id === 'string' &&
-      (entry.kind === 'chat' || entry.kind === 'embedding') &&
+      (entry.kind === 'chat' || entry.kind === 'embedding' || entry.kind === 'voice') &&
       typeof entry.repoId === 'string' &&
       typeof entry.dir === 'string' &&
       !entry.dir.includes('..') &&

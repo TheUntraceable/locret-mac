@@ -1,8 +1,9 @@
-import { ATTACHMENT_LIMITS, AUDIO_FORMAT, type Id } from '../../../shared/types';
+import { ATTACHMENT_LIMITS, AUDIO_FORMAT, type Id, VOICE_FORMAT, VOICE_LIMITS } from '../../../shared/types';
 import { createStore } from '../lib/store';
+import { stopSpeech } from '../state/speech';
 import { encodeWav, loudness } from './wav';
 
-/** The recording in progress, if any: one at a time, for one chat. Only its state; the sound is in `session`. */
+/** The recording in progress, if any: one at a time, for one chat or (as `VOICE_SAMPLE`) of the owner's voice. Only its state; the sound is in `session`. */
 export interface RecordingState {
   chatId: Id;
   startedAt: number;
@@ -11,6 +12,9 @@ export interface RecordingState {
   /** Being turned into a file after Stop. */
   finishing: boolean;
 }
+
+/** Stands in for a chat's id while a recording is of the owner's voice, in Settings. */
+export const VOICE_SAMPLE: Id = 'voice';
 
 export const recording = createStore<RecordingState | null>(null);
 
@@ -52,6 +56,8 @@ export class RecordingError extends Error {}
  */
 export async function startRecording(chatId: Id, onLimit: () => void): Promise<void> {
   if (session) return;
+  stopSpeech();
+  const ownVoice = chatId === VOICE_SAMPLE;
   const Processor = (globalThis as { MediaStreamTrackProcessor?: TrackProcessor }).MediaStreamTrackProcessor;
   if (!navigator.mediaDevices?.getUserMedia || !Processor) {
     throw new RecordingError('Recording isn’t available here.');
@@ -59,7 +65,12 @@ export async function startRecording(chatId: Id, onLimit: () => void): Promise<v
   let stream: MediaStream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({
-      audio: { channelCount: { ideal: 1 }, sampleRate: { ideal: AUDIO_FORMAT.sampleRate } },
+      audio: {
+        channelCount: { ideal: 1 },
+        sampleRate: { ideal: ownVoice ? VOICE_FORMAT.sampleRate : AUDIO_FORMAT.sampleRate },
+        // Clean-up that helps a message be understood changes how a voice sounds.
+        ...(ownVoice ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false } : {}),
+      },
       video: false,
     });
   } catch (error) {
@@ -116,7 +127,7 @@ async function drain(current: Session, onLimit: () => void): Promise<void> {
           const level = Math.min(1, loudness(block) * 6);
           recording.set((state) => (state && !state.finishing ? { ...state, level } : state));
         }
-        if (!limited && current.frames >= ATTACHMENT_LIMITS.audioSeconds * current.sampleRate) {
+        if (!limited && current.frames >= longest(current) * current.sampleRate) {
           limited = true;
           onLimit();
         }
@@ -128,6 +139,9 @@ async function drain(current: Session, onLimit: () => void): Promise<void> {
     // The reader was cancelled, or the device went away; what was heard until then is kept.
   }
 }
+
+const longest = (current: Session) =>
+  current.chatId === VOICE_SAMPLE ? VOICE_LIMITS.rawSeconds : ATTACHMENT_LIMITS.audioSeconds;
 
 function release(current: Session): void {
   void current.reader.cancel().catch(() => {});
@@ -156,7 +170,7 @@ export async function finishRecording(): Promise<Uint8Array<ArrayBuffer> | null>
   await current.drained;
   try {
     if (session !== current || current.frames === 0) return null;
-    const limit = ATTACHMENT_LIMITS.audioSeconds * current.sampleRate;
+    const limit = longest(current) * current.sampleRate;
     const samples = new Float32Array(Math.min(current.frames, limit));
     let offset = 0;
     for (const block of current.blocks) {
@@ -164,8 +178,9 @@ export async function finishRecording(): Promise<Uint8Array<ArrayBuffer> | null>
       samples.set(block.subarray(0, samples.length - offset), offset);
       offset += block.length;
     }
-    const resampled = await resample(samples, current.sampleRate);
-    return session === current ? encodeWav(resampled) : null;
+    const target = current.chatId === VOICE_SAMPLE ? VOICE_FORMAT.sampleRate : AUDIO_FORMAT.sampleRate;
+    const resampled = await resample(samples, current.sampleRate, target);
+    return session === current ? encodeWav(resampled, target) : null;
   } finally {
     current.blocks.length = 0;
     if (session === current) {
@@ -175,8 +190,7 @@ export async function finishRecording(): Promise<Uint8Array<ArrayBuffer> | null>
   }
 }
 
-async function resample(samples: Float32Array<ArrayBuffer>, sampleRate: number): Promise<Float32Array> {
-  const target = AUDIO_FORMAT.sampleRate;
+async function resample(samples: Float32Array<ArrayBuffer>, sampleRate: number, target: number): Promise<Float32Array> {
   if (sampleRate === target) return samples;
   const length = Math.max(1, Math.round((samples.length * target) / sampleRate));
   const context = new OfflineAudioContext(1, length, target);

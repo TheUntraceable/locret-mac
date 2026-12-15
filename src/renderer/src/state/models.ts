@@ -93,10 +93,14 @@ export function applyDownloadChanged(download: Download) {
   const before = state.status === 'ready' ? state.value.find((item) => item.id === download.id) : undefined;
   upsertDownload(download);
   if (!before || before.status === download.status) return;
-  const name = download.filePath.split('/').at(-1) ?? download.filePath;
+  const name =
+    download.kind === 'voice' ? 'The voice model' : (download.filePath.split('/').at(-1) ?? download.filePath);
   if (download.status === 'completed') toast('Download finished.', { description: `${name} is ready to use.` });
   if (download.status === 'failed')
-    toast(`Couldn’t download ${name}.`, { description: download.error ?? undefined, tone: 'danger' });
+    toast(`Couldn’t download ${download.kind === 'voice' ? 'the voice model' : name}.`, {
+      description: download.error ?? undefined,
+      tone: 'danger',
+    });
 }
 
 export function applyDownloadProgress(progress: DownloadProgress) {
