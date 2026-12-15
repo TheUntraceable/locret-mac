@@ -24,8 +24,8 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
-const TAG = 'b12909';
-const SHA256 = '13b33f7ce475c97b9030c3873a8d1d0bbbfee70544ea2d177395fb962edddd73';
+const TAG = 'b13335';
+const SHA256 = 'b2b4a5f84587254a49bdfe3a42ccd4678a15c87484d864e44a6f43f44defe2e6';
 const ARCHIVE = `llama-${TAG}-bin-macos-arm64.tar.gz`;
 const URL_ = `https://github.com/ggml-org/llama.cpp/releases/download/${TAG}/${ARCHIVE}`;
 
