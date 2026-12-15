@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ATTACHMENT_LIMITS } from '../../shared/types';
-import { chatHarness, IMAGE_HELPER } from '../test/chat-harness';
+import { chatHarness, HELPERS, IMAGE_HELPER } from '../test/chat-harness';
 import { tempDirs } from '../test/helpers';
 import { colourAt, EXIF_MARKERS, makePhotos } from '../test/photos';
 import { cleanName, prepareAttachment, sniff } from './attachments';
@@ -17,7 +17,7 @@ vi.mock('node:child_process', async (importOriginal) => {
 
 const tempDir = tempDirs();
 const prepare = (name: string, declaredType: string, data: Uint8Array) =>
-  prepareAttachment(name, declaredType, data, IMAGE_HELPER);
+  prepareAttachment(name, declaredType, data, HELPERS);
 const PDF_MARKER = 'LOCRETPDFMARKER9e2b';
 
 function bytes(...parts: (string | number[])[]): Uint8Array {
@@ -142,8 +142,8 @@ describe('preparing attachments', () => {
     expect(await refusal('app.exe', bytes('MZ', [0x90, 0, 3, 0, 0, 0]))).toMatchObject({
       code: 'invalid-request',
       message:
-        '“app.exe” is not a file Locret can read. Attach images (JPEG, PNG, HEIC, GIF, WebP and the like), PDFs, ' +
-        'or text files.',
+        '“app.exe” is not a file Locret can read. Attach images (JPEG, PNG, HEIC, GIF, WebP and the like), ' +
+        'audio (M4A, MP3, WAV and the like), PDFs, or text files.',
     });
     expect(await refusal('empty.txt', new Uint8Array())).toMatchObject({ message: '“empty.txt” is empty' });
     expect(await refusal('blank.txt', text('  \n\t '))).toMatchObject({ message: '“blank.txt” has no text in it' });
@@ -357,7 +357,9 @@ describe('photos', () => {
     expect(() => process.kill(pid, 0)).toThrow();
 
     expect(
-      await prepareAttachment('IMG.HEIC', '', read(photos.heic), join(dir, 'missing')).catch((error) => error),
+      await prepareAttachment('IMG.HEIC', '', read(photos.heic), { ...HELPERS, image: join(dir, 'missing') }).catch(
+        (error) => error,
+      ),
     ).toMatchObject({
       code: 'internal',
       message: expect.stringMatching(/^“IMG.HEIC” could not be converted: the converter could not start/),

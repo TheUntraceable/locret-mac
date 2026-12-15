@@ -70,7 +70,7 @@ async function start(): Promise<void> {
 
   const vault = new Vault(vaultFiles(dataDir), await keyProvider());
   const settings = new SettingsStore(join(dataDir, 'settings.json'));
-  const rendererSession = prepareRendererSession();
+  const rendererSession = prepareRendererSession(() => vault.state === 'unlocked');
   let window: BrowserWindow | null = null;
   let quitting = false;
 
@@ -174,7 +174,10 @@ async function start(): Promise<void> {
       const result = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options);
       return result.canceled ? [] : result.filePaths;
     },
-    imageHelper: bundledBinary('locret-image', 'locret-image'),
+    helpers: {
+      image: bundledBinary('locret-image', 'locret-image'),
+      audio: bundledBinary('locret-audio', 'locret-audio'),
+    },
   });
   // Lock hooks run in order: the reply in progress is stored before the open sealed chat is written and
   // closed, and both before the runtime kills the server under them.

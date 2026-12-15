@@ -2,6 +2,7 @@ import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import type { Id, InstalledModel, ModelKind } from '../../shared/types';
 import { writePrivateFile } from '../private-files';
+import { type ProjectorInputs, readGgufSummary } from './gguf';
 
 /** What main keeps per install; `InstalledModel` is the view the renderer gets. */
 export interface ModelRecord {
@@ -14,6 +15,8 @@ export interface ModelRecord {
   /** All shards in order; the first is what llama-server is given. */
   files: string[];
   projector: string | null;
+  /** What the projector lets the model take; absent in entries written before audio, and then read from the file. */
+  projectorInputs?: ProjectorInputs;
   sizeBytes: number;
   quantization: string | null;
   displayName: string;
@@ -42,8 +45,13 @@ export class ModelRegistry {
     const before = JSON.stringify(this.#records);
     this.#records = this.#records.flatMap((record) => {
       if (!record.files.every((file) => existsSync(this.pathOf(record, file)))) return [];
-      if (record.projector && !existsSync(this.pathOf(record, record.projector)))
-        return [{ ...record, projector: null }];
+      if (record.projector && !existsSync(this.pathOf(record, record.projector))) {
+        const { projectorInputs: _, ...rest } = record;
+        return [{ ...rest, projector: null }];
+      }
+      if (record.projector && !record.projectorInputs) {
+        return [{ ...record, projectorInputs: readProjectorInputs(this.pathOf(record, record.projector)) }];
+      }
       return [record];
     });
     if (JSON.stringify(this.#records) !== before) this.#save();
@@ -105,6 +113,23 @@ export class ModelRegistry {
   }
 }
 
+/** A projector whose header cannot be read is taken for a vision one, as every projector once was. */
+export function readProjectorInputs(path: string): ProjectorInputs {
+  try {
+    const { isProjector, projectorInputs } = readGgufSummary(path);
+    if (isProjector) return projectorInputs;
+  } catch {}
+  return { vision: true, audio: false };
+}
+
+export function seesImages(record: ModelRecord): boolean {
+  return record.projector !== null && (record.projectorInputs?.vision ?? true);
+}
+
+export function hearsAudio(record: ModelRecord): boolean {
+  return record.projector !== null && record.projectorInputs?.audio === true;
+}
+
 function toInstalled(record: ModelRecord): InstalledModel {
   return {
     id: record.id,
@@ -114,7 +139,8 @@ function toInstalled(record: ModelRecord): InstalledModel {
     displayName: record.displayName,
     sizeBytes: record.sizeBytes,
     quantization: record.quantization,
-    vision: record.projector !== null,
+    vision: seesImages(record),
+    audio: hearsAudio(record),
     reasoning: record.reasoning,
     maxContextLength: record.maxContextLength,
     installedAt: record.installedAt,

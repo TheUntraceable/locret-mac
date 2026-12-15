@@ -1,6 +1,6 @@
 import { Radio } from '@base-ui/react/radio';
 import { RadioGroup } from '@base-ui/react/radio-group';
-import { Brain, Check, Ellipsis, Eye, Pause, Play, RotateCcw, Trash2, X } from 'lucide-react';
+import { AudioLines, Brain, Check, Ellipsis, Eye, Pause, Play, RotateCcw, Trash2, X } from 'lucide-react';
 import { type FormEvent, type ReactNode, useEffect, useState } from 'react';
 import {
   DEFAULT_EMBEDDING_MODEL,
@@ -155,6 +155,13 @@ function AddModel() {
   );
 }
 
+// What the repo's projector adds, as far as Hugging Face says what the model takes.
+const PROJECTOR_COPY = {
+  vision: { title: 'Include the vision projector', body: 'Lets this model see images you attach.' },
+  audio: { title: 'Include the audio projector', body: 'Lets this model hear audio you record or attach.' },
+  either: { title: 'Include the projector', body: 'Lets this model take the images or audio it was trained on.' },
+} as const;
+
 function Listing({ listing, onStarted }: { listing: HfRepoListing; onStarted: () => void }) {
   const [path, setPath] = useState(listing.recommendedPath ?? listing.files[0]?.path ?? null);
   const [withProjector, setWithProjector] = useState(listing.projectors.length > 0);
@@ -196,6 +203,7 @@ function Listing({ listing, onStarted }: { listing: HfRepoListing; onStarted: ()
   };
 
   const total = (file?.sizeBytes ?? 0) + (withProjector && projector ? projector.sizeBytes : 0);
+  const projectorCopy = PROJECTOR_COPY[listing.projectorInput ?? 'either'];
 
   return (
     <div className="mt-4 overflow-hidden rounded-card border border-border bg-surface">
@@ -221,12 +229,12 @@ function Listing({ listing, onStarted }: { listing: HfRepoListing; onStarted: ()
       {projector && (
         <div className="flex items-center justify-between gap-4 border-border border-t px-4 py-3">
           <div>
-            <p className="text-fg text-sm">Include the vision projector</p>
+            <p className="text-fg text-sm">{projectorCopy.title}</p>
             <p className="mt-0.5 text-faint text-xs">
-              Lets this model see images you attach. Adds {formatBytes(projector.sizeBytes)}.
+              {projectorCopy.body} Adds {formatBytes(projector.sizeBytes)}.
             </p>
           </div>
-          <Switch label="Include the vision projector" checked={withProjector} onCheckedChange={setWithProjector} />
+          <Switch label={projectorCopy.title} checked={withProjector} onCheckedChange={setWithProjector} />
         </div>
       )}
       <div className="flex items-center justify-between gap-4 border-border border-t px-4 py-3">
@@ -549,6 +557,11 @@ function InstalledRow({ model }: { model: InstalledModel }) {
           {model.vision && (
             <span className="flex items-center gap-1 text-faint text-xs">
               <Eye size={12} strokeWidth={1.75} aria-hidden /> Vision
+            </span>
+          )}
+          {model.audio && (
+            <span className="flex items-center gap-1 text-faint text-xs">
+              <AudioLines size={12} strokeWidth={1.75} aria-hidden /> Audio
             </span>
           )}
           {model.reasoning && (

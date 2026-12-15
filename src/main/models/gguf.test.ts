@@ -29,6 +29,7 @@ describe('readGgufSummary', () => {
       contextLength: 262_144,
       isEmbedding: false,
       isProjector: false,
+      projectorInputs: { vision: false, audio: false },
       isAdapter: false,
       chatTemplate: '{% if enable_thinking %}<think>{% endif %}',
     });
@@ -43,6 +44,21 @@ describe('readGgufSummary', () => {
     writeFileSync(join(dir, 'p.gguf'), ggufBytes({ 'general.architecture': 'clip', 'general.type': 'mmproj' }));
     expect(readGgufSummary(join(dir, 'e.gguf'))).toMatchObject({ isEmbedding: true, contextLength: null });
     expect(readGgufSummary(join(dir, 'p.gguf'))).toMatchObject({ isProjector: true, isEmbedding: false });
+    // Projectors from before audio say nothing of what they encode and are for images; newer ones say.
+    expect(readGgufSummary(join(dir, 'p.gguf')).projectorInputs).toEqual({ vision: true, audio: false });
+    const projector = (flags: Record<string, boolean>) => {
+      writeFileSync(join(dir, 'm.gguf'), ggufBytes({ 'general.architecture': 'clip', ...flags }));
+      return readGgufSummary(join(dir, 'm.gguf')).projectorInputs;
+    };
+    expect(projector({ 'clip.has_audio_encoder': true })).toEqual({ vision: false, audio: true });
+    expect(projector({ 'clip.has_vision_encoder': true, 'clip.has_audio_encoder': true })).toEqual({
+      vision: true,
+      audio: true,
+    });
+    expect(projector({ 'clip.has_vision_encoder': true, 'clip.has_audio_encoder': false })).toEqual({
+      vision: true,
+      audio: false,
+    });
     writeFileSync(join(dir, 'a.gguf'), ggufBytes({ 'general.architecture': 'qwen35', 'general.type': 'adapter' }));
     expect(readGgufSummary(join(dir, 'a.gguf'))).toMatchObject({ isAdapter: true, isProjector: false });
   });

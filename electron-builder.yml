@@ -37,6 +37,8 @@ mac:
   gatekeeperAssess: false
   extendInfo:
     LSApplicationCategoryType: public.app-category.productivity
+    # Shown by macOS the first time a recording is started.
+    NSMicrophoneUsageDescription: Locret records audio only when you press Record, to send to a model running on this Mac. Recordings stay in your encrypted vault.
 electronFuses:
   runAsNode: false
   enableCookieEncryption: true

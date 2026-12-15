@@ -90,7 +90,7 @@ describe('migration to projects', () => {
 
     await h.vault.unlock();
     const db = h.vault.database;
-    expect(db.pragma('user_version', { simple: true })).toBe(5);
+    expect(db.pragma('user_version', { simple: true })).toBe(6);
     const after = dump(db);
     expect(after.chats).toEqual((before.chats as object[]).map((chat) => ({ ...chat, project_id: null })));
     for (const table of tables.filter((name) => name !== 'chats')) expect(after[table]).toEqual(before[table]);

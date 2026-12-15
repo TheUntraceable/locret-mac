@@ -10,6 +10,7 @@ const file = (id: string): AttachmentMeta => ({
   sizeBytes: 10,
   extractedChars: null,
   pageCount: null,
+  durationMs: null,
   createdAt: 0,
 });
 

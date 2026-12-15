@@ -12,6 +12,7 @@ const meta = (id: string, name: string): AttachmentMeta => ({
   sizeBytes: 10,
   extractedChars: null,
   pageCount: null,
+  durationMs: null,
   createdAt: 0,
 });
 

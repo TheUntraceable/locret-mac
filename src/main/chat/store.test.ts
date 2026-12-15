@@ -27,8 +27,8 @@ describe('schema migration', () => {
     v1.close();
 
     const db = openVaultDatabase(path, key, { create: false });
-    expect(SCHEMA_VERSION).toBe(5);
-    expect(db.pragma('user_version', { simple: true })).toBe(5);
+    expect(SCHEMA_VERSION).toBe(6);
+    expect(db.pragma('user_version', { simple: true })).toBe(6);
     expect(db.prepare("SELECT value FROM meta WHERE key = 'created_at'").get()).toEqual({ value: '1796000000000' });
     const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all();
     expect(tables.map((table) => (table as { name: string }).name)).toEqual([
@@ -71,7 +71,7 @@ describe('schema migration', () => {
     db.close();
 
     const again = openVaultDatabase(path, key, { create: false });
-    expect(again.pragma('user_version', { simple: true })).toBe(5);
+    expect(again.pragma('user_version', { simple: true })).toBe(6);
     expect(again.prepare('SELECT count(*) AS n FROM messages').get()).toEqual({ n: 1 });
     again.close();
   });

@@ -1,5 +1,5 @@
 import { Menu } from '@base-ui/react/menu';
-import { Brain, Check, ChevronDown, Eye } from 'lucide-react';
+import { AudioLines, Brain, Check, ChevronDown, Eye } from 'lucide-react';
 import type { InstalledModel } from '../../../shared/types';
 import { Progress } from '../components/ui/controls';
 import { ICON_SM } from '../components/ui/icon';
@@ -58,6 +58,13 @@ export function ModelPicker({
                     <Tip label="Can see images">
                       <span className="flex text-faint">
                         <Eye size={13} strokeWidth={1.75} aria-label="Vision" />
+                      </span>
+                    </Tip>
+                  )}
+                  {model.audio && (
+                    <Tip label="Can hear audio">
+                      <span className="flex text-faint">
+                        <AudioLines size={13} strokeWidth={1.75} aria-label="Audio" />
                       </span>
                     </Tip>
                   )}

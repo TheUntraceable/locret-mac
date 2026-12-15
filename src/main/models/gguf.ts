@@ -7,9 +7,16 @@ export interface GgufSummary {
   /** A pooling type other than none means the model produces embeddings, not chat. */
   isEmbedding: boolean;
   isProjector: boolean;
+  /** What a projector encodes for its model; both false for anything else. */
+  projectorInputs: ProjectorInputs;
   /** A LoRA or other adapter: weights that only apply on top of a base model. */
   isAdapter: boolean;
   chatTemplate: string | null;
+}
+
+export interface ProjectorInputs {
+  vision: boolean;
+  audio: boolean;
 }
 
 const MAGIC = 0x46554747; // "GGUF" little-endian
@@ -172,12 +179,19 @@ export function readGgufSummary(path: string): GgufSummary {
     const architecture = text('general.architecture');
     const contextLength = architecture ? kv.get(`${architecture}.context_length`) : undefined;
     const pooling = architecture ? kv.get(`${architecture}.pooling_type`) : undefined;
+    const isProjector = architecture === 'clip' || text('general.type') === 'mmproj';
+    const flag = (key: string) => (kv.has(key) ? Boolean(kv.get(key)) : undefined);
     return {
       name: text('general.name'),
       architecture,
       contextLength: typeof contextLength === 'number' && contextLength > 0 ? contextLength : null,
       isEmbedding: typeof pooling === 'number' && pooling > 0,
-      isProjector: architecture === 'clip' || text('general.type') === 'mmproj',
+      isProjector,
+      // Projectors from before audio existed say neither, and are for images.
+      projectorInputs: {
+        vision: isProjector && (flag('clip.has_vision_encoder') ?? !flag('clip.has_audio_encoder')),
+        audio: isProjector && flag('clip.has_audio_encoder') === true,
+      },
       isAdapter: text('general.type') === 'adapter',
       chatTemplate: text('tokenizer.chat_template'),
     };

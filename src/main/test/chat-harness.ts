@@ -11,7 +11,7 @@ import { registerChatHandlers } from '../chat-handlers';
 import { registerCoreHandlers } from '../core-handlers';
 import { AppError } from '../errors';
 import { IpcRouter } from '../ipc';
-import type { ModelRecord } from '../models/registry';
+import { hearsAudio, type ModelRecord, seesImages } from '../models/registry';
 import type {
   ChatCapabilities,
   ChatEvent,
@@ -34,7 +34,7 @@ import { Recovery } from '../vault/recovery';
 import { softwareKeyProvider } from '../vault/software-key';
 import { Vault, vaultFiles } from '../vault/vault';
 
-export function modelRecord(id: Id, displayName: string, vision: boolean): ModelRecord {
+export function modelRecord(id: Id, displayName: string, vision: boolean, audio = false): ModelRecord {
   return {
     id,
     kind: 'chat',
@@ -42,7 +42,8 @@ export function modelRecord(id: Id, displayName: string, vision: boolean): Model
     revision: 'r',
     dir: id,
     files: [`${id}.gguf`],
-    projector: vision ? `mmproj-${id}.gguf` : null,
+    projector: vision || audio ? `mmproj-${id}.gguf` : null,
+    ...(vision || audio ? { projectorInputs: { vision, audio } } : {}),
     sizeBytes: 1,
     quantization: null,
     displayName,
@@ -56,6 +57,7 @@ export function modelRecord(id: Id, displayName: string, vision: boolean): Model
 export const MODELS = {
   seer: modelRecord('seer', 'Seer', true),
   plain: modelRecord('plain', 'Plain', false),
+  listener: modelRecord('listener', 'Listener', false, true),
 };
 
 export function stats(stopReason: StopReason, extra: Partial<ChatStats> = {}): ChatStats {
@@ -240,7 +242,8 @@ export class ScriptedRuntime implements ModelRuntime {
     const record = this.#state.modelId ? this.models[this.#state.modelId] : undefined;
     if (this.#state.status !== 'loaded' || !record || this.#state.contextLength === null) return null;
     return {
-      vision: record.projector !== null,
+      vision: seesImages(record),
+      audio: hearsAudio(record),
       reasoning: true,
       tools: this.tools,
       trainedContextLength: record.maxContextLength,
@@ -313,8 +316,10 @@ export class ScriptedRuntime implements ModelRuntime {
 
 const trustedFrame = {} as WebFrameMain;
 
-/** The real image helper, as `bun run build:native` leaves it. */
+/** The real image and audio helpers, as `bun run build:native` leaves them. */
 export const IMAGE_HELPER = join(__dirname, '..', '..', '..', 'resources', 'bin', 'locret-image', 'locret-image');
+export const AUDIO_HELPER = join(__dirname, '..', '..', '..', 'resources', 'bin', 'locret-audio', 'locret-audio');
+export const HELPERS = { image: IMAGE_HELPER, audio: AUDIO_HELPER };
 
 export type Event = [string, unknown];
 
@@ -337,8 +342,8 @@ export async function chatHarness(
   await vault.create();
   const settings = new SettingsStore(join(dir, 'settings.json'));
   const runtime = new ScriptedRuntime(MODELS);
-  /** The installed models; tests remove some to see what is left. */
-  const installed: ModelRecord[] = Object.values(MODELS);
+  /** The installed models; tests remove some to see what is left, or add the one that hears audio. */
+  const installed: ModelRecord[] = [MODELS.seer, MODELS.plain];
   const registry = {
     get: (modelId: Id) => installed.find((record) => record.id === modelId) ?? null,
     records: () => [...installed],
@@ -449,7 +454,7 @@ export async function chatHarness(
     registry,
     search,
     chooseFiles: async () => picked,
-    imageHelper: options.imageHelper ?? IMAGE_HELPER,
+    helpers: { image: options.imageHelper ?? IMAGE_HELPER, audio: AUDIO_HELPER },
   });
   registerSearchHandlers(router, { search, memories });
   vault.onLock(() => generations.onLock());

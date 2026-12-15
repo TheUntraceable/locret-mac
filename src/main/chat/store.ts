@@ -21,6 +21,7 @@ import {
 import { AppError } from '../errors';
 import { type MemoryRow, toMemoryItem } from '../search/memories';
 import type { VaultDatabase } from '../vault/database';
+import { storedAudioDurationMs } from './attachments';
 
 export const NEW_CHAT_TITLE = 'New chat';
 const TITLE_LENGTH = 60;
@@ -106,7 +107,7 @@ export interface NewAttachment {
   bytes: Uint8Array;
 }
 
-/** What the prompt needs of a stored attachment: the text, or the bytes of an image. */
+/** What the prompt needs of a stored attachment: the text, or the bytes of an image or of audio. */
 export interface AttachmentContent {
   kind: AttachmentKind;
   name: string;
@@ -366,7 +367,8 @@ export class ChatStore {
   /** Root to `leafId`, oldest first, with what the prompt needs of each attachment. */
   turns(leafId: Id): PathTurn[] {
     const attachments = this.db().prepare(
-      `SELECT kind, name, mime_type, text, page_count, CASE WHEN kind = 'image' THEN bytes END AS bytes
+      `SELECT kind, name, mime_type, text, page_count,
+              CASE WHEN kind IN ('image', 'audio') THEN bytes END AS bytes
        FROM attachments WHERE message_id = ? ORDER BY position`,
     );
     const recall = this.db().prepare(
@@ -411,18 +413,17 @@ export class ChatStore {
       }));
   }
 
-  /** Names of images on the path from the root to `leafId`. */
-  imagesOnPath(leafId: Id | null): string[] {
+  /** Kinds and names of the images and audio on the path from the root to `leafId`. */
+  mediaOnPath(leafId: Id | null): { kind: AttachmentKind; name: string }[] {
     if (leafId === null) return [];
     const ids = this.#ancestors(leafId, Number.MAX_SAFE_INTEGER).map((row) => row.id);
     if (ids.length === 0) return [];
-    const rows = this.db()
+    return this.db()
       .prepare(
-        `SELECT name FROM attachments WHERE kind = 'image'
+        `SELECT kind, name FROM attachments WHERE kind IN ('image', 'audio')
          AND message_id IN (SELECT value FROM json_each(?))`,
       )
-      .all(JSON.stringify(ids)) as { name: string }[];
-    return rows.map((row) => row.name);
+      .all(JSON.stringify(ids)) as { kind: AttachmentKind; name: string }[];
   }
 
   /** The leaf a switch to `messageId` lands on: the one most recently shown below it. */
@@ -850,6 +851,7 @@ function toAttachmentMeta(row: AttachmentRow): AttachmentMeta {
     sizeBytes: row.size_bytes,
     extractedChars: row.extracted_chars,
     pageCount: row.page_count,
+    durationMs: row.kind === 'audio' ? storedAudioDurationMs(row.size_bytes) : null,
     createdAt: row.created_at,
   };
 }

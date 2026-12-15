@@ -1,5 +1,16 @@
-import { ArrowUp, Brain, BrainOff, CornerDownRight, Paperclip, SlidersHorizontal, Square, X } from 'lucide-react';
-import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
+import {
+  ArrowUp,
+  Brain,
+  BrainOff,
+  Check,
+  CornerDownRight,
+  Mic,
+  Paperclip,
+  SlidersHorizontal,
+  Square,
+  X,
+} from 'lucide-react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { Chat, Id } from '../../../shared/types';
 import { Button, IconButton } from '../components/ui/button';
 import { ICON, ICON_SM } from '../components/ui/icon';
@@ -16,7 +27,7 @@ import { generationFor, live, useGenerating } from '../state/live';
 import { loadInstalled, models, useChatModels } from '../state/models';
 import { replyQueue } from '../state/queue';
 import { navigate, openChat } from '../state/ui';
-import { attachFiles, attachProblems, pickFiles, setAttachProblem } from './attach';
+import { attachFiles, attachProblems, attachRecording, pickFiles, recordAudio, setAttachProblem } from './attach';
 import { FileChip } from './attachments';
 import { ChatSettingsPopover } from './ChatSettingsPopover';
 import {
@@ -28,6 +39,8 @@ import {
   useChosenModel,
 } from './chat-settings';
 import { ModelPicker } from './ModelPicker';
+import { cancelRecording, type RecordingState, recording } from './recorder';
+import { formatDuration } from './wav';
 
 const MAX_HEIGHT = 240;
 const sending = new Set<string>();
@@ -56,8 +69,13 @@ export function Composer({ chatId, chat }: { chatId: Id | null; chat: Chat | nul
   const hasImages = draft.attachments.some((attachment) => attachment.kind === 'image');
   const blind = hasImages && model !== null && !model.vision;
   const visionModel = installed.find((candidate) => candidate.vision);
+  const hasAudio = draft.attachments.some((attachment) => attachment.kind === 'audio');
+  const deaf = hasAudio && model !== null && !model.audio;
+  const audioModel = installed.find((candidate) => candidate.audio);
+  const recordingNow = useStore(recording, (state) => state);
+  const recordingHere = recordingNow !== null && recordingNow.chatId === chatId ? recordingNow : null;
   const hasDraft = draft.text.trim() !== '' || draft.attachments.length > 0;
-  const canSend = hasDraft && model !== null && !blind && !elsewhere;
+  const canSend = hasDraft && model !== null && !blind && !deaf && !elsewhere && !recordingHere;
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: the height is measured again whenever the text changes
   useLayoutEffect(() => {
@@ -72,6 +90,14 @@ export function Composer({ chatId, chat }: { chatId: Id | null; chat: Chat | nul
   useEffect(() => {
     field.current?.focus();
   }, [focusRequest, key]);
+
+  // Nothing is recorded out of sight: leaving the chat, or the composer going away, ends the recording.
+  useEffect(
+    () => () => {
+      if (chatId && recording.get()?.chatId === chatId) cancelRecording();
+    },
+    [chatId],
+  );
 
   /** The draft leaves the composer for the queue, or to be sent once the reply is stopped. */
   const take = (id: Id): Draft => {
@@ -177,6 +203,20 @@ export function Composer({ chatId, chat }: { chatId: Id | null; chat: Chat | nul
           )}
         </p>
       )}
+      {deaf && (
+        <p className="flex flex-wrap items-center gap-x-2 px-1 text-sm text-warning">
+          {model.displayName} can’t hear audio. Choose a model that can, or remove the recording.
+          {audioModel && (
+            <button
+              type="button"
+              onClick={() => changeChatSettings(chat, { modelId: audioModel.id })}
+              className="font-medium text-fg underline decoration-border-strong underline-offset-4 hover:decoration-fg"
+            >
+              Use {audioModel.displayName}
+            </button>
+          )}
+        </p>
+      )}
       {elsewhere && hasDraft && (
         <p className="flex flex-wrap items-center gap-x-2 px-1 text-muted text-sm">
           Locret writes one reply at a time, and one is being written in “{elsewhereTitle ?? 'another chat'}”.
@@ -249,6 +289,18 @@ export function Composer({ chatId, chat }: { chatId: Id | null; chat: Chat | nul
           <IconButton label="Attach files" size="sm" onClick={() => void pickFiles(chatId)}>
             <Paperclip {...ICON} />
           </IconButton>
+          {(model?.audio || recordingHere) && (
+            <IconButton
+              label="Record audio"
+              size="sm"
+              active={recordingHere !== null}
+              disabled={recordingNow !== null}
+              className={recordingHere ? 'disabled:text-fg' : ''}
+              onClick={() => void recordAudio(chatId)}
+            >
+              <Mic {...ICON} />
+            </IconButton>
+          )}
           <ChatSettingsPopover
             chat={chat}
             side="top"
@@ -270,14 +322,31 @@ export function Composer({ chatId, chat }: { chatId: Id | null; chat: Chat | nul
               {thinking ? <Brain {...ICON} /> : <BrainOff {...ICON} />}
             </IconButton>
           )}
-          <div className="flex-1" />
+          {recordingHere ? <RecordingStatus state={recordingHere} /> : <div className="flex-1" />}
           <ModelPicker
             installed={installed}
             chosen={model}
             contextLength={current.contextLength}
             onChoose={(choice) => changeChatSettings(chat, { modelId: choice.id })}
           />
-          {generating ? (
+          {recordingHere ? (
+            <>
+              <IconButton label="Discard recording" size="sm" className="ml-1" onClick={cancelRecording}>
+                <X {...ICON} />
+              </IconButton>
+              <Tip label="Finish recording">
+                <button
+                  type="button"
+                  aria-label="Finish recording"
+                  disabled={recordingHere.finishing}
+                  onClick={() => void attachRecording()}
+                  className="no-drag ml-1 flex size-8 items-center justify-center rounded-full bg-accent text-accent-fg hover:bg-accent/90 disabled:bg-surface-3 disabled:text-faint"
+                >
+                  <Check size={16} strokeWidth={2.25} aria-hidden />
+                </button>
+              </Tip>
+            </>
+          ) : generating ? (
             <Tip label="Stop" shortcut="Esc">
               <button
                 type="button"
@@ -317,6 +386,38 @@ export function Composer({ chatId, chat }: { chatId: Id | null; chat: Chat | nul
           </p>
         )}
       </div>
+    </div>
+  );
+}
+
+const LEVEL_BARS = [
+  { above: 0.08, height: 'h-1.5' },
+  { above: 0.22, height: 'h-2' },
+  { above: 0.4, height: 'h-2.5' },
+  { above: 0.6, height: 'h-3' },
+  { above: 0.8, height: 'h-3.5' },
+];
+
+/** That the microphone is live, for how long, and that it hears something. */
+function RecordingStatus({ state }: { state: RecordingState }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 250);
+    return () => clearInterval(timer);
+  }, []);
+  return (
+    <div className="flex min-w-0 flex-1 items-center gap-2 pl-1.5 text-sm" role="status" aria-label="Recording">
+      <span className="size-2 shrink-0 animate-pulse rounded-full bg-danger" aria-hidden />
+      <span className="text-fg tabular-nums">{formatDuration(now - state.startedAt)}</span>
+      <span className="flex h-4 items-center gap-0.5" aria-hidden>
+        {LEVEL_BARS.map((bar) => (
+          <span
+            key={bar.above}
+            className={`w-0.5 rounded-full transition-colors duration-(--duration-fast) ${bar.height} ${state.level >= bar.above ? 'bg-fg-2' : 'bg-border-strong'}`}
+          />
+        ))}
+      </span>
+      <span className="truncate text-faint">{state.finishing ? 'Saving…' : 'Recording'}</span>
     </div>
   );
 }

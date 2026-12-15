@@ -11,6 +11,7 @@ import {
   type WebFrameMain,
 } from 'electron';
 import { SYSTEM_FONTS } from '../shared/system-fonts';
+import { allowsMicrophone } from './microphone';
 
 const APP_HOST = 'locret';
 // No "persist:" prefix: the renderer's storage, cache and cookies live in memory and never reach disk.
@@ -31,12 +32,42 @@ export function registerAppScheme(): void {
   protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true } }]);
 }
 
-export function prepareRendererSession(): Session {
+/** `unlocked` says whether the vault is open now: nothing is recorded behind the lock screen. */
+export function prepareRendererSession(unlocked: () => boolean): Session {
   const ses = session.fromPartition(PARTITION);
-  ses.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-  ses.setPermissionCheckHandler(() => false);
-
   const dev = devServerUrl();
+  const isAppPage = (url: URL) => isAppUrl(url) || (dev !== null && url.origin === dev.origin);
+  // Everything is refused except the microphone for the app's own page; see allowsMicrophone.
+  ses.setPermissionRequestHandler((_contents, permission, callback, details) => {
+    const media = details as { mediaTypes?: string[]; requestingUrl?: string; isMainFrame: boolean };
+    const allowed = allowsMicrophone(
+      { permission, mediaTypes: media.mediaTypes ?? [], url: media.requestingUrl, isMainFrame: media.isMainFrame },
+      isAppPage,
+      unlocked(),
+    );
+    if (!allowed) {
+      callback(false);
+      return;
+    }
+    // macOS asks the owner the first time; afterwards this only reports what they chose in System Settings.
+    systemPreferences.askForMediaAccess('microphone').then(
+      (granted) => callback(granted && unlocked()),
+      () => callback(false),
+    );
+  });
+  ses.setPermissionCheckHandler((_contents, permission, _origin, details) =>
+    allowsMicrophone(
+      {
+        permission,
+        mediaTypes: details.mediaType ? [details.mediaType] : [],
+        url: details.requestingUrl,
+        isMainFrame: details.isMainFrame,
+      },
+      isAppPage,
+      unlocked(),
+    ),
+  );
+
   // The renderer may load only the app's own files (or the Vite server in dev); every other
   // request, including any remote font or image, is cancelled here.
   ses.webRequest.onBeforeRequest((details, callback) => {

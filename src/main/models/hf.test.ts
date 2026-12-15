@@ -6,10 +6,12 @@ import {
   groupGgufFiles,
   type HfCredentials,
   isAdapter,
+  isDraftHead,
   isProjector,
   parseHfInput,
   parseQuantization,
   pickRecommended,
+  projectorInputFor,
   resolveListing,
   shardPaths,
 } from './hf';
@@ -200,6 +202,63 @@ describe('fit', () => {
     expect(listing.recommendedPath).toBe('UD-IQ2_XS/Qwen4-35B-A3B-abliterated-UD-IQ2_XS-00001-of-00002.gguf');
     expect(listing.files[0]?.quantization).toBe('UD-IQ2_XS');
     expect(listing.projectors.map((f) => f.path)).toEqual(['mmproj-BF16.gguf']);
+  });
+});
+
+describe("a speech model's repo", () => {
+  // ggml-org/Realtime1-Mini-Thinker-GGUF as Hugging Face lists it.
+  const tree = {
+    repoId: 'ggml-org/Realtime1-Mini-Thinker-GGUF',
+    commit: COMMIT,
+    gated: false,
+    pipelineTag: 'audio-text-to-text',
+    files: [
+      { path: 'Realtime1-Mini-Thinker-BF16.gguf', size: 69_409_258_688, sha256: null },
+      { path: 'Realtime1-Mini-Thinker-Q4_K_M.gguf', size: 20_556_053_376, sha256: null },
+      { path: 'Realtime1-Mini-Thinker-Q8_0.gguf', size: 36_920_523_648, sha256: null },
+      { path: 'mmproj-Realtime1-Mini-Thinker-BF16.gguf', size: 1_296_964_768, sha256: null },
+      { path: 'mmproj-Realtime1-Mini-Thinker-Q8_0.gguf', size: 703_147_168, sha256: null },
+      { path: 'mtp-Realtime1-Mini-Thinker-BF16.gguf', size: 3_768_167_104, sha256: null },
+      { path: 'mtp-Realtime1-Mini-Thinker-Q4_0.gguf', size: 1_069_296_288, sha256: null },
+      { path: 'mtp-Realtime1-Mini-Thinker-Q8_0.gguf', size: 2_008_033_952, sha256: null },
+    ],
+  };
+
+  it('lists the models without the draft heads beside them, and says the projector is for audio', () => {
+    const listing = buildListing(tree, RAM_48);
+    expect(listing.files.map((f) => [f.path, f.fit])).toEqual([
+      ['Realtime1-Mini-Thinker-BF16.gguf', 'too-large'],
+      ['Realtime1-Mini-Thinker-Q4_K_M.gguf', 'recommended'],
+      ['Realtime1-Mini-Thinker-Q8_0.gguf', 'too-large'],
+    ]);
+    expect(listing.projectors.map((f) => f.path)).toEqual([
+      'mmproj-Realtime1-Mini-Thinker-BF16.gguf',
+      'mmproj-Realtime1-Mini-Thinker-Q8_0.gguf',
+    ]);
+    expect(listing.projectorInput).toBe('audio');
+  });
+
+  it.each([
+    ['mtp-Realtime1-Mini-Thinker-Q8_0.gguf', true],
+    ['dir/model.mtp.Q4_0.gguf', true],
+    ['Realtime1-Mini-Thinker-Q4_K_M.gguf', false],
+    ['smtp-relay-Q4_0.gguf', false],
+    ['mtpx-Q4_0.gguf', false],
+  ])('%s is a draft head: %s', (path, head) => {
+    expect(isDraftHead(path)).toBe(head);
+  });
+
+  it('reads what a projector is for from the task the repo is filed under', () => {
+    expect(projectorInputFor('image-text-to-text')).toBe('vision');
+    expect(projectorInputFor('video-text-to-text')).toBe('vision');
+    expect(projectorInputFor('audio-text-to-text')).toBe('audio');
+    expect(projectorInputFor('automatic-speech-recognition')).toBe('audio');
+    expect(projectorInputFor('any-to-any')).toBeNull();
+    expect(projectorInputFor('text-generation')).toBeNull();
+    expect(projectorInputFor(null)).toBeNull();
+    // Nothing to say about a repo with no projector, whatever it is filed under.
+    const bare = buildListing({ ...tree, files: tree.files.filter((file) => !file.path.startsWith('mmproj')) }, RAM_48);
+    expect(bare.projectorInput).toBeNull();
   });
 });
 

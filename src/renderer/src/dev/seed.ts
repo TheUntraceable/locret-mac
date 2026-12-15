@@ -28,6 +28,7 @@ export const MODELS = {
     sizeBytes: 5.03 * GB,
     quantization: 'Q4_K_M',
     vision: false,
+    audio: false,
     reasoning: true,
     maxContextLength: 40_960,
     installedAt: ago(60),
@@ -41,6 +42,7 @@ export const MODELS = {
     sizeBytes: 7.3 * GB,
     quantization: 'Q4_K_M',
     vision: true,
+    audio: false,
     reasoning: false,
     maxContextLength: 131_072,
     installedAt: ago(45),
@@ -54,6 +56,7 @@ export const MODELS = {
     sizeBytes: 2.64 * GB,
     quantization: 'Q6_K',
     vision: false,
+    audio: false,
     reasoning: false,
     maxContextLength: 131_072,
     installedAt: ago(90),
@@ -67,6 +70,7 @@ export const MODELS = {
     sizeBytes: 14.3 * GB,
     quantization: 'Q4_K_M',
     vision: true,
+    audio: false,
     reasoning: false,
     maxContextLength: 131_072,
     installedAt: ago(12),
@@ -80,11 +84,28 @@ export const MODELS = {
     sizeBytes: DEFAULT_EMBEDDING_MODEL.sizeBytes,
     quantization: 'Q8_0',
     vision: false,
+    audio: false,
     reasoning: false,
     maxContextLength: 2_048,
     installedAt: ago(60),
   },
 } satisfies Record<string, InstalledModel>;
+
+/** Installed only with `models=audio`: a model that hears audio and sees nothing. */
+export const AUDIO_MODEL: InstalledModel = {
+  id: 'model-realtime1-mini',
+  kind: 'chat',
+  repoId: 'ggml-org/Realtime1-Mini-Thinker-GGUF',
+  fileName: 'Realtime1-Mini-Thinker-Q4_K_M.gguf',
+  displayName: 'Realtime1 Mini Thinker',
+  sizeBytes: 21.9 * GB,
+  quantization: 'Q4_K_M',
+  vision: false,
+  audio: true,
+  reasoning: true,
+  maxContextLength: 32_768,
+  installedAt: ago(1),
+};
 
 export function stats(
   model: InstalledModel,
@@ -417,15 +438,17 @@ export function attachmentMeta(
   sizeBytes: number,
   extra: Partial<AttachmentMeta> = {},
 ): AttachmentMeta {
-  const mimeType = kind === 'image' ? 'image/png' : kind === 'pdf' ? 'application/pdf' : 'text/plain';
+  const mimeType =
+    kind === 'image' ? 'image/png' : kind === 'pdf' ? 'application/pdf' : kind === 'audio' ? 'audio/wav' : 'text/plain';
   return {
     id,
     kind,
     name,
     mimeType,
     sizeBytes,
-    extractedChars: kind === 'image' ? null : 4_210,
+    extractedChars: kind === 'image' || kind === 'audio' ? null : 4_210,
     pageCount: kind === 'pdf' ? 3 : null,
+    durationMs: kind === 'audio' ? 12_000 : null,
     createdAt: ago(1),
     ...extra,
   };

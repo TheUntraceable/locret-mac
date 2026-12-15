@@ -54,7 +54,7 @@ describe('migration', () => {
     h.runtime.embeddingState = 'stopped';
     h.embedder.model = 'test/embedder@1';
     await h.vault.unlock();
-    expect(h.vault.database.pragma('user_version', { simple: true })).toBe(5);
+    expect(h.vault.database.pragma('user_version', { simple: true })).toBe(6);
     expect((await h.call('chats:get', { chatId: chat.id })).settings.thinking).toBeNull();
     const path = await h.call('messages:path', { chatId: chat.id });
     expect(path.messages.map((message) => message.content)).toEqual([

@@ -10,6 +10,10 @@ const options = JSON.parse(process.env.LOCRET_SHOTS ?? '{}');
 const SIZES = { default: [1120, 760], min: [720, 520], wide: [1600, 1000] };
 
 app.dock?.hide();
+// Scenarios that record get Chromium's stand-in microphone (a beep every second) and no permission
+// sheet: the Mac's own microphone is never opened, here or anywhere in these captures.
+app.commandLine.appendSwitch('use-fake-device-for-media-stream');
+app.commandLine.appendSwitch('use-fake-ui-for-media-stream');
 // Each window is closed before the next opens; that must not quit the app.
 app.on('window-all-closed', () => {});
 app.whenReady().then(run, (error) => {

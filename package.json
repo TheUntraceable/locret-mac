@@ -8,13 +8,13 @@
   "scripts": {
     "dev": "bun run build:native && electron-vite dev",
     "dev:insecure": "LOCRET_DEV_SOFTWARE_KEY=1 bun run dev",
-    "build:native": "sh native/locret-key/build.sh && sh native/locret-image/build.sh && node scripts/fetch-llama-server.mjs",
+    "build:native": "sh native/locret-key/build.sh && sh native/locret-image/build.sh && sh native/locret-audio/build.sh && node scripts/fetch-llama-server.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "lint": "biome check --error-on-warnings .",
     "test": "vitest run",
     "build": "bun run build:native && electron-vite build && node scripts/verify-main-bundle.mjs && node scripts/verify-renderer-bundle.mjs",
     "screenshots": "node scripts/screenshots/run.mjs",
-    "package": "bun run build && electron-builder --mac --arm64 --dir",
+    "package": "bun run build && node scripts/fetch-llama-server.mjs --pinned-only && electron-builder --mac --arm64 --dir",
     "check": "bun run typecheck && bun run lint && bun run test && bun run build"
   },
   "dependencies": {

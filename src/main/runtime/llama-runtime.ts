@@ -1,9 +1,10 @@
-import type { Id, ModelRuntimeState } from '../../shared/types';
+import { AUDIO_BYTES_PER_SECOND, AUDIO_FORMAT, type Id, type ModelRuntimeState } from '../../shared/types';
 import { AppError } from '../errors';
 import { templateSupportsReasoning } from '../models/gguf';
 import type { ModelRecord, ModelRegistry } from '../models/registry';
 import { LlamaServer, readText, ServerExitedError, serverError } from './server-process';
 import type {
+  AudioPart,
   ChatCapabilities,
   ChatEvent,
   ChatMessage,
@@ -31,6 +32,10 @@ const EMBEDDING_IDLE_MS = 10 * 60_000;
 // trimming leaves room rather than overflowing. Dynamic-resolution encoders (Qwen-VL) would give a
 // 12-megapixel photo about 4000 tokens, so the server is told to scale images down to this many.
 const IMAGE_TOKEN_ESTIMATE = 1024;
+// Only when the server cannot be asked (see #audioTokens): the densest audio encoders in use make 25 tokens
+// of a second (Whisper's 50 frames, halved), so this errs high as the image estimate does.
+const AUDIO_TOKENS_PER_SECOND = 25;
+const AUDIO_TOKENS_OVERHEAD = 8;
 
 /** Prompt formats an embedding model was trained with, by repo; models not listed get the text as is. */
 export const EMBEDDING_PREFIXES: Record<string, Record<EmbeddingKind, string>> = {
@@ -49,6 +54,10 @@ interface ChatServer {
   dirty: boolean;
   /** Why the server died on its own; a reply cut short by this is an error, not a stop the user asked for. */
   crashed: string | null;
+  /** Tokens each recording takes, by its bytes: only for as long as a prompt being built holds them. */
+  audioTokens: WeakMap<Uint8Array, Promise<number | null>>;
+  /** Tokens of the message a recording is counted inside, so they can be taken off again. */
+  audioBaseline: Promise<number> | null;
 }
 
 interface EmbeddingServer {
@@ -160,7 +169,16 @@ export class LlamaRuntime implements ModelRuntime {
       return this.state();
     }
 
-    const chat: ChatServer = { server, record, contextLength: context, capabilities, dirty: false, crashed: null };
+    const chat: ChatServer = {
+      server,
+      record,
+      contextLength: context,
+      capabilities,
+      dirty: false,
+      crashed: null,
+      audioTokens: new WeakMap(),
+      audioBaseline: null,
+    };
     this.#chat = chat;
     server.onExit((reason) => {
       if (this.#chat !== chat) return;
@@ -302,9 +320,13 @@ export class LlamaRuntime implements ModelRuntime {
     const chat = this.#requireChat();
     chat.dirty = true;
     let images = 0;
+    const audio: AudioPart[] = [];
     const textOnly = messages.map((message) => {
       if (message.role !== 'user' || typeof message.content === 'string') return toWireMessage(message);
-      images += message.content.filter((part) => part.type === 'image').length;
+      for (const part of message.content) {
+        if (part.type === 'image') images++;
+        else if (part.type === 'audio') audio.push(part);
+      }
       return {
         role: 'user',
         content: message.content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n'),
@@ -324,10 +346,53 @@ export class LlamaRuntime implements ModelRuntime {
         { content: applied.prompt, add_special: false, parse_special: true },
         abort.signal,
       )) as { tokens?: unknown[] };
-      return { tokens: (tokenized.tokens?.length ?? 0) + images * IMAGE_TOKEN_ESTIMATE, exact: images === 0 };
+      let tokens = (tokenized.tokens?.length ?? 0) + images * IMAGE_TOKEN_ESTIMATE;
+      let exact = images === 0;
+      for (const part of audio) {
+        const counted = await this.#audioTokens(chat, part, abort.signal);
+        exact &&= counted !== null;
+        tokens += counted ?? estimateAudioTokens(part);
+      }
+      return { tokens, exact };
     } finally {
       this.#inflight.delete(abort);
     }
+  }
+
+  /**
+   * What one recording takes, markers included, as the server's own tokenizer counts it: how many tokens a
+   * second of sound becomes differs several times over between audio encoders, so no fixed rate fits them
+   * all. The server sizes the audio without encoding it. Null when it cannot say; the caller then estimates.
+   */
+  #audioTokens(chat: ChatServer, part: AudioPart, signal: AbortSignal): Promise<number | null> {
+    const cached = chat.audioTokens.get(part.bytes);
+    if (cached) return cached;
+    const count = async (content: unknown) => {
+      const reply = (await chat.server.json(
+        'POST',
+        '/v1/chat/completions/input_tokens',
+        { messages: [{ role: 'user', content }] },
+        signal,
+      )) as { input_tokens?: unknown };
+      if (typeof reply.input_tokens !== 'number') throw new Error('no token count');
+      return reply.input_tokens;
+    };
+    const filler = { type: 'text', text: 'a' };
+    chat.audioBaseline ??= count([filler]);
+    const baseline = chat.audioBaseline;
+    const counted = Promise.all([baseline, count([toWireAudio(part), filler])]).then(
+      ([without, withAudio]) => Math.max(0, withAudio - without),
+      () => {
+        if (chat.audioBaseline === baseline) chat.audioBaseline = null;
+        return null;
+      },
+    );
+    // A count cut short by a stop or a lock is not an answer; the next prompt asks again.
+    void counted.then((value) => {
+      if (value === null) chat.audioTokens.delete(part.bytes);
+    });
+    chat.audioTokens.set(part.bytes, counted);
+    return counted;
   }
 
   embeddingStatus(): EmbeddingStatus {
@@ -499,7 +564,7 @@ async function readCapabilities(
   record: ModelRecord,
 ): Promise<ChatCapabilities> {
   const props = (await server.json('GET', '/props')) as {
-    modalities?: { vision?: boolean };
+    modalities?: { vision?: boolean; audio?: boolean };
     chat_template?: string;
     chat_template_caps?: { supports_tools?: boolean };
   };
@@ -507,6 +572,7 @@ async function readCapabilities(
   const trained = models.data?.[0]?.meta?.n_ctx_train;
   return {
     vision: props.modalities?.vision === true,
+    audio: props.modalities?.audio === true,
     // The server works out whether a template can think but does not report it; the template text says.
     reasoning: templateSupportsReasoning(props.chat_template ?? null),
     tools: props.chat_template_caps?.supports_tools === true,
@@ -528,11 +594,15 @@ function toWireMessage(message: ChatMessage): Record<string, unknown> {
             : message.content.map((part) =>
                 part.type === 'text'
                   ? { type: 'text', text: part.text }
-                  : // Only inline data: URLs, so the server never fetches anything from the network.
-                    {
-                      type: 'image_url',
-                      image_url: { url: `data:${part.mimeType};base64,${Buffer.from(part.bytes).toString('base64')}` },
-                    },
+                  : part.type === 'audio'
+                    ? toWireAudio(part)
+                    : // Only inline data: URLs, so the server never fetches anything from the network.
+                      {
+                        type: 'image_url',
+                        image_url: {
+                          url: `data:${part.mimeType};base64,${Buffer.from(part.bytes).toString('base64')}`,
+                        },
+                      },
               ),
       };
     case 'assistant':
@@ -553,6 +623,16 @@ function toWireMessage(message: ChatMessage): Record<string, unknown> {
     case 'tool':
       return { role: 'tool', tool_call_id: message.toolCallId, content: message.content };
   }
+}
+
+/** Inline base64, as images are: the server is never given a path or a URL to read. */
+function toWireAudio(part: AudioPart): Record<string, unknown> {
+  return { type: 'input_audio', input_audio: { data: Buffer.from(part.bytes).toString('base64'), format: 'wav' } };
+}
+
+function estimateAudioTokens(part: AudioPart): number {
+  const seconds = Math.max(0, part.bytes.byteLength - AUDIO_FORMAT.headerBytes) / AUDIO_BYTES_PER_SECOND;
+  return Math.ceil(seconds * AUDIO_TOKENS_PER_SECOND) + AUDIO_TOKENS_OVERHEAD;
 }
 
 function mergeToolCall(calls: Map<number, ToolCall>, part: Record<string, unknown>): void {

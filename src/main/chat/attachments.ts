@@ -1,11 +1,18 @@
-import { ATTACHMENT_LIMITS } from '../../shared/types';
+import { ATTACHMENT_LIMITS, AUDIO_BYTES_PER_SECOND, AUDIO_FORMAT } from '../../shared/types';
 import { AppError } from '../errors';
+import { convertAudio } from './audio-helper';
 import { convertImage } from './image-helper';
 import { extractPdfText } from './pdf';
 import type { NewAttachment } from './store';
 
 const MB = 1024 * 1024;
 const MAX_NAME = 200;
+const MAX_FILE_BYTES = Math.max(
+  ATTACHMENT_LIMITS.imageBytes,
+  ATTACHMENT_LIMITS.textBytes,
+  ATTACHMENT_LIMITS.pdfBytes,
+  ATTACHMENT_LIMITS.audioBytes,
+);
 
 /**
  * Formats the bundled llama-server decodes and the renderer can show. Tested against b12909: it also
@@ -21,6 +28,8 @@ export type Sniffed =
   | { kind: 'image'; mimeType: ImageType; width: number; height: number }
   | { kind: 'photo'; format: PhotoFormat }
   | { kind: 'damaged-image'; mimeType: ImageType }
+  /** Something the audio helper should try; `stored` when it is already exactly what Locret keeps. */
+  | { kind: 'audio'; stored: boolean }
   | { kind: 'pdf' }
   | { kind: 'text'; text: string }
   | { kind: 'unsupported' };
@@ -36,18 +45,24 @@ export function sniff(bytes: Uint8Array): Sniffed {
   if (header === 0) return { kind: 'pdf' };
   const photo = photoFormat(bytes);
   if (photo) return { kind: 'photo', format: photo };
+  if (looksLikeAudio(bytes)) return { kind: 'audio', stored: storedAudioSeconds(bytes) !== null };
   const text = utf8Text(bytes);
   if (text !== null) return { kind: 'text', text };
   // Readers accept a PDF header anywhere in the first kilobyte; a text file that mentions one stays text.
   return header > 0 ? { kind: 'pdf' } : { kind: 'unsupported' };
 }
 
-/** `imageHelper` is the path to native/locret-image, which converts photos in memory. */
+/** Paths to native/locret-image and native/locret-audio, which convert photos and audio in memory. */
+export interface AttachmentHelpers {
+  image: string;
+  audio: string;
+}
+
 export async function prepareAttachment(
   rawName: string,
   declaredType: string,
   bytes: Uint8Array,
-  imageHelper: string,
+  helpers: AttachmentHelpers,
 ): Promise<NewAttachment> {
   const name = cleanName(rawName);
   const quoted = `“${name}”`;
@@ -66,15 +81,19 @@ export async function prepareAttachment(
       }
       // A camera's JPEG carries its EXIF: often the GPS position, and an orientation llama-server ignores.
       if (sniffed.mimeType === 'image/jpeg' && jpegHasMetadata(bytes)) {
-        return convertPhoto(name, quoted, bytes, imageHelper);
+        return convertPhoto(name, quoted, bytes, helpers.image);
       }
       return { kind: 'image', name, mimeType: sniffed.mimeType, text: null, pageCount: null, bytes };
     }
     case 'photo':
       within(quoted, bytes.byteLength, ATTACHMENT_LIMITS.imageBytes, 'Images');
-      return convertPhoto(name, quoted, bytes, imageHelper);
+      return convertPhoto(name, quoted, bytes, helpers.image);
     case 'damaged-image':
       throw damaged(quoted);
+    case 'audio':
+      within(quoted, bytes.byteLength, ATTACHMENT_LIMITS.audioBytes, 'Audio files');
+      // A recording made in Locret arrives as it is stored; anything else is decoded by the helper.
+      return storeAudio(name, quoted, sniffed.stored ? bytes : await decodeAudio(quoted, bytes, helpers.audio));
     case 'pdf': {
       const { text, pageCount } = await extractPdfText(bytes, quoted, {
         pages: ATTACHMENT_LIMITS.pdfPages,
@@ -91,8 +110,8 @@ export async function prepareAttachment(
     case 'unsupported':
       throw new AppError(
         'invalid-request',
-        `${quoted} is not a file Locret can read. Attach images (JPEG, PNG, HEIC, GIF, WebP and the like), PDFs, ` +
-          'or text files.',
+        `${quoted} is not a file Locret can read. Attach images (JPEG, PNG, HEIC, GIF, WebP and the like), ` +
+          'audio (M4A, MP3, WAV and the like), PDFs, or text files.',
       );
   }
 }
@@ -127,6 +146,93 @@ async function convertPhoto(name: string, quoted: string, bytes: Uint8Array, hel
   return { kind: 'image', name, mimeType: result.mimeType, text: null, pageCount: null, bytes: result.bytes };
 }
 
+async function decodeAudio(quoted: string, bytes: Uint8Array, helper: string): Promise<Uint8Array> {
+  const result = await convertAudio(helper, bytes);
+  if (result.ok) return result.bytes;
+  switch (result.error) {
+    case 'unreadable':
+      throw new AppError(
+        'invalid-request',
+        `${quoted} looks like audio but could not be read; it may be damaged, or in a format this Mac cannot decode`,
+      );
+    case 'too-large':
+      throw new AppError('invalid-request', `${quoted} is too large to attach`);
+    case 'too-long':
+      throw tooLong(quoted, result.seconds ?? null);
+    case 'timeout':
+      throw new AppError('invalid-request', `${quoted} took too long to convert; it may be damaged`);
+    case 'failed':
+      throw new AppError('internal', `${quoted} could not be converted: ${result.detail}`);
+  }
+}
+
+/** Whatever made the bytes, only audio this module itself finds to be in the stored form is kept. */
+function storeAudio(name: string, quoted: string, bytes: Uint8Array): NewAttachment {
+  const seconds = storedAudioSeconds(bytes);
+  if (seconds === null) {
+    throw new AppError('internal', `${quoted} could not be converted: the converter’s output did not check out`);
+  }
+  if (seconds === 0) throw new AppError('invalid-request', `${quoted} has no sound in it`);
+  if (seconds > ATTACHMENT_LIMITS.audioSeconds) throw tooLong(quoted, seconds);
+  return { kind: 'audio', name, mimeType: 'audio/wav', text: null, pageCount: null, bytes };
+}
+
+function tooLong(quoted: string, seconds: number | null): AppError {
+  const limit = `audio can be at most ${ATTACHMENT_LIMITS.audioSeconds / 60} minutes`;
+  if (seconds === null) return new AppError('invalid-request', `${quoted} is too long; ${limit}`);
+  const length = `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
+  return new AppError('invalid-request', `${quoted} is ${length} long; ${limit}`);
+}
+
+/**
+ * Seconds of sound if the bytes are exactly `AUDIO_FORMAT` (the header, then samples to the end of the file
+ * and nothing else), or null. Such a file has no room for tags, and the model server reads it as is.
+ */
+export function storedAudioSeconds(bytes: Uint8Array): number | null {
+  const { headerBytes, sampleRate, channels, bitsPerSample } = AUDIO_FORMAT;
+  if (bytes.length < headerBytes) return null;
+  const data = view(bytes);
+  const blockAlign = (channels * bitsPerSample) / 8;
+  const dataBytes = bytes.length - headerBytes;
+  const ok =
+    latin1(bytes, 0, 4) === 'RIFF' &&
+    data.getUint32(4, true) === bytes.length - 8 &&
+    latin1(bytes, 8, 16) === 'WAVEfmt ' &&
+    data.getUint32(16, true) === 16 &&
+    data.getUint16(20, true) === 1 &&
+    data.getUint16(22, true) === channels &&
+    data.getUint32(24, true) === sampleRate &&
+    data.getUint32(28, true) === AUDIO_BYTES_PER_SECOND &&
+    data.getUint16(32, true) === blockAlign &&
+    data.getUint16(34, true) === bitsPerSample &&
+    latin1(bytes, 36, 40) === 'data' &&
+    data.getUint32(40, true) === dataBytes &&
+    dataBytes % blockAlign === 0;
+  return ok ? dataBytes / AUDIO_BYTES_PER_SECOND : null;
+}
+
+/** Length of a stored audio attachment, from its size alone. */
+export function storedAudioDurationMs(sizeBytes: number): number {
+  return Math.round(((sizeBytes - AUDIO_FORMAT.headerBytes) / AUDIO_BYTES_PER_SECOND) * 1000);
+}
+
+/**
+ * Containers and streams the audio helper may be able to decode. Only a hint: the helper decides, and a
+ * video in an MP4 container is refused there unless it has a sound track it can read.
+ */
+function looksLikeAudio(bytes: Uint8Array): boolean {
+  const head = latin1(bytes, 0, 16);
+  if (head.startsWith('RIFF') && head.slice(8, 12) === 'WAVE') return true;
+  if (head.startsWith('FORM') && ['AIFF', 'AIFC'].includes(head.slice(8, 12))) return true;
+  if (head.startsWith('fLaC') || head.startsWith('caff') || head.startsWith('OggS') || head.startsWith('ID3')) {
+    return true;
+  }
+  // MPEG-4 audio (M4A, and the MP4 and 3GPP files voice recorders write); HEIC and AVIF were taken above.
+  if (head.slice(4, 8) === 'ftyp') return true;
+  // An MPEG audio frame (MP3 without tags) or ADTS AAC: eleven or twelve set bits, which UTF-8 text never has.
+  return bytes.length > 4 && bytes[0] === 0xff && ((bytes[1] ?? 0) & 0xe0) === 0xe0 && (bytes[1] ?? 0) !== 0xff;
+}
+
 const damaged = (quoted: string) =>
   new AppError('invalid-request', `${quoted} looks like an image but could not be read; it may be damaged`);
 
@@ -136,7 +242,7 @@ const tooManyPixels = (quoted: string, width: number, height: number) =>
 /** The largest any attachment may be, checked before a picked file is read. */
 export function assertFileSize(name: string, size: number): void {
   if (size === 0) throw new AppError('invalid-request', `“${name}” is empty`);
-  within(`“${name}”`, size, ATTACHMENT_LIMITS.pdfBytes, 'Files');
+  within(`“${name}”`, size, MAX_FILE_BYTES, 'Files');
 }
 
 /** Only the last path component, without control characters, so a name can never be read as a path or markup. */

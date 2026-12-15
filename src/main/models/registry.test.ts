@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { ggufBytes } from '../test/fake-hf';
 import { tempDirs } from '../test/helpers';
 import { type ModelRecord, ModelRegistry } from './registry';
 
@@ -41,6 +42,38 @@ describe('ModelRegistry', () => {
     expect(new ModelRegistry(file, root).list()).toEqual([
       expect.objectContaining({ id: 'm1', fileName: 'm-Q4_0.gguf', vision: true }),
     ]);
+  });
+
+  it('says what a model takes from its projector, reading the file for entries written before audio', () => {
+    const { file, root } = setup();
+    const projector = join(root, 'u__r', 'mmproj.gguf');
+    writeFileSync(projector, ggufBytes({ 'general.architecture': 'clip', 'clip.has_audio_encoder': true }));
+    const registry = new ModelRegistry(file, root);
+    registry.add(record());
+    expect(registry.list()).toEqual([expect.objectContaining({ vision: false, audio: true })]);
+    // Read once and kept: the entry answers the same after the file changes under it.
+    writeFileSync(projector, ggufBytes({ 'general.architecture': 'clip' }));
+    expect(new ModelRegistry(file, root).get('m1')?.projectorInputs).toEqual({ vision: false, audio: true });
+
+    registry.add(record({ id: 'm2', files: ['m-Q8_0.gguf'], projectorInputs: { vision: true, audio: true } }));
+    registry.add(record({ id: 'm3', files: ['m-Q8_0.gguf'], projector: null }));
+    expect(registry.list().map((model) => [model.id, model.vision, model.audio])).toEqual([
+      ['m1', false, true],
+      ['m2', true, true],
+      ['m3', false, false],
+    ]);
+  });
+
+  it('takes a projector it cannot read for a vision one, and drops what it said of one that is gone', () => {
+    const { file, root } = setup();
+    const registry = new ModelRegistry(file, root);
+    registry.add(record());
+    expect(registry.list()).toEqual([expect.objectContaining({ vision: true, audio: false })]);
+    registry.add(record({ projectorInputs: { vision: false, audio: true } }));
+    rmSync(join(root, 'u__r', 'mmproj.gguf'));
+    expect(registry.get('m1')).toMatchObject({ projector: null });
+    expect(registry.get('m1')).not.toHaveProperty('projectorInputs');
+    expect(registry.list()).toEqual([expect.objectContaining({ vision: false, audio: false })]);
   });
 
   it('prunes an entry whose model file was deleted by hand, and announces it', () => {

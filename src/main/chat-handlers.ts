@@ -1,7 +1,7 @@
 import { readFile, stat } from 'node:fs/promises';
 import { basename } from 'node:path';
 import { ATTACHMENT_LIMITS, type ChatListFilter, type ChatSettings, type Id, PROJECT_LIMITS } from '../shared/types';
-import { assertFileSize, prepareAttachment } from './chat/attachments';
+import { type AttachmentHelpers, assertFileSize, prepareAttachment } from './chat/attachments';
 import type { Generations } from './chat/generation';
 import type { IncognitoChats } from './chat/incognito';
 import type { SealedChats } from './chat/sealed';
@@ -20,8 +20,8 @@ export interface ChatServices {
   search: Pick<SearchIndex, 'forgetChat' | 'indexMessage'>;
   /** Shows the open dialog over the window; resolves to the chosen paths, empty when cancelled. */
   chooseFiles: () => Promise<string[]>;
-  /** Path to the bundled native/locret-image helper. */
-  imageHelper: string;
+  /** Paths to the bundled native/locret-image and native/locret-audio helpers. */
+  helpers: AttachmentHelpers;
 }
 
 const MAX_TITLE = 200;
@@ -250,7 +250,7 @@ export function registerChatHandlers(router: IpcRouter, services: ChatServices):
     for (const path of paths) {
       const name = basename(path);
       assertFileSize(name, (await stat(path)).size);
-      prepared.push(await prepareAttachment(name, '', new Uint8Array(await readFile(path)), services.imageHelper));
+      prepared.push(await prepareAttachment(name, '', new Uint8Array(await readFile(path)), services.helpers));
     }
     // Looked up again: the chat may have been left (or the vault locked) while the files were read.
     const target = storeFor(chatId);
@@ -269,7 +269,7 @@ export function registerChatHandlers(router: IpcRouter, services: ChatServices):
       string(field(request, 'name'), 'name', 1000, true),
       string(field(request, 'mimeType'), 'mimeType', 200, true),
       bytes,
-      services.imageHelper,
+      services.helpers,
     );
     const target = storeFor(chatId);
     target.getChat(chatId);

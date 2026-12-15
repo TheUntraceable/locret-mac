@@ -183,8 +183,13 @@ export interface HfRepoListing {
   repoId: string;
   revision: string;
   files: HfGgufFile[];
-  /** Vision projector files (mmproj) found in the repo; one is downloaded alongside a chat model to enable images. */
+  /** Projector files (mmproj) found in the repo; one is downloaded alongside a chat model to enable images or audio. */
   projectors: HfGgufFile[];
+  /**
+   * What Hugging Face says the repo's models take besides text, which is what its projector is for. Null when
+   * it does not say; the installed model then tells (see `InstalledModel.vision` and `audio`).
+   */
+  projectorInput: 'vision' | 'audio' | null;
   recommendedPath: string | null;
   /** The file the pasted link pointed at (a /blob/ or /resolve/ link), so the UI can preselect it. */
   linkedPath?: string | null;
@@ -230,6 +235,8 @@ export interface InstalledModel {
   sizeBytes: number;
   quantization: string | null;
   vision: boolean;
+  /** Takes audio you attach or record. */
+  audio: boolean;
   reasoning: boolean;
   maxContextLength: number | null;
   installedAt: Timestamp;
@@ -509,10 +516,25 @@ export const ATTACHMENT_LIMITS = {
   /** Decoded size guards against small files that expand to gigabytes of pixels in the model server. */
   imageSide: 16_384,
   imagePixels: 100_000_000,
+  /** An audio file as picked; what is stored is `AUDIO_FORMAT`, however it arrived. */
+  audioBytes: 32 * 1024 * 1024,
+  /** Ten minutes is about 19 MB stored and 8K to 15K tokens, depending on the model. */
+  audioSeconds: 600,
   perMessage: 10,
 } as const;
 
-export type AttachmentKind = 'image' | 'text' | 'pdf';
+/**
+ * Every audio attachment is stored as this and nothing else: a WAV file of exactly a 44-byte header and
+ * 16-bit mono PCM at 16 kHz, the rate speech models listen at. So its length is known from its size, the
+ * model server decodes it without help, and no tag from the original file (title, device, place) is kept.
+ */
+export const AUDIO_FORMAT = { sampleRate: 16_000, channels: 1, bitsPerSample: 16, headerBytes: 44 } as const;
+
+/** Bytes of one second of `AUDIO_FORMAT`. */
+export const AUDIO_BYTES_PER_SECOND =
+  (AUDIO_FORMAT.sampleRate * AUDIO_FORMAT.channels * AUDIO_FORMAT.bitsPerSample) / 8;
+
+export type AttachmentKind = 'image' | 'text' | 'pdf' | 'audio';
 
 export interface AttachmentMeta {
   id: Id;
@@ -523,6 +545,8 @@ export interface AttachmentMeta {
   /** Characters of extracted text for text/PDF files; null for images. */
   extractedChars: number | null;
   pageCount: number | null;
+  /** Length of an audio attachment; null for everything else. */
+  durationMs: number | null;
   createdAt: Timestamp;
 }
 

@@ -11,6 +11,14 @@ export interface ImagePart {
   mimeType: string;
 }
 
+/** A recording in the stored form (`AUDIO_FORMAT`: 16-bit mono WAV at 16 kHz). */
+export interface AudioPart {
+  type: 'audio';
+  bytes: Uint8Array;
+}
+
+export type UserPart = TextPart | ImagePart | AudioPart;
+
 export interface ToolCall {
   id: string;
   name: string;
@@ -20,7 +28,7 @@ export interface ToolCall {
 
 export type ChatMessage =
   | { role: 'system'; content: string }
-  | { role: 'user'; content: string | (TextPart | ImagePart)[] }
+  | { role: 'user'; content: string | UserPart[] }
   | { role: 'assistant'; content: string; reasoning?: string; toolCalls?: ToolCall[] }
   | { role: 'tool'; toolCallId: string; content: string };
 
@@ -64,6 +72,7 @@ export type ChatEvent =
 
 export interface ChatCapabilities {
   vision: boolean;
+  audio: boolean;
   reasoning: boolean;
   tools: boolean;
   trainedContextLength: number | null;
@@ -72,7 +81,7 @@ export interface ChatCapabilities {
 
 export interface TokenCount {
   tokens: number;
-  /** False when images were counted by estimate rather than by the model's own encoder. */
+  /** False when images or audio were counted by estimate rather than by the model's own encoder. */
   exact: boolean;
 }
 

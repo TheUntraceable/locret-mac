@@ -12,6 +12,7 @@ const model = (id: string, reasoning = false): InstalledModel => ({
   sizeBytes: 1,
   quantization: null,
   vision: false,
+  audio: false,
   reasoning,
   maxContextLength: null,
   installedAt: 0,

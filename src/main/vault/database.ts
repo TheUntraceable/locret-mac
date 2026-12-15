@@ -173,6 +173,37 @@ export const MIGRATIONS: readonly ((db: VaultDatabase) => void)[] = [
       CREATE INDEX sealed_chats_list ON sealed_chats (updated_at DESC, id DESC);
     `);
   },
+  // Audio attachments. A CHECK cannot be altered, so the table is rebuilt with the new kind allowed;
+  // nothing refers to attachments, and its own references to chats and messages come along unchanged.
+  (db) => {
+    db.exec(`
+      CREATE TABLE attachments_rebuilt (
+        id TEXT PRIMARY KEY,
+        chat_id TEXT NOT NULL REFERENCES chats (id) ON DELETE CASCADE,
+        message_id TEXT REFERENCES messages (id) ON DELETE CASCADE,
+        position INTEGER NOT NULL DEFAULT 0,
+        kind TEXT NOT NULL CHECK (kind IN ('image', 'text', 'pdf', 'audio')),
+        name TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        extracted_chars INTEGER,
+        page_count INTEGER,
+        created_at INTEGER NOT NULL,
+        text TEXT,
+        bytes BLOB NOT NULL
+      ) STRICT;
+      INSERT INTO attachments_rebuilt
+        (id, chat_id, message_id, position, kind, name, mime_type, size_bytes, extracted_chars, page_count,
+         created_at, text, bytes)
+        SELECT id, chat_id, message_id, position, kind, name, mime_type, size_bytes, extracted_chars, page_count,
+               created_at, text, bytes
+        FROM attachments;
+      DROP TABLE attachments;
+      ALTER TABLE attachments_rebuilt RENAME TO attachments;
+      CREATE INDEX attachments_message ON attachments (message_id, position);
+      CREATE INDEX attachments_chat ON attachments (chat_id);
+    `);
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

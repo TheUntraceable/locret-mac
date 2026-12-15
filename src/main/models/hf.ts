@@ -77,6 +77,8 @@ export interface HfRepoTree {
   files: HfTreeFile[];
   /** Hugging Face serves its files only to signed-in accounts it has let in. */
   gated: boolean;
+  /** The task the repo is filed under ("image-text-to-text", "audio-text-to-text"), when it has one. */
+  pipelineTag?: string | null;
 }
 
 export function quoteRepo(repoId: string): string {
@@ -154,7 +156,8 @@ export async function fetchRepoTree(
       revision,
     },
   );
-  const record = info as { sha?: unknown; gated?: unknown; disabled?: unknown };
+  const record = info as { sha?: unknown; gated?: unknown; disabled?: unknown; pipeline_tag?: unknown };
+  const pipelineTag = typeof record.pipeline_tag === 'string' ? record.pipeline_tag : null;
   const gated = Boolean(record.gated);
   if (record.disabled === true) throw new AppError('unavailable', `${repoId} has been disabled on Hugging Face`);
   if (typeof record.sha !== 'string' || !/^[0-9a-f]{40}$/.test(record.sha)) {
@@ -182,7 +185,7 @@ export async function fetchRepoTree(
       files.push({ path: entry.path, size: typeof lfs?.size === 'number' ? lfs.size : entry.size, sha256 });
     }
   }
-  return { repoId, commit, files, gated } satisfies HfRepoTree;
+  return { repoId, commit, files, gated, pipelineTag } satisfies HfRepoTree;
 }
 
 async function getJson(url: string, policy: NetworkPolicy, ref: { repoId: string; revision: string }) {
@@ -238,6 +241,22 @@ export function isProjector(path: string): boolean {
 /** LoRA and other adapters are GGUF too, but run only on top of the model they were trained for. */
 export function isAdapter(path: string): boolean {
   return /(?:^|[-_.])(?:lora|adapter)(?:[-_.]|$)/i.test(path.split('/').pop() ?? path);
+}
+
+/**
+ * A multi-token prediction head: a small file some repos ship beside the model ("mtp-…gguf") for speculative
+ * decoding. It only drafts tokens for that model and cannot answer on its own.
+ */
+export function isDraftHead(path: string): boolean {
+  return /(?:^|[-_.])mtp(?:[-_.]|$)/i.test(path.split('/').pop() ?? path);
+}
+
+/** What a repo's projector is for, going by the task Hugging Face files the repo under. */
+export function projectorInputFor(pipelineTag: string | null | undefined): HfRepoListing['projectorInput'] {
+  if (!pipelineTag) return null;
+  if (/^audio-|speech/.test(pipelineTag)) return 'audio';
+  if (/^(image|video|visual)-/.test(pipelineTag)) return 'vision';
+  return null;
 }
 
 export function shardPaths(firstShard: string, count: number): string[] {
@@ -322,7 +341,7 @@ export function pickRecommended(files: GroupedFile[], totalMemoryBytes: number):
 
 export function buildListing(tree: HfRepoTree, totalMemoryBytes: number): HfRepoListing {
   const grouped = groupGgufFiles(tree.files);
-  const models = grouped.filter((file) => !isProjector(file.path) && !isAdapter(file.path));
+  const models = grouped.filter((file) => !isProjector(file.path) && !isAdapter(file.path) && !isDraftHead(file.path));
   const projectors = grouped.filter((file) => isProjector(file.path));
   if (models.length === 0) {
     throw new AppError(
@@ -343,6 +362,7 @@ export function buildListing(tree: HfRepoTree, totalMemoryBytes: number): HfRepo
     revision: tree.commit,
     files: models.map(describe),
     projectors: projectors.map(describe),
+    projectorInput: projectors.length > 0 ? projectorInputFor(tree.pipelineTag) : null,
     recommendedPath,
   };
 }

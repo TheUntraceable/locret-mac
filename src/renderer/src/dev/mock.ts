@@ -8,28 +8,31 @@ import type {
   RequestOf,
   ResponseOf,
 } from '../../../shared/contract';
-import type {
-  AttachmentMeta,
-  Chat,
-  ChatListFilter,
-  Download,
-  HfGgufFile,
-  HfRepoListing,
-  Id,
-  InstalledModel,
-  MemoryItem,
-  Message,
-  MessagePathPage,
-  ModelFit,
-  ModelRuntimeState,
-  Project,
-  RecoveryDraft,
-  RecoveryInfo,
-  SearchIndexStatus,
-  Settings,
-  VaultState,
+import {
+  type AttachmentMeta,
+  AUDIO_BYTES_PER_SECOND,
+  AUDIO_FORMAT,
+  type Chat,
+  type ChatListFilter,
+  type Download,
+  type HfGgufFile,
+  type HfRepoListing,
+  type Id,
+  type InstalledModel,
+  type MemoryItem,
+  type Message,
+  type MessagePathPage,
+  type ModelFit,
+  type ModelRuntimeState,
+  type Project,
+  type RecoveryDraft,
+  type RecoveryInfo,
+  type SearchIndexStatus,
+  type Settings,
+  type VaultState,
 } from '../../../shared/types';
 import {
+  AUDIO_MODEL,
   ago,
   attachmentMeta,
   createSeed,
@@ -128,7 +131,9 @@ export async function installMock(params: URLSearchParams): Promise<void> {
   const chats = new Map(seed.chats.map((chat) => [chat.id, chat]));
   const messages = new Map<Id, SeedMessage>(seed.messages.map((message) => [message.id, message]));
   const attachments = new Map<Id, SeedAttachment>(seed.attachments.map((a) => [a.meta.id, a]));
-  let installed: InstalledModel[] = seed.models;
+  // `models=audio` adds a model that hears audio and makes it the default, so the composer offers Record.
+  const audioFirst = params.get('models') === 'audio';
+  let installed: InstalledModel[] = audioFirst ? [AUDIO_MODEL, ...seed.models] : seed.models;
   const downloads = new Map<Id, Download>(
     params.get('downloads') === 'none' ? [] : seed.downloads.map((d) => [d.id, d]),
   );
@@ -167,7 +172,11 @@ export async function installMock(params: URLSearchParams): Promise<void> {
     'Answer briefly, with the conclusion first. Use metric units and British spelling. When I ask for a recipe, give quantities for two.';
   let settings: Settings = {
     autoLockMinutes: 15,
-    defaultModelId: installed.some((m) => m.id === MODELS.qwen.id) ? MODELS.qwen.id : null,
+    defaultModelId: audioFirst
+      ? AUDIO_MODEL.id
+      : installed.some((m) => m.id === MODELS.qwen.id)
+        ? MODELS.qwen.id
+        : null,
     recallEnabled: true,
     // `expanded=proj-garden,proj-work` opens those projects in the sidebar.
     expandedProjects: (params.get('expanded') ?? '').split(',').filter(Boolean),
@@ -476,7 +485,9 @@ export async function installMock(params: URLSearchParams): Promise<void> {
     if (lower.includes('missing')) throw new MockError('not-found', `Hugging Face has no model called ${repoId}.`);
     if (lower.includes('offline'))
       throw new MockError('unavailable', 'Can’t reach Hugging Face. Check your connection and try again.');
-    if (lower.includes('nogguf')) return { repoId, revision: 'main', files: [], projectors: [], recommendedPath: null };
+    if (lower.includes('nogguf')) {
+      return { repoId, revision: 'main', files: [], projectors: [], projectorInput: null, recommendedPath: null };
+    }
 
     const params = Number(/(\d+(?:\.\d+)?)b/i.exec(repoId)?.[1] ?? 8);
     const base = repoId.split('/')[1]?.replace(/-GGUF$/i, '') ?? 'model';
@@ -512,11 +523,28 @@ export async function installMock(params: URLSearchParams): Promise<void> {
       shardCount: 1,
       fit: fitFor(patchBytes),
     });
-    const projectors: HfGgufFile[] = /vl|vision|gemma-3|mistral-small/i.test(repoId)
-      ? [{ path: 'mmproj-F16.gguf', sizeBytes: Math.round(0.85 * GB), quantization: 'F16', shardCount: 1, fit: 'fits' }]
-      : [];
+    const hears = /audio|realtime|omni|voice/i.test(repoId);
+    const projectors: HfGgufFile[] =
+      hears || /vl|vision|gemma-3|mistral-small/i.test(repoId)
+        ? [
+            {
+              path: 'mmproj-F16.gguf',
+              sizeBytes: Math.round(0.85 * GB),
+              quantization: 'F16',
+              shardCount: 1,
+              fit: 'fits',
+            },
+          ]
+        : [];
     const named = match[2] && files.find((f) => f.path === match[2]) ? match[2] : null;
-    return { repoId, revision: 'main', files, projectors, recommendedPath: named ?? best?.path ?? null };
+    return {
+      repoId,
+      revision: 'main',
+      files,
+      projectors,
+      projectorInput: projectors.length === 0 ? null : hears ? 'audio' : 'vision',
+      recommendedPath: named ?? best?.path ?? null,
+    };
   }
 
   function finishDownload(download: Download) {
@@ -537,7 +565,8 @@ export async function installMock(params: URLSearchParams): Promise<void> {
           .replace(/[_-]/g, ' '),
         sizeBytes: download.totalBytes,
         quantization: /(Q\d_\w+|Q\d_0|F16)/.exec(fileName)?.[1] ?? null,
-        vision: download.projectorPath !== null,
+        vision: download.projectorPath !== null && !/audio|realtime|omni|voice/i.test(download.repoId),
+        audio: download.projectorPath !== null && /audio|realtime|omni|voice/i.test(download.repoId),
         reasoning: false,
         maxContextLength: 32_768,
         installedAt: Date.now(),
@@ -1181,10 +1210,19 @@ export async function installMock(params: URLSearchParams): Promise<void> {
       if (/\.(mov|mp4|zip|dmg|exe)$/i.test(name)) throw new MockError('invalid-request', unreadable(name));
       const kind: AttachmentMeta['kind'] = mimeType.startsWith('image/')
         ? 'image'
-        : mimeType === 'application/pdf'
-          ? 'pdf'
-          : 'text';
-      const meta = attachmentMeta(newId('att'), kind, name, bytes.byteLength, { mimeType, createdAt: Date.now() });
+        : mimeType.startsWith('audio/')
+          ? 'audio'
+          : mimeType === 'application/pdf'
+            ? 'pdf'
+            : 'text';
+      const meta = attachmentMeta(newId('att'), kind, name, bytes.byteLength, {
+        mimeType,
+        createdAt: Date.now(),
+        // As main works it out for the recordings it stores.
+        ...(kind === 'audio'
+          ? { durationMs: Math.round(((bytes.byteLength - AUDIO_FORMAT.headerBytes) / AUDIO_BYTES_PER_SECOND) * 1000) }
+          : {}),
+      });
       attachments.set(meta.id, { meta, chatId, pending: true, bytes });
       return meta;
     },

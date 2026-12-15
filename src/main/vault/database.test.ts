@@ -98,7 +98,12 @@ describe('encrypted vault database', () => {
 
   it('opens an in-memory database with the same schema and nothing behind it on disk', () => {
     const db = openMemoryDatabase();
-    expect(db.pragma('database_list')).toEqual([{ seq: 0, name: 'main', file: '' }]);
+    // Renaming a table (the attachments rebuild) makes SQLite open the temp schema, which the settings checked
+    // below keep in memory; neither it nor the database itself has a file.
+    expect(db.pragma('database_list')).toEqual([
+      { seq: 0, name: 'main', file: '' },
+      { seq: 1, name: 'temp', file: '' },
+    ]);
     expect(db.pragma('journal_mode', { simple: true })).toBe('memory');
     expect(db.pragma('temp_store', { simple: true })).toBe(2);
     expect(db.pragma('foreign_keys', { simple: true })).toBe(1);

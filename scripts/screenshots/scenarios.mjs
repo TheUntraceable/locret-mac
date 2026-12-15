@@ -568,6 +568,29 @@ export const scenarios = [
   },
   { name: 'no-models', query: 'models=none', steps: async (page) => page.key('n', ['meta']) },
   {
+    // A model that hears audio: Record in the composer, the recording as a chip that plays, and the
+    // warning when the chat's model is then changed to one that cannot hear.
+    name: 'record-audio',
+    query: 'models=audio',
+    steps: async (page) => {
+      await page.key('n', ['meta']);
+      await page.click('[aria-label="Record audio"]');
+      await page.waitFor(`document.querySelector('[aria-label="Finish recording"]')`);
+      await page.wait(2300);
+      await page.shot('recording');
+      await page.click('[aria-label="Finish recording"]');
+      await page.waitFor(`document.querySelector('[aria-label^="Play Recording"]')`);
+      await page.shot('recorded');
+      await page.click('[aria-label^="Play Recording"]');
+      await page.waitFor(`document.querySelector('[aria-label^="Stop Recording"]')`);
+      await page.shot('playing');
+      await page.click('[aria-label^="Stop Recording"]');
+      await page.click('[aria-label^="Model:"]');
+      await page.shot('picker');
+      await page.click({ text: 'Qwen3 8B', selector: '[role=menuitem] span' });
+    },
+  },
+  {
     name: 'vision-warning',
     steps: async (page) => {
       await page.key('n', ['meta']);

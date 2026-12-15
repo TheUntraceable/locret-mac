@@ -1,16 +1,18 @@
 // Opt-in, real network and real model: LOCRET_E2E=1 bun run test src/main/runtime/e2e.test.ts
 import { execFileSync } from 'node:child_process';
-import { linkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir, totalmem } from 'node:os';
 import { join } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DEFAULT_EMBEDDING_MODEL, type Download } from '../../shared/types';
+import { storedAudioSeconds } from '../chat/attachments';
+import { convertAudio } from '../chat/audio-helper';
 import { freeDiskBytes } from '../model-handlers';
 import { DownloadManager } from '../models/downloads';
 import { resolveListing } from '../models/hf';
 import { HUGGING_FACE_ONLY } from '../models/net';
-import { ModelRegistry } from '../models/registry';
+import { hearsAudio, ModelRegistry } from '../models/registry';
 import { ensurePrivateDir } from '../private-files';
 import { LlamaRuntime } from './llama-runtime';
 import { cleanupStaleServers } from './server-process';
@@ -21,6 +23,7 @@ const DATA_DIR = process.env.LOCRET_E2E_DIR ?? join(homedir(), 'Library', 'Appli
 const BINARY =
   process.env.LOCRET_E2E_BINARY ??
   join(__dirname, '..', '..', '..', 'resources', 'bin', 'llama-server', 'llama-server');
+const AUDIO_HELPER = join(__dirname, '..', '..', '..', 'resources', 'bin', 'locret-audio', 'locret-audio');
 const CHAT_REPO = 'https://huggingface.co/ggml-org/Qwen3.5-0.8B-GGUF';
 const CHAT_FILE = 'Qwen3.5-0.8B-Q4_0.gguf';
 const PROJECTOR = 'mmproj-Qwen3.5-0.8B-Q8_0.gguf';
@@ -368,6 +371,50 @@ describe.skipIf(process.env.LOCRET_E2E !== '1')('end to end with Hugging Face an
       runtime.shutdown();
       await new Promise((resolve) => setTimeout(resolve, 200));
       expect(llamaServerPids()).toEqual([]);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+
+  // Nothing is downloaded for this one: it runs once a model that takes audio has been installed through
+  // the app (ggml-org/Realtime1-Mini-Thinker-GGUF with its projector, say), and passes vacuously until then.
+  it('answers a spoken question with a model that hears audio', { timeout: 15 * 60_000 }, async () => {
+    const registry = new ModelRegistry(join(DATA_DIR, 'models.json'), join(DATA_DIR, 'models'));
+    const listener = registry.records().find((record) => record.kind === 'chat' && hearsAudio(record));
+    if (!listener) {
+      log('no installed model takes audio; nothing checked');
+      return;
+    }
+    const scratch = mkdtempSync(join(tmpdir(), 'locret-e2e-'));
+    try {
+      // macOS speaks the question into a file, in a format the app has to convert as it would a voice memo.
+      const spoken = join(scratch, 'question.aiff');
+      execFileSync('/usr/bin/say', ['-o', spoken, 'What is the capital of France? Answer in one word.']);
+      const converted = await convertAudio(AUDIO_HELPER, readFileSync(spoken));
+      if (!converted.ok) throw new Error(`the recording was not converted: ${converted.error}`);
+      const seconds = storedAudioSeconds(converted.bytes);
+      log('question', `${seconds?.toFixed(1)} s`, `${converted.bytes.length} bytes`);
+      expect(seconds).toBeGreaterThan(1);
+
+      const runtime = new LlamaRuntime({ binary: BINARY, runDir: join(scratch, 'run'), registry });
+      runtimes.push(runtime);
+      let t = performance.now();
+      const loaded = await runtime.load(listener.id);
+      log('load', listener.displayName, loaded, `${Math.round(performance.now() - t)} ms`);
+      expect(loaded.status).toBe('loaded');
+      expect(runtime.capabilities()).toMatchObject({ audio: true });
+
+      const question: ChatMessage[] = [{ role: 'user', content: [{ type: 'audio', bytes: converted.bytes }] }];
+      const counted = await runtime.countTokens(question);
+      log('countTokens', counted, `(${(counted.tokens / (seconds ?? 1)).toFixed(1)} per second of audio)`);
+      expect(counted.exact).toBe(true);
+      t = performance.now();
+      const reply = await collect(runtime.chat({ messages: question, maxTokens: 600 }));
+      log('reply', JSON.stringify(reply.content), `${Math.round(performance.now() - t)} ms`, reply.stats);
+      expect(reply.content).toMatch(/paris/i);
+      // What the model was given is at most what was counted for it beforehand.
+      expect(reply.stats.promptTokens).toBeLessThanOrEqual(counted.tokens);
+      runtime.shutdown();
     } finally {
       rmSync(scratch, { recursive: true, force: true });
     }

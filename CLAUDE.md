@@ -24,8 +24,9 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
   server started on first use. Generation code programs against `ModelRuntime`, never against llama-server directly
 - `src/main/chat` — chat and project storage (`store.ts`), the reply loop (`generation.ts`, one reply at a time), prompt assembly
   and context fitting (`prompt.ts`, the one place that decides what the model sees), attachment sniffing and limits
-  (`attachments.ts`), PDF text (`pdf.ts`), the incognito chat (`incognito.ts`), sealed chats (`sealed.ts`);
-  `chat-handlers.ts` registers their IPC
+  (`attachments.ts`), PDF text (`pdf.ts`), the image and audio helpers' callers (`image-helper.ts`,
+  `audio-helper.ts`, both over `helper-process.ts`), the incognito chat (`incognito.ts`), sealed chats
+  (`sealed.ts`); `chat-handlers.ts` registers their IPC
 - `src/main/search` — chunking and Markdown-to-text (`text.ts`), the keyword (FTS5) and vector index with its
   background embedding loop, hybrid search and recall selection (`search-index.ts`), in-memory vectors
   (`vectors.ts`), saved memories and the `save_memory` tool (`memories.ts`); `handlers.ts` registers their IPC
@@ -41,8 +42,14 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
 - `native/locret-image` — Swift ImageIO helper that turns HEIC, AVIF, TIFF and camera JPEGs into a plain JPEG/PNG,
   built to `resources/bin/locret-image/locret-image`; spawned by `src/main/chat/image-helper.ts`. Kept apart from
   the key helper so that one stays minimal
+- `native/locret-audio` — Swift AudioToolbox helper that turns M4A, MP3, AIFF, FLAC, CAF, Ogg and any WAV into
+  the one stored form (`AUDIO_FORMAT`: 16 kHz mono 16-bit WAV, a 44-byte header and samples, nothing else), built
+  to `resources/bin/locret-audio/locret-audio`; spawned by `src/main/chat/audio-helper.ts`
 - `scripts/fetch-llama-server.mjs` — places a pinned llama.cpp release (tag + SHA-256) in `resources/bin/llama-server/`;
-  part of `build:native`. Bump both constants together
+  part of `build:native`. Bump both constants together. `--local-build <checkout>` puts a build from source there
+  instead, for development while no release has a change the app needs (stamped with its commit, announced on
+  every run, the pinned copy set aside in `node_modules/.cache`); `--restore-pinned` goes back, and
+  `bun run package` refuses a local build (`--pinned-only`)
 - `resources/bin/<tool>/` — bundled executables (and their dylibs), shipped outside the asar; find them with
   `bundledBinary(tool, executable)` from `src/main/paths.ts`
 - Schema changes: append to `MIGRATIONS` in `src/main/vault/database.ts`; never edit a shipped entry
@@ -172,6 +179,21 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   `attachments` table; no temp files, so no shelling out to converters that need them (`sips`). Images go to the
   model only in formats sniffed and tested to decode (PNG, JPEG, GIF, WebP, BMP); llama-server drops large HEIC/AVIF
   without an error.
+- Audio: only models whose projector has an audio encoder (`clip.has_audio_encoder` in the mmproj header, kept as
+  `projectorInputs` in `models.json`) are sent audio; a chat with a recording refuses any other model, as images
+  do. A recording is stored only as `AUDIO_FORMAT` WAV: a file already exactly that is kept as it is, anything
+  else goes through `locret-audio` and only its output is stored, so tags, cover art and location in the source
+  never are. Same rules as the image helper: stdin/stdout only, no argv, an empty env, a kill timer, a sandbox
+  that denies file writes and network before reading, and the same limits as `ATTACHMENT_LIMITS` (32 MB, ten
+  minutes; keep the two in step). It goes to llama-server as an `input_audio` part with base64 in the request,
+  never a path or URL. Recordings are not transcribed, indexed or embedded. A draft head (`mtp-*.gguf`) is never
+  listed or installed as a model.
+- Microphone (`src/main/microphone.ts`, `chat/recorder.ts`): the renderer session refuses every permission except
+  audio capture for the app's own page, in the main frame, while unlocked; camera, screen, and a request for
+  audio with video stay refused. Recording starts only from the composer's Record button (shown when the chat's
+  model hears audio), is always visible while it runs, stops when the chat is left, and lives only in renderer
+  memory until it is attached through `attachments:add` like any file; a lock discards the page and the stream.
+  CSP allows `media-src blob:` only so a stored recording can be played back. No new IPC channel.
 - Image conversion: HEIC, AVIF, TIFF, and JPEGs carrying EXIF/XMP/IPTC, go through `locret-image` and only its
   output is stored: primary frame, upright, sRGB, at most 2048 px on the long edge, no source metadata (GPS
   included). Bytes travel only over stdin/stdout; no argv, an empty env, a 15 s kill timer. The helper puts itself

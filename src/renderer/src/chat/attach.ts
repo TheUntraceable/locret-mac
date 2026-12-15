@@ -3,6 +3,7 @@ import { call, errorMessage } from '../ipc';
 import { drafts } from '../lib/drafts';
 import { createStore } from '../lib/store';
 import { ensureChat } from './chat-settings';
+import { finishRecording, RecordingError, recording, startRecording } from './recorder';
 
 export interface AttachProblem {
   title: string;
@@ -18,6 +19,7 @@ export const MAX_FILE_BYTES = Math.max(
   ATTACHMENT_LIMITS.imageBytes,
   ATTACHMENT_LIMITS.textBytes,
   ATTACHMENT_LIMITS.pdfBytes,
+  ATTACHMENT_LIMITS.audioBytes,
 );
 const MAX_PER_MESSAGE = ATTACHMENT_LIMITS.perMessage;
 
@@ -106,6 +108,38 @@ export async function pickFiles(chatId: Id | null) {
   } catch (error) {
     setAttachProblem(id, { title: 'Nothing was attached.', details: [sentence(errorMessage(error))] });
   }
+}
+
+/**
+ * Starts recording a message for this chat (made now if it is a new one, as attaching a file makes it).
+ * Stopping, or reaching the longest a recording may be, attaches it to the draft like any other file.
+ */
+export async function recordAudio(chatId: Id | null) {
+  if (recording.get()) return;
+  const id = await ensureChat(chatId);
+  if (!id) return;
+  setAttachProblem(id, null);
+  const already = drafts.get(id).attachments.length;
+  if (already >= MAX_PER_MESSAGE) {
+    setAttachProblem(id, tooMany(already));
+    return;
+  }
+  try {
+    await startRecording(id, () => void attachRecording());
+  } catch (error) {
+    const detail = error instanceof RecordingError ? error.message : 'The microphone couldn’t be started.';
+    setAttachProblem(id, { title: 'Couldn’t record.', details: [detail] });
+  }
+}
+
+/** Stops the recording in progress and attaches it to its chat's draft. */
+export async function attachRecording() {
+  const chatId = recording.get()?.chatId;
+  if (!chatId) return;
+  const bytes = await finishRecording();
+  if (!bytes) return;
+  const time = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  await attachFiles(chatId, [new File([bytes], `Recording ${time.replaceAll(':', '.')}.wav`, { type: 'audio/wav' })]);
 }
 
 // As main words it, so a file refused here reads the same as one main refuses.

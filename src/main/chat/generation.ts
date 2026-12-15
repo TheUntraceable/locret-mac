@@ -12,7 +12,7 @@ import type {
   StartedGeneration,
 } from '../../shared/types';
 import { AppError } from '../errors';
-import type { ModelRecord } from '../models/registry';
+import { hearsAudio, type ModelRecord, seesImages } from '../models/registry';
 import { DEFAULT_CONTEXT_LENGTH } from '../runtime/llama-runtime';
 import type { ChatMessage, ChatStats, ModelRuntime, ToolCall } from '../runtime/types';
 import { MEMORY_BUDGET_CHARS, type MemoryStore, SAVE_MEMORY_TOOL } from '../search/memories';
@@ -149,7 +149,7 @@ export class Generations {
     const chat = store.getChat(chatId);
     const model = this.#prepare(chat, null);
     const files = store.attachmentsFor(chatId, attachmentIds, null);
-    this.#refuseImages(model, [...store.imagesOnPath(chat.activeLeafId), ...imageNames(files)]);
+    this.#refuseMedia(model, [...store.mediaOnPath(chat.activeLeafId), ...files]);
     return this.#start(store, chat, model, { parentId: chat.activeLeafId, content, attachmentIds }, null, null);
   }
 
@@ -160,7 +160,7 @@ export class Generations {
     const chat = store.getChat(original.chatId);
     const model = this.#prepare(chat, null);
     const files = store.attachmentsFor(chat.id, attachmentIds, original.id);
-    this.#refuseImages(model, [...store.imagesOnPath(original.parentId), ...imageNames(files)]);
+    this.#refuseMedia(model, [...store.mediaOnPath(original.parentId), ...files]);
     return this.#start(store, chat, model, { parentId: original.parentId, content, attachmentIds }, null, null);
   }
 
@@ -176,7 +176,7 @@ export class Generations {
     }
     const chat = store.getChat(original.chatId);
     const model = this.#prepare(chat, modelId);
-    this.#refuseImages(model, store.imagesOnPath(original.parentId));
+    this.#refuseMedia(model, store.mediaOnPath(original.parentId));
     return this.#start(store, chat, model, null, original.parentId, modelId);
   }
 
@@ -254,14 +254,25 @@ export class Generations {
     );
   }
 
-  #refuseImages(model: ModelRecord, images: string[]): void {
-    if (images.length === 0 || model.projector !== null) return;
-    const names = images.map((name) => `“${name}”`).join(', ');
-    throw new AppError(
-      'invalid-request',
-      `${model.displayName} cannot see images, and this conversation has ${images.length === 1 ? 'one' : 'some'} ` +
-        `(${names}). Choose a model with vision for this chat, or start a new chat.`,
-    );
+  /** Before anything is written: a model is never asked about images or audio it has no encoder for. */
+  #refuseMedia(model: ModelRecord, files: { kind: AttachmentKind; name: string }[]): void {
+    const named = (kind: AttachmentKind) => files.filter((file) => file.kind === kind).map((file) => `“${file.name}”`);
+    const images = seesImages(model) ? [] : named('image');
+    if (images.length > 0) {
+      throw new AppError(
+        'invalid-request',
+        `${model.displayName} cannot see images, and this conversation has ${images.length === 1 ? 'one' : 'some'} ` +
+          `(${images.join(', ')}). Choose a model with vision for this chat, or start a new chat.`,
+      );
+    }
+    const audio = hearsAudio(model) ? [] : named('audio');
+    if (audio.length > 0) {
+      throw new AppError(
+        'invalid-request',
+        `${model.displayName} cannot hear audio, and this conversation has ${audio.length === 1 ? 'a recording' : 'some'} ` +
+          `(${audio.join(', ')}). Choose a model that takes audio for this chat, or start a new chat.`,
+      );
+    }
   }
 
   #start(
@@ -377,8 +388,12 @@ export class Generations {
       const capabilities = runtime.capabilities();
       if (!capabilities) throw new AppError('unavailable', 'The model was unloaded before the reply started');
       const turns = store.turns(running.promptLeafId);
-      if (!capabilities.vision && turns.some((turn) => turn.attachments.some((file) => file.kind === 'image'))) {
+      const has = (kind: AttachmentKind) => turns.some((turn) => turn.attachments.some((file) => file.kind === kind));
+      if (!capabilities.vision && has('image')) {
         throw new AppError('invalid-request', `${running.model.displayName} cannot see images in this conversation`);
+      }
+      if (!capabilities.audio && has('audio')) {
+        throw new AppError('invalid-request', `${running.model.displayName} cannot hear audio in this conversation`);
       }
       const { vector, recall } = await context;
       if (this.#over(running)) return;
@@ -757,8 +772,4 @@ export class Generations {
     running.release();
     if (this.#running === running) this.#running = null;
   }
-}
-
-function imageNames(files: { kind: AttachmentKind; name: string }[]): string[] {
-  return files.filter((file) => file.kind === 'image').map((file) => file.name);
 }

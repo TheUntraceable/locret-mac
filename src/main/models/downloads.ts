@@ -20,6 +20,7 @@ import {
   HF_ORIGIN,
   type HfCredentials,
   isAdapter,
+  isDraftHead,
   isProjector,
   isRepoId,
   openGated,
@@ -28,7 +29,7 @@ import {
   shardPaths,
 } from './hf';
 import { type NetworkPolicy, networkError, openUrl } from './net';
-import type { ModelRegistry } from './registry';
+import { type ModelRegistry, readProjectorInputs } from './registry';
 
 export interface DownloadRequest {
   kind: ModelKind;
@@ -144,7 +145,13 @@ export class DownloadManager {
       return { path, size: file.size, sha256: file.sha256, projector };
     };
     const first = byPath.get(request.filePath);
-    if (!first || !/\.gguf$/i.test(request.filePath) || isProjector(request.filePath) || isAdapter(request.filePath)) {
+    if (
+      !first ||
+      !/\.gguf$/i.test(request.filePath) ||
+      isProjector(request.filePath) ||
+      isAdapter(request.filePath) ||
+      isDraftHead(request.filePath)
+    ) {
       throw new AppError('not-found', `${request.filePath} is not a GGUF model in ${request.repoId}`);
     }
     const shardCount = Number(request.filePath.match(/-\d{5}-of-(\d{5})\.gguf$/i)?.[1] ?? 1);
@@ -394,6 +401,7 @@ export class DownloadManager {
       dir: modelDir,
       files: modelFiles,
       projector: kind === 'chat' ? projector : null,
+      ...(kind === 'chat' && projector ? { projectorInputs: readProjectorInputs(join(target, projector)) } : {}),
       sizeBytes: record.files.reduce((sum, file) => sum + file.size, 0),
       quantization: parseQuantization(record.filePath),
       displayName: displayNameFor(record.repoId),

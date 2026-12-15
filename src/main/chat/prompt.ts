@@ -1,5 +1,5 @@
 import { AppError } from '../errors';
-import type { ChatMessage, ImagePart, TextPart } from '../runtime/types';
+import type { AudioPart, ChatMessage, ImagePart, UserPart } from '../runtime/types';
 import type { AttachmentContent, PathTurn, RecallExcerpt } from './store';
 
 const INSTRUCTIONS_PREAMBLE = 'The user has set these instructions for all of their conversations:';
@@ -155,17 +155,22 @@ export function systemText({
 
 function toChatMessage(turn: PathTurn, recall: RecallExcerpt[]): ChatMessage {
   if (turn.role === 'assistant') return { role: 'assistant', content: turn.content };
-  const files = turn.attachments.filter((attachment) => attachment.kind !== 'image').map(fenced);
+  const files = turn.attachments
+    .filter((attachment) => attachment.kind === 'text' || attachment.kind === 'pdf')
+    .map(fenced);
   const text = [...(recall.length > 0 ? [recallBlock(recall)] : []), ...files, turn.content]
     .filter(Boolean)
     .join('\n\n');
-  const images = turn.attachments.flatMap((attachment): ImagePart[] =>
-    attachment.kind === 'image' && attachment.bytes
-      ? [{ type: 'image', bytes: attachment.bytes, mimeType: attachment.mimeType }]
-      : [],
-  );
-  if (images.length === 0) return { role: 'user', content: text };
-  const parts: (ImagePart | TextPart)[] = [...images, ...(text ? [{ type: 'text' as const, text }] : [])];
+  // Images and recordings go first, in the order they were attached, then what was typed about them.
+  const media = turn.attachments.flatMap((attachment): (ImagePart | AudioPart)[] => {
+    if (!attachment.bytes) return [];
+    if (attachment.kind === 'image') {
+      return [{ type: 'image', bytes: attachment.bytes, mimeType: attachment.mimeType }];
+    }
+    return attachment.kind === 'audio' ? [{ type: 'audio', bytes: attachment.bytes }] : [];
+  });
+  if (media.length === 0) return { role: 'user', content: text };
+  const parts: UserPart[] = [...media, ...(text ? [{ type: 'text' as const, text }] : [])];
   return { role: 'user', content: parts };
 }
 
@@ -173,12 +178,8 @@ function joinUser(first: ChatMessage, second: ChatMessage): ChatMessage {
   if (typeof first.content === 'string' && typeof second.content === 'string') {
     return { role: 'user', content: `${first.content}\n\n${second.content}` };
   }
-  const parts = (content: ChatMessage['content']): (ImagePart | TextPart)[] =>
-    typeof content === 'string'
-      ? content
-        ? [{ type: 'text', text: content }]
-        : []
-      : (content as (ImagePart | TextPart)[]);
+  const parts = (content: ChatMessage['content']): UserPart[] =>
+    typeof content === 'string' ? (content ? [{ type: 'text', text: content }] : []) : (content as UserPart[]);
   return { role: 'user', content: [...parts(first.content), ...parts(second.content)] };
 }
 
