@@ -2,18 +2,21 @@ import { randomUUID } from 'node:crypto';
 import { type Id, type SpeechChunk, type SpeechSource, VOICE_FORMAT } from '../../shared/types';
 import { AppError } from '../errors';
 import type { ModelRecord } from '../models/registry';
+import { pace, stretch, stretchFor } from './pace';
 import { lengths, nextPassage } from './spoken-text';
 import type { VoiceProcess, VoiceSetup } from './voice-helper';
 import type { VoiceStore } from './voices';
 
 export interface SpeakerOptions {
-  voices: Pick<VoiceStore, 'clips'>;
+  voices: Pick<VoiceStore, 'clips' | 'list'>;
   models: { records(): ModelRecord[]; modelsRoot: string };
   replies: {
     replyText(messageId: Id): { chatId: Id; content: string; finished: boolean; private: boolean };
   };
   autoLock: { hold(): () => void };
   open: (setup: VoiceSetup) => VoiceProcess;
+  /** Against the owner's own pace. */
+  speed: () => number;
   /** How long the voice model stays in memory with nothing to say. */
   idleMs?: number;
   /** How long a page may go without asking for more before reading is taken to be over. */
@@ -49,6 +52,8 @@ const BYTES_PER_MS = (VOICE_FORMAT.sampleRate * 2) / 1000;
 export class Speaker {
   #speech: Speech | null = null;
   #voice: VoiceProcess | null = null;
+  /** How fast the owner speaks, over all their recordings. */
+  #ownPace: number | null = null;
   #idle: NodeJS.Timeout | null = null;
   /** The sealed or incognito chat the helper has read from, whose text goes when that chat does. */
   #privateChat: Id | null = null;
@@ -89,11 +94,13 @@ export class Speaker {
         this.#end(speech);
         return null;
       }
-      const samples = await this.#ready().speak(passage.text);
+      const said = int16(await this.#ready().speak(passage.text));
       if (speech.over) return null;
+      const longer = stretchFor(pace(said, passage.text), this.#ownPace, this.options.speed());
+      const samples = stretch(said, longer);
       const pause = Math.round(passage.pauseMs * BYTES_PER_MS * 0.5) * 2;
       const padded = new Uint8Array(samples.byteLength + pause);
-      padded.set(samples);
+      padded.set(new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength));
       return { samples: padded };
     } catch (error) {
       // Stopping is what made it fail.
@@ -104,6 +111,11 @@ export class Speaker {
       speech.asking = false;
       this.#watch(speech);
     }
+  }
+
+  /** Whether there is a voice model, and a voice for it. */
+  canSpeak(): boolean {
+    return this.#model() !== undefined && this.options.voices.list().length > 0;
   }
 
   /** Stopping something already over is not an error: the click and the end can cross. */
@@ -145,6 +157,8 @@ export class Speaker {
     if (!model) throw new AppError('unavailable', 'Download the voice model in Settings › Voice first.');
     const { clips, chosen } = this.options.voices.clips();
     if (clips.length === 0) throw new AppError('unavailable', 'Record your voice in Settings › Voice first.');
+    const paces = clips.flatMap(({ samples, transcript }) => pace(int16(samples), transcript) ?? []);
+    this.#ownPace = paces.length > 0 ? paces.reduce((sum, value) => sum + value, 0) / paces.length : null;
     this.#voice = this.options.open({
       model: `${this.options.models.modelsRoot}/${model.dir}`,
       clips,
@@ -196,3 +210,6 @@ export class Speaker {
     this.#idle = setTimeout(() => this.reset(), this.options.idleMs ?? 120_000);
   }
 }
+
+/** Bytes as samples. They are copied, as they may start at an odd place in a larger buffer. */
+const int16 = (bytes: Uint8Array) => new Int16Array(bytes.slice(0, bytes.byteLength & ~1).buffer);

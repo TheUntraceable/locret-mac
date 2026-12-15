@@ -425,6 +425,12 @@ describe('project instructions', () => {
       /^This conversation is in .*\n\nAnswer in French\.\n\nThe user has set these instructions for this conversation alone; .*\n\nBe terse\.$/s,
     );
     expect(systemText({ instructions: '', project: null, systemPrompt: null, memories: none })).toBeNull();
+    // Wording for replies read aloud sits under anything said about this project or chat; unset, it adds nothing.
+    const spoken = { instructions: '', project: null, systemPrompt: 'Be terse.', memories: none };
+    expect(systemText({ ...spoken, manner: '' })).toBe('Be terse.');
+    expect(systemText({ ...spoken, manner: 'Say mate.' })).toMatch(
+      /^Your replies in this conversation are read aloud[\s\S]*Say mate\.[\s\S]*where they differ[\s\S]*Be terse\.$/,
+    );
   });
 
   it('change nothing for a chat in no project, or in one without instructions', () => {

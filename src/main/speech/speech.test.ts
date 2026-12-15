@@ -1,12 +1,13 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { VOICE_FORMAT, VOICE_LIMITS } from '../../shared/types';
+import { DEFAULT_MANNER, VOICE_FORMAT, VOICE_LIMITS } from '../../shared/types';
 import { storedAudioSeconds } from '../chat/attachments';
 import type { ModelRecord } from '../models/registry';
 import { modelRecord } from '../test/chat-harness';
 import { tempDirs } from '../test/helpers';
 import { openMemoryDatabase } from '../vault/database';
+import { pace, stretch, stretchFor } from './pace';
 import { Speaker, type SpeakerOptions } from './speaker';
 import { VoiceHelper, type VoiceProcess, type VoiceSetup } from './voice-helper';
 import { tidy, VoiceStore } from './voices';
@@ -64,6 +65,15 @@ describe('VoiceStore', () => {
     expect(() => voices.add(recording(5, { rate: 16_000 }), 'words')).toThrow(/isn’t a recording/);
     expect(() => voices.add(new Uint8Array(10), 'words')).toThrow(/isn’t a recording/);
     expect(voices.list()).toEqual([]);
+  });
+
+  it('has a manner of its own until the owner writes one, which may be nothing', () => {
+    const voices = store();
+    expect(voices.manner()).toBe(DEFAULT_MANNER);
+    voices.setManner('Say mate.');
+    expect(voices.manner()).toBe('Say mate.');
+    voices.setManner('');
+    expect(voices.manner()).toBe('');
   });
 
   it('always has exactly one chosen', () => {
@@ -129,6 +139,39 @@ class FakeVoice implements VoiceProcess {
   }
 }
 
+describe('pace', () => {
+  const tone = (seconds: number, hz = 200) =>
+    Int16Array.from({ length: Math.round(RATE * seconds) }, (_, i) => Math.sin((i * 2 * Math.PI * hz) / RATE) * 9000);
+  const crossings = (samples: Int16Array) =>
+    samples.reduce((sum, sample, i) => sum + (sample >= 0 && (samples[i - 1] ?? 0) < 0 ? 1 : 0), 0);
+
+  it('counts letters against speech, not the silence around it', () => {
+    const samples = new Int16Array(RATE * 4);
+    samples.set(tone(2), RATE);
+    expect(pace(samples, 'abcde fghij, klmno pqrst!')).toBeCloseTo(10, 0);
+    expect(pace(samples, 'Yes.')).toBeNull();
+    expect(pace(new Int16Array(RATE), 'abcde fghij')).toBeNull();
+  });
+
+  it('slows only what was rushed, then applies the speed asked for', () => {
+    expect(stretchFor(20, 15, 1)).toBeCloseTo(1.333, 2);
+    expect(stretchFor(12, 15, 1)).toBe(1);
+    expect(stretchFor(null, 15, 0.8)).toBe(1.25);
+    expect(stretchFor(60, 15, 1)).toBe(1.5);
+    expect(stretchFor(15, 15, 1.15)).toBeCloseTo(0.87, 2);
+  });
+
+  it('makes speech longer without changing its pitch or its level', () => {
+    const before = tone(2);
+    const after = stretch(before, 1.3);
+    expect(after.length / RATE).toBeCloseTo(2.6, 2);
+    expect(crossings(after) / 2.6).toBeCloseTo(200, -1);
+    const level = (samples: Int16Array) => Math.sqrt(samples.reduce((sum, v) => sum + v * v, 0) / samples.length);
+    expect(level(after) / level(before)).toBeCloseTo(1, 1);
+    expect(stretch(before, 1)).toBe(before);
+  });
+});
+
 describe('Speaker', () => {
   beforeEach(() => void vi.useFakeTimers());
   afterEach(() => void vi.useRealTimers());
@@ -139,7 +182,8 @@ describe('Speaker', () => {
     const models = [VOICE_RECORD];
     let holds = 0;
     const speaker = new Speaker({
-      voices: { clips: () => ({ clips: [{ samples: Buffer.alloc(2), transcript: 'hi' }], chosen: 0 }) },
+      voices: { clips: () => ({ clips: [{ samples: Buffer.alloc(2), transcript: 'hi' }], chosen: 0 }), list: () => [] },
+      speed: () => 1,
       models: { records: () => models, modelsRoot: '/models' },
       replies: { replyText: () => ({ ...reply }) },
       autoLock: {
@@ -248,7 +292,7 @@ describe('Speaker', () => {
   });
 
   it('says what is missing, holding nothing', () => {
-    const none = setup({ voices: { clips: () => ({ clips: [], chosen: -1 }) } });
+    const none = setup({ voices: { clips: () => ({ clips: [], chosen: -1 }), list: () => [] } });
     expect(() => none.speaker.start({ sample: true })).toThrow(/Record your voice/);
     expect(none.holds()).toBe(0);
     const { speaker, models, voices } = setup();

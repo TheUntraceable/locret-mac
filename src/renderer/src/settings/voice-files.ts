@@ -2,10 +2,14 @@ import { VOICE_FORMAT, VOICE_LIMITS } from '../../../shared/types';
 import { encodeWav } from '../chat/wav';
 
 /**
- * What Settings asks the owner to read: everyday speech in different moods, about ten seconds each, which is
- * what the voice model imitates best. Known words, so nothing needs to be typed out or transcribed.
+ * What Settings asks the owner to say: everyday speech in different moods, about ten seconds each, which is
+ * what the voice model imitates best. The casual ones come first, and the words can be changed before
+ * recording: a voice that reads out tidy sentences is imitated as one that does.
  */
 export const PASSAGES = [
+  "Yeah, no, I get you, mate. I'm just saying, if we leave it any later it's gonna be a nightmare, so let's just get it done now and then we can chill.",
+  "Right, so basically I was meant to be there at six, yeah, and I'm still at home looking for my keys. Classic. I swear this happens every single time.",
+  "Nah, that's actually sick, I'm not gonna lie. I thought it was gonna be rubbish, but I'm well impressed. Like, fair play to you, honestly.",
   'I had a pretty quiet weekend, to be honest. I went for a long walk, got some food on the way home, and then spent far too long trying to decide what to watch.',
   'So, what are you actually doing tomorrow? Because I was thinking we could leave early, grab some breakfast on the way, and still be back before it gets dark.',
   "No way, are you serious? That is brilliant news! I honestly didn't think it was going to happen, but I'm really, really happy for you.",

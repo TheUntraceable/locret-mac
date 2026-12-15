@@ -14,6 +14,7 @@ import {
   AUDIO_FORMAT,
   type Chat,
   type ChatListFilter,
+  DEFAULT_MANNER,
   type Download,
   type HfGgufFile,
   type HfRepoListing,
@@ -180,6 +181,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
         }))
       : [];
   let speechPassages = 0;
+  let manner = DEFAULT_MANNER;
   // `projects=some` files a few seeded chats in three projects; `projects=many` adds five more.
   const projectsParam = params.get('projects');
   const seededProjects =
@@ -1390,6 +1392,11 @@ export async function installMock(params: URLSearchParams): Promise<void> {
         recordings = recordings.map((item, index) => ({ ...item, chosen: index === 0 }));
       }
       return recordings;
+    },
+    'voice:manner': () => ({ text: manner }),
+    'voice:set-manner': ({ text }) => {
+      manner = text;
+      return { text };
     },
     'voice:audio': () => ({ bytes: tone(2, true) }),
     'speech:start': () => {

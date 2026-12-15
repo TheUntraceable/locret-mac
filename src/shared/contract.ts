@@ -193,6 +193,9 @@ export interface RequestMap {
   'voice:choose': Request<{ recordingId: Id }, VoiceRecording[]>;
   'voice:delete': Request<{ recordingId: Id }, VoiceRecording[]>;
   'voice:audio': Request<{ recordingId: Id }, { bytes: Uint8Array }>;
+  /** How replies read aloud are worded; empty leaves the wording alone. */
+  'voice:manner': Request<undefined, { text: string }>;
+  'voice:set-manner': Request<{ text: string }, { text: string }>;
 
   /** Begins reading something aloud, in place of whatever was being read. The sound is pulled with `speech:next`. */
   'speech:start': Request<SpeechSource, { speechId: Id }>;
@@ -309,6 +312,8 @@ export const REQUEST_CHANNELS = Object.keys({
   'voice:choose': 1,
   'voice:delete': 1,
   'voice:audio': 1,
+  'voice:manner': 1,
+  'voice:set-manner': 1,
   'speech:start': 1,
   'speech:next': 1,
   'speech:stop': 1,

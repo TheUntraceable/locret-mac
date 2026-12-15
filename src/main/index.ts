@@ -162,6 +162,7 @@ async function start(): Promise<void> {
     emit: (event, payload) => router.emit(event, payload),
     search,
     memories,
+    manner: () => (settings.get().speakReplies && speaker.canSpeak() ? voices.manner() : ''),
     onChatEnd: (chatId) => speaker.chatEnded(chatId),
   });
   const voices = new VoiceStore(() => vault.database);
@@ -170,6 +171,7 @@ async function start(): Promise<void> {
     models: registry,
     replies: generations,
     autoLock,
+    speed: () => settings.get().speechSpeed ?? 1,
     open: (setup) => new VoiceHelper(bundledBinary('locret-voice', 'locret-voice'), setup),
   });
   registry.onChange(() => speaker.modelsChanged());

@@ -3,6 +3,9 @@ import type { AudioPart, ChatMessage, ImagePart, UserPart } from '../runtime/typ
 import type { AttachmentContent, PathTurn, RecallExcerpt } from './store';
 
 const INSTRUCTIONS_PREAMBLE = 'The user has set these instructions for all of their conversations:';
+const MANNER_PREAMBLE =
+  'Your replies in this conversation are read aloud to the user. This is how they want you to talk, and it is ' +
+  'about wording only: stay accurate, and still give code, lists or detail when they ask for it:';
 const projectPreamble = (name: string, above: boolean) =>
   `This conversation is in the user's project "${name}". The user has set these instructions for the ` +
   `conversations in it${above ? '; where they differ from the instructions above, follow these' : ''}:`;
@@ -34,6 +37,8 @@ export interface ProjectLayer {
 export interface PromptInput {
   /** Global custom instructions; empty when unset. */
   instructions: string;
+  /** How to word replies that are read aloud; empty when they are not, or when the wording is to be left alone. */
+  manner?: string;
   /** The project the chat is in, if any. */
   project: ProjectLayer | null;
   systemPrompt: string | null;
@@ -129,25 +134,28 @@ export async function buildPrompt(
 }
 
 /**
- * General to specific: the global instructions, the project's, the chat's own system prompt, then memories.
+ * General to specific: the global instructions, how to word what is read aloud, the project's, the chat's own system prompt, then memories.
  * Each layer of instructions is introduced so the model can tell them apart and knows the nearer one wins.
- * Without project instructions the text is exactly what it was before projects (the chat's prompt bare
+ * With replies not read aloud and no project instructions the text is exactly what it was before projects (the chat's prompt bare
  * after the global block), so existing conversations keep their cached prompt and their behaviour.
  */
 export function systemText({
   instructions,
+  manner,
   project,
   systemPrompt,
   memories,
-}: Pick<PromptInput, 'instructions' | 'project' | 'systemPrompt' | 'memories'>): string | null {
+}: Pick<PromptInput, 'instructions' | 'manner' | 'project' | 'systemPrompt' | 'memories'>): string | null {
   const global = instructions.trim();
+  const spoken = manner?.trim() ?? '';
   const own = project?.instructions.trim() ?? '';
   const chat = systemPrompt?.trim() ?? '';
   const memoryLines = memories.texts.map((text) => `- ${text}`).join('\n');
   const parts = [
     ...(global ? [`${INSTRUCTIONS_PREAMBLE}\n\n${global}`] : []),
-    ...(project && own ? [`${projectPreamble(project.name, Boolean(global))}\n\n${own}`] : []),
-    ...(chat ? [own ? `${CHAT_PREAMBLE}\n\n${chat}` : chat] : []),
+    ...(spoken ? [`${MANNER_PREAMBLE}\n\n${spoken}`] : []),
+    ...(project && own ? [`${projectPreamble(project.name, Boolean(global || spoken))}\n\n${own}`] : []),
+    ...(chat ? [own || spoken ? `${CHAT_PREAMBLE}\n\n${chat}` : chat] : []),
     ...(memoryLines ? [`${MEMORIES_HEADING}${memories.partial ? ` ${MEMORIES_PARTIAL}` : ''}\n${memoryLines}`] : []),
   ];
   return parts.length > 0 ? parts.join('\n\n') : null;

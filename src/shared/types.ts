@@ -140,7 +140,12 @@ export interface Settings {
   appearance?: Appearance;
   /** Each new reply is read aloud as it is written, once there is a voice to read it in. */
   speakReplies?: boolean;
+  /** Against the owner's own pace, taken from their recordings. Absent means 1. */
+  speechSpeed?: SpeechSpeed;
 }
+
+export const SPEECH_SPEEDS = [0.8, 0.9, 1, 1.15] as const;
+export type SpeechSpeed = (typeof SPEECH_SPEEDS)[number];
 
 export const APPEARANCES = ['locret', 'macos'] as const;
 export type Appearance = (typeof APPEARANCES)[number];
@@ -550,6 +555,7 @@ export const VOICE_FORMAT = { ...AUDIO_FORMAT, sampleRate: 44_100 } as const;
 
 export const VOICE_LIMITS = {
   recordings: 20,
+  mannerChars: 2000,
   /** As recorded, before the silence at either end is taken off. */
   rawSeconds: 60,
   minSeconds: 3,
@@ -557,6 +563,11 @@ export const VOICE_LIMITS = {
   maxSeconds: 20,
   transcriptChars: 600,
 } as const;
+
+/** What the model is told of how to word a reply that is read aloud, until the owner writes their own. */
+export const DEFAULT_MANNER =
+  'Talk to me like a mate would, not like an essay. Keep it short and relaxed, use contractions and everyday ' +
+  'words, and pick up the slang I use. No headings, lists or bullet points.';
 
 /** One recording of the owner's voice and what is said in it. Its sound is fetched with `voice:audio`. */
 export interface VoiceRecording {

@@ -31,7 +31,8 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
   background embedding loop, hybrid search and recall selection (`search-index.ts`), in-memory vectors
   (`vectors.ts`), saved memories and the `save_memory` tool (`memories.ts`); `handlers.ts` registers their IPC
 - `src/main/speech` — replies read aloud in the owner's voice: their recordings (`voices.ts`), Markdown to what is
-  said (`spoken-text.ts`, `numbers.ts`), one reply at a time (`speaker.ts`), the helper's caller
+  said (`spoken-text.ts`, `numbers.ts`), one reply at a time (`speaker.ts`), lines the model rushed slowed to the
+  owner's own pace (`pace.ts`), the helper's caller
   (`voice-helper.ts`); `handlers.ts` registers their IPC. The renderer side is `state/speech.ts` (pulls passages with
   `speech:next` and plays them) and `settings/Voice.tsx`
 - `src/preload` — exposes `window.locret` (`invoke`, `on`) with a channel allowlist; nothing else
@@ -141,7 +142,7 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   (`openMemoryDatabase`: no file, journal and temp store in memory). Never written to vault.db, indexed, embedded,
   recalled from or into, given memories or offered `save_memory`; no `chats:changed` for it. Each id resolves to
   one store, incognito first; rows never link across. Leaving it (`chats:delete`), a new incognito chat, lock (a
-  hook after `Generations.onLock`) and quit close that database. It reads only the instructions from the vault.
+  hook after `Generations.onLock`) and quit close that database. It reads only the instructions (and how the owner talks) from the vault.
   llama-server keeps its last prompt until the next reply or the lock wipe. The renderer drops its draft and queue.
 - Projects: name and instructions live only in vault.db. settings.json keeps only the ids of the projects open in
   the sidebar (`expandedProjects`), like `sidebarCollapsed`, because a lock wipes the renderer. A chat in a project is
@@ -212,6 +213,8 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   minutes (it uses about 3 GB). The renderer pulls passages; a minute without a pull ends the speech, so a stuck
   renderer cannot hold auto-lock off. The voice model's files are named, sized and hashed in main
   (`VOICE_MODEL_FILES`), since Hugging Face publishes no SHA-256 for its small ones; the renderer cannot ask for others.
+  How the owner talks (`spoken_manner` meta row, never settings.json) joins the system text, after the global
+  instructions, only while replies are read aloud and there is a voice; otherwise the text is byte-identical.
 - Image conversion: HEIC, AVIF, TIFF, and JPEGs carrying EXIF/XMP/IPTC, go through `locret-image` and only its
   output is stored: primary frame, upright, sRGB, at most 2048 px on the long edge, no source metadata (GPS
   included). Bytes travel only over stdin/stdout; no argv, an empty env, a 15 s kill timer. The helper puts itself

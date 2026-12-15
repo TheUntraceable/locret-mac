@@ -36,6 +36,8 @@ export interface GenerationOptions {
   emit: <E extends EventChannel>(event: E, payload: EventMap[E]) => void;
   search: SearchIndex;
   memories: MemoryStore;
+  /** How replies are to be worded while they are read aloud; empty when they are not. */
+  manner?: () => string;
   /** A chat is being deleted or closed: whatever else is being done with its text must end too. */
   onChatEnd?: (chatId: Id) => void;
   /**
@@ -423,6 +425,7 @@ export class Generations {
         buildPrompt(
           {
             instructions: this.options.store.instructions(),
+            manner: this.options.manner?.() ?? '',
             project: store.chatProject(running.chatId),
             systemPrompt: running.settings.systemPrompt,
             memories,

@@ -1,12 +1,29 @@
 import { randomUUID } from 'node:crypto';
-import { type Id, VOICE_FORMAT, VOICE_LIMITS, type VoiceRecording } from '../../shared/types';
+import { DEFAULT_MANNER, type Id, VOICE_FORMAT, VOICE_LIMITS, type VoiceRecording } from '../../shared/types';
 import { storedAudioSeconds } from '../chat/attachments';
 import { AppError } from '../errors';
 import type { VaultDatabase } from '../vault/database';
 
+const MANNER_KEY = 'spoken_manner';
+
 /** The owner's recordings of their own voice, kept in the vault with the words said in each. */
 export class VoiceStore {
   constructor(private readonly db: () => VaultDatabase) {}
+
+  /** How replies read aloud are to be worded. */
+  manner(): string {
+    const row = this.db().prepare('SELECT value FROM meta WHERE key = ?').get(MANNER_KEY) as
+      | { value: string }
+      | undefined;
+    return row?.value ?? DEFAULT_MANNER;
+  }
+
+  setManner(text: string): string {
+    this.db()
+      .prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value')
+      .run(MANNER_KEY, text);
+    return text;
+  }
 
   list(): VoiceRecording[] {
     const rows = this.db()

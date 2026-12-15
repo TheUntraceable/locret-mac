@@ -29,6 +29,14 @@ export function registerSpeechHandlers(
   router.handle('voice:choose', (request) => changed(voices.choose(id(request, 'recordingId'))));
   router.handle('voice:delete', (request) => changed(voices.delete(id(request, 'recordingId'))));
   router.handle('voice:audio', (request) => ({ bytes: voices.audio(id(request, 'recordingId')) }));
+  router.handle('voice:manner', () => ({ text: voices.manner() }));
+  router.handle('voice:set-manner', (request) => {
+    const { text } = (request ?? {}) as { text?: unknown };
+    if (typeof text !== 'string' || text.length > VOICE_LIMITS.mannerChars) {
+      throw new AppError('invalid-request', `Keep it to ${VOICE_LIMITS.mannerChars} characters`);
+    }
+    return { text: voices.setManner(text.trim()) };
+  });
 
   router.handle('speech:start', (request) => speaker.start(source(request)));
   router.handle('speech:next', (request) => speaker.next(id(request, 'speechId')));

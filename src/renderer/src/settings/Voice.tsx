@@ -1,6 +1,6 @@
 import { Mic, Play, Square, Trash2 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
-import { type Id, VOICE_LIMITS, VOICE_MODEL, type VoiceRecording } from '../../../shared/types';
+import { useEffect, useId, useRef, useState } from 'react';
+import { type Id, type SpeechSpeed, VOICE_LIMITS, VOICE_MODEL, type VoiceRecording } from '../../../shared/types';
 import { RecordingStatus } from '../chat/Composer';
 import {
   cancelRecording,
@@ -12,7 +12,7 @@ import {
 } from '../chat/recorder';
 import { formatDuration } from '../chat/wav';
 import { Button, IconButton } from '../components/ui/button';
-import { Switch, Textarea } from '../components/ui/controls';
+import { Select, Switch, Textarea } from '../components/ui/controls';
 import { ConfirmDialog, Dialog, DialogActions } from '../components/ui/dialog';
 import { ICON_SM } from '../components/ui/icon';
 import { toast } from '../components/ui/toast';
@@ -26,9 +26,17 @@ import { loadVoice, setVoice, speech, stopSpeech, trySample, useCanSpeak, voice 
 import { Group, Heading, Row } from './SettingsScreen';
 import { nextPassage, PASSAGES, pairFiles, voiceWav } from './voice-files';
 
+const SPEEDS = [
+  { value: '0.8', label: 'Slow' },
+  { value: '0.9', label: 'A bit slower' },
+  { value: '1', label: 'Like me' },
+  { value: '1.15', label: 'Faster' },
+];
+
 export function Voice() {
   const canSpeak = useCanSpeak();
   const speakReplies = useStore(settings, (state) => state.status === 'ready' && state.value.speakReplies === true);
+  const speed = useStore(settings, (state) => (state.status === 'ready' ? (state.value.speechSpeed ?? 1) : 1));
   const sample = useStore(speech, (state) => (state ? (state.starting ? 'starting' : 'speaking') : 'idle'));
   return (
     <>
@@ -41,6 +49,14 @@ export function Voice() {
             checked={canSpeak && speakReplies}
             disabled={!canSpeak}
             onCheckedChange={(next) => void updateSettings({ speakReplies: next })}
+          />
+        </Row>
+        <Row label="Speed" description="Measured against how fast you talk in your recordings.">
+          <Select
+            label="Speed"
+            value={String(speed)}
+            options={SPEEDS}
+            onValueChange={(next) => void updateSettings({ speechSpeed: Number(next) as SpeechSpeed })}
           />
         </Row>
         <Row
@@ -57,8 +73,67 @@ export function Voice() {
           </Button>
         </Row>
       </Group>
+      <Manner />
       <Recordings />
     </>
+  );
+}
+
+/** How replies read aloud are worded: it goes to the model with each one, while that is on. */
+function Manner() {
+  const [saved, setSaved] = useState<string | null>(null);
+  const [text, setText] = useState('');
+  const [saving, setSaving] = useState(false);
+  const id = useId();
+  useEffect(() => {
+    call('voice:manner').then(
+      (value) => {
+        setSaved(value.text);
+        setText(value.text);
+      },
+      (error) => toast('Couldn’t load how you talk.', { description: errorMessage(error), tone: 'danger' }),
+    );
+  }, []);
+  const save = async () => {
+    setSaving(true);
+    try {
+      const value = await call('voice:set-manner', { text: text.trim() });
+      setSaved(value.text);
+      setText(value.text);
+    } catch (error) {
+      toast('Couldn’t save how you talk.', { description: errorMessage(error), tone: 'danger' });
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <section className="mt-8">
+      <label htmlFor={id} className="font-semibold text-fg text-sm">
+        How you talk
+      </label>
+      <p className="mt-0.5 mb-3 text-muted text-sm">
+        Replies are worded this way while “Read replies aloud” is on. Add the words and phrases you really use.
+      </p>
+      <Textarea
+        id={id}
+        rows={4}
+        value={text}
+        disabled={saved === null}
+        maxLength={VOICE_LIMITS.mannerChars}
+        onChange={(event) => setText(event.target.value)}
+        className="w-full text-sm leading-[21px]"
+      />
+      {saved !== null && text !== saved && (
+        <div className="mt-3 flex justify-end gap-2">
+          <Button variant="ghost" size="sm" onClick={() => setText(saved)}>
+            Discard changes
+          </Button>
+          <Button size="sm" disabled={saving} onClick={() => void save()}>
+            {saving ? 'Saving…' : 'Save'}
+          </Button>
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -279,7 +354,12 @@ function AddRecording({ recorded, onClose }: { recorded: string[]; onClose: () =
   const [words, setWords] = useState('');
   const picker = useRef<HTMLInputElement>(null);
   const current = useStore(recording, (state) => (state?.chatId === VOICE_SAMPLE ? state : null));
-  const text = PASSAGES[passage] ?? '';
+  const [text, setText] = useState(() => PASSAGES[passage] ?? '');
+  const another = () => {
+    const next = (passage + 1) % PASSAGES.length;
+    setPassage(next);
+    setText(PASSAGES[next] ?? '');
+  };
 
   useEffect(
     () => () => {
@@ -361,7 +441,7 @@ function AddRecording({ recorded, onClose }: { recorded: string[]; onClose: () =
       description={
         asking
           ? `Type exactly what is said in ${asking.name}.`
-          : 'Somewhere quiet, read this aloud the way you would say it to a friend.'
+          : 'Say this the way you would to a friend, somewhere quiet. Change any of the words to how you’d put it.'
       }
     >
       {asking ? (
@@ -375,18 +455,20 @@ function AddRecording({ recorded, onClose }: { recorded: string[]; onClose: () =
         />
       ) : (
         <>
-          <p className="mt-4 rounded-control bg-surface-2 px-4 py-3.5 font-serif text-[17px] text-fg leading-7">
-            {text}
-          </p>
+          <Textarea
+            aria-label="What you will say"
+            rows={4}
+            value={text}
+            readOnly={current !== null}
+            maxLength={VOICE_LIMITS.transcriptChars}
+            onChange={(event) => setText(event.target.value)}
+            className="mt-4 w-full font-serif text-[17px] leading-7"
+          />
           <div className="mt-2 flex h-7 items-center justify-between text-sm">
             {current ? (
               <RecordingStatus state={current} />
             ) : (
-              <button
-                type="button"
-                className="text-muted hover:text-fg"
-                onClick={() => setPassage((passage + 1) % PASSAGES.length)}
-              >
+              <button type="button" className="text-muted hover:text-fg" onClick={another}>
                 Different passage
               </button>
             )}
@@ -437,7 +519,7 @@ function AddRecording({ recorded, onClose }: { recorded: string[]; onClose: () =
             >
               Use files…
             </Button>
-            <Button size="sm" disabled={saving} onClick={() => void record()}>
+            <Button size="sm" disabled={saving || !text.trim()} onClick={() => void record()}>
               <Mic {...ICON_SM} />
               Record
             </Button>
