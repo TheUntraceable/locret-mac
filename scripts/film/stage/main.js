@@ -1,6 +1,6 @@
 import '@fontsource-variable/inter';
 import { cssTransform, project } from './camera.js';
-import { drawGrain, Flight } from './flight.js';
+import { Flight } from './flight.js';
 import { FORMATS } from './format.js';
 import { Key } from './key.js';
 import { FRAME, Mark } from './mark.js';
@@ -20,9 +20,11 @@ const STAMP = 8;
 let stamp;
 let raster;
 let mark;
+// The key and the flight from it at the start; the key and the flight back to it at the end.
 let key;
 let flight;
-let keyMode;
+let endKey;
+let endFlight;
 // Captures of the app, by name: its pixels with and without text, and its lines of text.
 const captures = new Map();
 // The chat as it was just before it was sealed, with where its pane was; then the sealing itself.
@@ -174,6 +176,7 @@ async function* captureApp(scene, { name }) {
   const lines = linesOf(words, full, bare);
   captures.set(name, { full, bare, lines });
   flight.prepareLines(name, lines);
+  endFlight.prepareLines(name, lines);
 }
 
 async function pixelsOf(name) {
@@ -274,36 +277,36 @@ function drawParticles(t, phase) {
     else raster.hide();
     return;
   }
-  const project = (camera) => (x, y, z) => flight.project(camera, x, y, z);
   if (phase.name === 'mark') {
     raster.clear();
     if (t < T.obliterate[0]) mark.draw(raster, t);
     else if (t < T.obliterate[0] + FRAME) mark.draw(raster, T.obliterate[0], true);
-    else if (keyMode === 'survive') key.drawSurvive(raster, t);
     else mark.drawBreakUp(raster, t);
   } else if (phase.name === 'key') {
     raster.clear();
-    key.drawForming(raster, t);
+    key.drawForming(raster, mark, t);
   } else if (phase.name === 'dive' || phase.name === 'implode') {
-    const tau = phase.name === 'dive' ? t : Flight.mirror(t);
-    const camera = flight.at(tau);
+    const ending = phase.name === 'implode';
+    const line = ending ? endFlight : flight;
+    const tau = ending ? Flight.mirror(t) : t;
+    const camera = line.at(tau);
     const scene = scenes.find((candidate) => candidate.id === phase.capture.scene);
     const cover = Flight.cover(tau);
     if (scene.iframe) {
       scene.iframe.style.visibility = cover < 1 ? 'visible' : 'hidden';
       scene.iframe.style.opacity = '1';
       scene.iframe.style.clipPath = '';
-      view.place(scene, flight.windowCamera(camera));
+      view.place(scene, line.windowCamera(camera));
     }
     raster.clear(cover);
     const { bare } = captures.get(phase.capture.name);
-    if (cover < 1) flight.drawUnlanded(raster, tau, camera, phase.capture.name, bare, cover);
-    if (phase.name === 'dive') key.drawInFlight(raster, project(camera), undefined, drawGrain);
-    else key.drawReturn(raster, project(camera), t, drawGrain);
-    flight.draw(raster, t, tau, camera, phase.capture.name, overlay.band(t));
+    if (cover < 1) line.drawUnlanded(raster, tau, camera, phase.capture.name, bare, cover);
+    if (ending) endKey.drawReturn(raster, camera, t);
+    else key.drawInFlight(raster, camera, t);
+    line.draw(raster, t, tau, camera, phase.capture.name, overlay.band(t));
   } else {
     raster.clear();
-    key.drawInFlight(raster, project(flight.at(0)), undefined, drawGrain);
+    endKey.drawInFlight(raster, endFlight.at(0), t);
   }
   raster.show();
 }
@@ -316,7 +319,6 @@ window.stage = {
   init(options) {
     format = FORMATS[options.format];
     scale = options.scale;
-    keyMode = options.key;
     document.documentElement.style.setProperty('--width', `${format.width}px`);
     document.documentElement.style.setProperty('--height', `${format.height}px`);
     document.documentElement.style.setProperty('--window-width', `${format.window.width}px`);
@@ -338,10 +340,21 @@ window.stage = {
     view = createView(document.body);
     // Over the app: while the window forms, its dark and its unlanded lines are drawn here.
     raster = new Raster(document.body, format, scale);
-    key = new Key(format, null, keyMode);
-    mark = new Mark(format, keyMode === 'survive' ? (x, y) => key.covers(x, y) : null);
-    key.mark = mark;
+    mark = new Mark(format);
+    key = new Key(format, format.key.open, {
+      // Whole, and all red, for a moment before the clunk.
+      build: [T.build[0] + 0.2, T.turn - 0.04],
+      light: [T.turn - FRAME, T.turn + 0.35],
+      hot: true,
+    }).withStorm(mark);
     flight = new Flight(format, key);
+    endKey = new Key(format, format.key.end, {
+      build: [T.locked - 0.8, T.locked],
+      light: [T.locked, T.locked + 5],
+      hot: false,
+    });
+    endFlight = new Flight(format, endKey);
+    endKey.withField(endFlight);
     overlay = new Overlay(document.body, format);
     overlay.layout(scale);
     // Scenes mark their steps done, so each gets its own copies.

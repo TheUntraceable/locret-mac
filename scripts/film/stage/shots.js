@@ -10,6 +10,7 @@ export const T = {
   recoil: range('recoil'),
   obliterate: range('obliterate'),
   gather: range('gather'),
+  build: range('build'),
   turn: cue('key-turn').at,
   dive: range('dive'),
   face: cue('face').at,
@@ -33,8 +34,11 @@ export const T = {
   black: cues.duration,
 };
 
+/** When the storm's wind takes the blast: six frames in, while its grains are still braking. */
+export const CAUGHT = T.obliterate[0] + 0.1;
+
 export function phaseAt(t) {
-  if (t < T.gather[0]) return { name: 'mark' };
+  if (t < CAUGHT) return { name: 'mark' };
   if (t < T.dive[0]) return { name: 'key' };
   if (t < T.drop) return { name: 'dive', capture: { scene: 'recruiter', name: 'arrive', at: T.drop } };
   if (t < T.implode[0]) return { name: 'app', app: true };

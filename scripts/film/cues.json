@@ -1,6 +1,6 @@
 {
   "bpm": 120,
-  "duration": 29,
+  "duration": 31,
   "cues": [
     {
       "at": 0,
@@ -23,113 +23,119 @@
       "at": 1.5,
       "id": "obliterate",
       "until": 1.75,
-      "note": "the print breaks into red particles: dry crack and sub hit, no reverb, then a near-silent gap"
+      "note": "the print breaks into red particles: dry crack and sub hit, no reverb, the rush of the storm already behind it"
     },
     {
       "at": 1.75,
       "id": "gather",
-      "until": 2.46,
-      "note": "the particles become the key, each turning from red to white as it lands; ticks that tighten"
-    },
-    {
-      "at": 2.5,
-      "id": "key-turn",
-      "note": "heavy mechanical clunk; the key is whole, white, square to camera, and does not turn"
+      "until": 2.75,
+      "note": "the storm: the red grains never settle, they are caught up and whirl round us, rising"
     },
     {
       "at": 2.75,
+      "id": "build",
+      "until": 4.46,
+      "note": "the storm feeds the key, built block by block from the bottom up, red at the working edge, white below; faster and faster"
+    },
+    {
+      "at": 4.5,
+      "id": "key-turn",
+      "note": "the last tooth goes in and the key turns home: heavy mechanical clunk; whole, white, solid"
+    },
+    {
+      "at": 4.75,
       "id": "dive",
-      "until": 5.75,
+      "until": 7.75,
       "note": "one straight push into the key; riser builds the whole way"
     },
     {
-      "at": 3.5,
+      "at": 5.5,
       "id": "face",
       "note": "through the face of the key: a muffled pass, then the space opens up"
     },
     {
-      "at": 4.75,
+      "at": 6.75,
       "id": "resolve",
-      "until": 5.6,
+      "until": 7.6,
       "note": "the particles settle into the lines of the app; static resolves into a chord"
     },
     {
-      "at": 5.75,
+      "at": 7.75,
       "id": "hush",
-      "until": 6,
+      "until": 8,
       "note": "app complete and still; silence"
     },
     {
-      "at": 6,
+      "at": 8,
       "id": "drop",
       "note": "app complete, title; full beat enters"
     },
     {
-      "at": 8,
+      "at": 10,
       "id": "type-start",
-      "until": 9.6,
+      "until": 11.6,
       "note": "quiet key taps"
     },
     {
-      "at": 10,
+      "at": 12,
       "id": "wifi-off",
       "note": "the cut-off: music drops to a filtered sub for one bar"
     },
     {
-      "at": 11,
+      "at": 13,
       "id": "send",
       "note": "click; first words stream about 0.3 s later, for 2.5 s"
     },
     {
-      "at": 12,
+      "at": 14,
       "id": "still-works",
       "note": "full beat returns"
     },
     {
-      "at": 14,
+      "at": 16,
       "id": "cut-recall",
       "note": "the memory: where it came from opens on screen"
     },
     {
-      "at": 16,
+      "at": 18,
       "id": "cut-search",
       "note": "typed search, results arrive, one is opened"
     },
     {
-      "at": 18,
+      "at": 20,
       "id": "cut-voice"
     },
     {
-      "at": 20,
+      "at": 22,
       "id": "cut-sealed",
       "note": "half-time, wide, serious"
     },
     {
-      "at": 21,
+      "at": 23,
       "id": "seal",
-      "until": 21.8,
+      "until": 23.8,
       "note": "the chat breaks into particles that close into the lock: the 1.5 crack, small and soft, then a short latch"
     },
     {
-      "at": 23,
+      "at": 25,
       "id": "lock",
       "note": "click, then everything is sucked backwards"
     },
     {
-      "at": 23.2,
+      "at": 25.2,
       "id": "implode",
-      "until": 25.2,
+      "until": 27.2,
       "note": "app to particles, back through them and out of the key; reversed riser"
     },
     {
-      "at": 25.5,
+      "at": 27.5,
       "id": "locked",
       "note": "the same clunk as key-turn"
     },
     {
-      "at": 26,
+      "at": 28,
       "id": "end-card",
-      "note": "last hit, long tail, silent by 29"
+      "note": "last hit, long tail, silent by 31"
     }
   ]
 }

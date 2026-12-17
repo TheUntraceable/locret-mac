@@ -3,7 +3,7 @@
 // app's own lock shows from then on. Grains live in the app's CSS px, so they move with the camera.
 
 import { mix, smooth, span } from './camera.js';
-import { flight } from './key.js';
+import { flightEase } from './flight.js';
 import { hash2 } from './random.js';
 import { T } from './shots.js';
 
@@ -78,7 +78,7 @@ export class Seal {
     const k = (bx - ax) / (this.area[2] - this.area[0]);
     for (const grain of this.grains) {
       const moved = span(t, grain.leaves, grain.leaves + FLIGHT);
-      const u = flight(moved);
+      const u = flightEase(moved);
       const [sx, sy] = toScreen(mix(grain.from[0], grain.to.at[0], u), mix(grain.from[1], grain.to.at[1], u));
       // Each starts as the pixel it was and whitens as it goes; near the lock it takes the colour and size
       // of the pixel it lands on, so what gathers there is the lock itself.

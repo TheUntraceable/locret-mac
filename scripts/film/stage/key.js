@@ -1,224 +1,258 @@
-// The key the print's particles become, square on, in grain: its face is cells of one size, white once
-// landed, and its thickness is filled with grains so the camera can pass through it. Two ways it forms:
-// "gather", the static tightening into it, and "survive", a key-shaped remainder left behind when
-// everything else is blasted away.
+// The key the storm builds, and the one the ending builds again: the lock screen's own solid key
+// (keyshape.js), drawn as fine grain lit as the lock screen lights it, put together out of blocks
+// (build.js). One per shot, each with its own size and place on the camera's line: large and centred on
+// it at the start, smaller and above the name at the end.
 
-import { mix, span } from './camera.js';
-import { glyph, HALF_DEPTH, keyCells, keyPlacement, landingAt } from './keyshape.js';
-import { FRAME, RED } from './mark.js';
+import { Build } from './build.js';
+import { mix, smooth, span } from './camera.js';
+import { brightness, HALF_DEPTH, placeOf, poseMatrix, shadeOf, surface, volume } from './keyshape.js';
+import { RED } from './mark.js';
 import { hash2 } from './random.js';
 import { T } from './shots.js';
+import { Storm } from './storm.js';
 
-// The face's cells, frame px at rest; red grains are never smaller than this, so video keeps their colour.
-export const CELL = 3;
 const WHITE = [0xfc, 0xfc, 0xfc];
-// Red, half way to white, white: a grain's three frames as it lands.
-const LANDING = [RED, [0xff, 0xb3, 0xad], WHITE];
-const FLIGHT = 0.26;
-const MIN_FLIGHT = 0.22;
-
-/** cubic-bezier(.6, 0, .1, 1): slow to leave, fast through the middle, settling with no overshoot. */
-export function flight(x) {
-  const [x1, y1, x2, y2] = [0.6, 0, 0.1, 1];
-  const curve = (u, a, b) => 3 * a * u * (1 - u) ** 2 + 3 * b * u * u * (1 - u) + u ** 3;
-  let lo = 0;
-  let hi = 1;
-  for (let i = 0; i < 30; i++) {
-    const mid = (lo + hi) / 2;
-    if (curve(mid, x1, x2) < x) lo = mid;
-    else hi = mid;
-  }
-  return curve((lo + hi) / 2, y1, y2);
-}
-
-/** A grain's colour `frames` after it lands, shaded by `shade` once white. */
-export function landed(frames, shade) {
-  if (frames < 1) return LANDING[0];
-  if (frames < 2) return LANDING[1];
-  return WHITE.map((value) => value * shade);
-}
+// Times a second each grain draws its dither again, each at its own moment, so the grain lives as the
+// lock screen's does without flickering all at once.
+const RESEED = 4;
+// The light on the key when no band is crossing it.
+const REST = 0.3;
+const LOOSE = 0.05;
 
 export class Key {
-  constructor(format, mark, mode) {
+  /**
+   * `place`: the share of the frame's height the key fills at its final pose and where its centre is
+   * (frame px from the middle); `schedule`: when its blocks lock, first and last, and when its light
+   * crosses it after.
+   */
+  constructor(format, place, schedule) {
+    const look = format.key;
     this.format = format;
-    this.mark = mark;
-    this.mode = mode;
-    this.placement = keyPlacement(format);
-    this.vanish = this.placement.vanish;
-    const half = HALF_DEPTH * this.placement.unit;
-    this.half = half;
-    this.cells = keyCells(this.placement, CELL).map((cell, index) => ({
-      ...cell,
-      index,
-      shade: 0.84 + 0.16 * hash2(cell.i * 31 + 7, cell.j * 17 + 3),
-      lands:
-        mode === 'gather'
-          ? landingAt(Math.min(1, 0.2 * cell.order + 0.8 * hash2(cell.i * 5 + 1, cell.j * 3 + 2)))
-          : landingAt(cell.order) + (hash2(cell.i, cell.j) - 0.5) * 0.04,
-    }));
-    for (const cell of this.cells) cell.lands = Math.min(cell.lands, T.gather[1]);
-    // Its thickness: grains through the glyph from the back face to just behind the front.
-    this.volume = [];
-    let n = 0;
-    while (this.volume.length < 14000) {
-      n++;
-      const cell = this.cells[Math.floor(hash2(n, 1) * this.cells.length)];
-      const x = cell.x + (hash2(n, 2) - 0.5) * CELL;
-      const y = cell.y + (hash2(n, 3) - 0.5) * CELL;
-      if (glyph(...this.placement.toKey(x, y)) > 0) continue;
-      this.volume.push({
-        cell,
-        x,
-        y,
-        z: half - 2 * half * (0.04 + 0.96 * hash2(n, 4)),
-        shade: 0.4 + 0.3 * hash2(n, 5),
-      });
-    }
-    this.plan = null;
+    this.focal = format.focal;
+    this.exposure = place.exposure ?? look.exposure;
+    this.grain = look.grain;
+    this.block = look.block;
+    this.schedule = schedule;
+    const outline = surface(0.03);
+    const pose = poseMatrix(1, look.yaw, look.pitch);
+    const placed = outline.map((point) => placeOf(pose, point.x, point.y, point.z));
+    const xs = placed.map((point) => point[0]);
+    const ys = placed.map((point) => point[1]);
+    this.unit = (place.height * format.height) / (Math.max(...ys) - Math.min(...ys));
+    // Centred on the line as it stands at the end; it turns about the lock screen's own centre of turn.
+    this.centre = [-(Math.max(...xs) + Math.min(...xs)) / 2, -(Math.max(...ys) + Math.min(...ys)) / 2, 0].map(
+      (v) => v * this.unit,
+    );
+    this.vanish = [format.width / 2 + place.at[0], format.height / 2 + place.at[1]];
+    this.half = HALF_DEPTH * this.unit;
+    this.rest = this.focal + this.half;
+    this.points = packed(surface((this.grain * 0.8) / (place.density ?? 1) / this.unit));
+    // A few grains stand off the surface by a px or a few, drifting, so the edge is a little loose.
+    this.points.loose = Float32Array.from({ length: this.points.count }, (_, i) =>
+      hash2(i, 41) < LOOSE ? this.grain * (0.6 + 3 * hash2(i, 42) ** 2) : 0,
+    );
+    this.inside = volume(Math.round(30000 * (this.unit / 250) ** 2));
+    this.voxels = this.voxelise();
+    this.build = new Build(this, {
+      from: schedule.build[0],
+      to: schedule.build[1],
+      hot: schedule.hot,
+      source: (block) => this.sourceOf(block),
+    });
   }
 
-  /** Whether a frame point lies on the key as it will stand. */
-  covers(x, y) {
-    return glyph(...this.placement.toKey(x - this.vanish[0], y - this.vanish[1])) < 0;
-  }
-
-  /**
-   * The gather: every grain of the static in frame goes in a straight line from where it froze to a place
-   * of its own on the key, all at once from wherever they lie, so the key condenses everywhere together.
-   * Grains are dealt to cells at random, never by direction, so no stream or front can form; each flies
-   * at least MIN_FLIGHT and lands with its cell.
-   */
-  gatherPlan() {
-    const { width, height } = this.format;
-    const inFrame = ({ x, y }) => x > -8 && x < width + 8 && y > -8 && y < height + 8;
-    const stopped = this.mark.staticAt(T.gather[0]).filter(inFrame);
-    stopped.sort((a, b) => hash2(a.grain.seed, 41) - hash2(b.grain.seed, 41));
-    const plan = new Map();
-    for (const [i, { grain }] of stopped.entries()) {
-      const cell = this.cells[i % this.cells.length];
-      const leaves = Math.min(
-        mix(T.gather[0] + 0.08, T.gather[0] + 0.25, hash2(grain.seed, 43)),
-        cell.lands - MIN_FLIGHT,
-      );
-      plan.set(grain, { cell, leaves });
-    }
-    return plan;
-  }
-
-  /** The key forming, from the obliteration to its landing; still and white from then on. */
-  drawForming(raster, t) {
-    if (this.mode === 'survive') return this.drawSurvive(raster, t);
-    this.plan ??= this.gatherPlan();
-    const [vx, vy] = this.vanish;
-    this.mark.drawBreakUp(raster, t, (grain) => t >= (this.plan.get(grain)?.leaves ?? T.gather[0]));
-    for (const cell of this.cells)
-      if (t >= cell.lands) raster.square(vx + cell.x, vy + cell.y, CELL, this.lit(cell, t));
-    for (const [grain, { cell, leaves }] of this.plan) {
-      if (t < leaves || t >= cell.lands) continue;
-      const from = this.mark.staticOf(grain, leaves);
-      const u = flight(span(t, leaves, cell.lands));
-      raster.square(mix(from.x, vx + cell.x, u), mix(from.y, vy + cell.y, u), mix(Math.max(from.side, 3), 3.5, u), RED);
-    }
-  }
-
-  /** A landed cell's colour at t, with its edge's coverage. */
-  lit(cell, t) {
-    const [r, g, b] = landed((t - cell.lands) / FRAME, cell.shade);
-    return [r * cell.cover, g * cell.cover, b * cell.cover];
-  }
-
-  /**
-   * What is left of the print where the key will be stays, red, churning cell by cell as the rest fills
-   * in round it, and each cell locks still and white in the key's landing order.
-   */
-  drawSurvive(raster, t) {
-    const [vx, vy] = this.vanish;
-    const frame = Math.floor((t - T.obliterate[0]) / FRAME);
-    this.mark.drawBreakUp(raster, t, (grain) => grain.kept && t >= this.cellUnder(grain).lands);
-    if (t < T.obliterate[0] + FRAME) return;
-    for (const cell of this.cells) {
-      if (t >= cell.lands) {
-        raster.square(vx + cell.x, vy + cell.y, CELL, this.lit(cell, t));
-        continue;
+  /** The grid of blocks: one wherever the surface passes, with which grains of the surface it holds. */
+  voxelise() {
+    const { points, block } = this;
+    const index = new Map();
+    const voxels = [];
+    points.voxel = new Int32Array(points.count);
+    for (let i = 0; i < points.count; i++) {
+      const cell = [points.x[i], points.y[i], points.z[i]].map((v) => Math.floor(v / block));
+      const name = cell.join(',');
+      if (!index.has(name)) {
+        index.set(name, voxels.length);
+        voxels.push({
+          x: (cell[0] + 0.5) * block,
+          y: (cell[1] + 0.5) * block,
+          z: (cell[2] + 0.5) * block,
+          normal: [0, 0, 0],
+        });
       }
-      const fill = mix(0.15, 0.85, span(t, T.obliterate[0], cell.lands) ** 0.7);
-      if (hash2(cell.index * 3 + 1, frame) > fill) continue;
-      const dx = Math.round((hash2(cell.index, frame * 7) - 0.5) * 2) * CELL;
-      const dy = Math.round((hash2(cell.index + 5, frame * 3) - 0.5) * 2) * CELL;
-      const shade = 0.7 + 0.3 * hash2(cell.index, frame);
-      raster.square(
-        vx + cell.x + dx,
-        vy + cell.y + dy,
-        CELL,
-        RED.map((value) => value * shade),
-      );
+      const voxel = voxels[index.get(name)];
+      voxel.normal[0] += points.nx[i];
+      voxel.normal[1] += points.ny[i];
+      voxel.normal[2] += points.nz[i];
+      points.voxel[i] = index.get(name);
     }
+    for (const voxel of voxels) {
+      const length = Math.hypot(...voxel.normal) || 1;
+      voxel.normal = voxel.normal.map((v) => v / length);
+    }
+    return voxels;
   }
 
-  /** The cell a frame point falls in, or the nearest by landing order. */
-  cellUnder(grain) {
-    if (!grain.cell) {
-      const x = grain.x - this.vanish[0];
-      const y = grain.y - this.vanish[1];
-      let best = this.cells[0];
-      let distance = Number.POSITIVE_INFINITY;
-      for (const cell of this.cells) {
-        const d = (cell.x - x) ** 2 + (cell.y - y) ** 2;
-        if (d < distance) {
-          distance = d;
-          best = cell;
-        }
-      }
-      grain.cell = best;
-    }
-    return grain.cell;
+  /** The storm the opening's key is built from; the ending's blocks come from round the key instead. */
+  withStorm(mark) {
+    this.storm = new Storm(this.format, mark, this, (index, t) =>
+      this.build.centreAt(this.build.byIndex.get(index), t),
+    );
+    this.carriers = this.storm.feed(this.build.blocks.map((block) => [block.index, block.peels, block.locks]));
+    return this;
   }
 
-  /** When a cell lands at the end, bow first, then the shaft, the teeth last, on the locked cue. */
-  endLands(cell) {
-    return mix(T.locked - 0.95, T.locked, cell.order ** 1.2);
+  /** The field the ending's key is built from: every grain of it goes into a block. */
+  withField(flight) {
+    this.field = flight;
+    this.carriers = flight.feedKey(this.build.blocks);
+    return this;
   }
 
-  /**
-   * The key assembling at the end, as the camera pulls back out of it: each cell's grain comes in from the
-   * field behind and lands on the face.
-   */
-  drawReturn(raster, project, t, draw) {
-    this.drawInFlight(raster, project, (cell) => t >= this.endLands(cell), draw);
-    for (const cell of this.cells) {
-      const lands = this.endLands(cell);
-      if (t >= lands || t < lands - FLIGHT) continue;
-      const u = flight(span(t, lands - FLIGHT, lands));
-      const out = 1.3 + 0.4 * hash2(cell.index, 77);
-      const at = project(
-        mix(cell.x * out, cell.x, u),
-        mix(cell.y * out, cell.y, u),
-        mix(-300 - 500 * hash2(cell.index, 78), this.half, u),
-      );
-      if (at) draw(raster, at, CELL, cell.shade * cell.cover * mix(0.6, 1, u), WHITE);
+  /** Where a block starts and how fast it is going: out of a grain of the storm, or of the field. */
+  sourceOf(block) {
+    const carrier = this.carriers.get(block.index);
+    if (this.storm) {
+      const from = this.storm.leftFrom(carrier);
+      return from
+        ? [from.slice(0, 3), from.slice(3)]
+        : [
+            [0, 0, 0],
+            [0, 0, 0],
+          ];
     }
+    return [this.field.grainAt(carrier, block.peels), [0, 0, 0]];
+  }
+
+  /** The pose at t: turning one way at a steady speed while it is built, dead still once it is home. */
+  poseAt(t) {
+    const { yaw, pitch, turn } = this.format.key;
+    const [from, to] = this.schedule.build;
+    const pose = poseMatrix(this.unit, yaw - turn * (1 - span(t, from - 0.3, to)), pitch);
+    pose.origin = pose.origin.map((v, k) => v + this.centre[k]);
+    return pose;
   }
 
   /**
-   * The key seen by the camera in flight: `project(x, y, z)` takes a point at rest frame px from the axis
-   * (z towards the camera) to [screen x, screen y, scale]. `present(cell)` says whether a face cell is
-   * there yet; the grains behind it come with it.
+   * Where along the key's own length (key units) its light is at t: a front that strikes the teeth the
+   * moment the key is home and runs down the shaft and round the bow, quick at first. Ahead of the teeth
+   * before it, past the bow after.
    */
-  drawInFlight(raster, project, present = () => true, draw) {
-    for (const cell of this.cells) {
-      if (!present(cell)) continue;
-      // Solid at rest; as the camera nears, the cells come off their grid and read as grains.
-      const at = project(cell.x, cell.y, this.half);
-      if (at && at[2] > 1) {
-        const loose = Math.min(1, (at[2] - 1) / 3) * CELL * at[2];
-        at[0] += (hash2(cell.index, 41) - 0.5) * loose;
-        at[1] += (hash2(cell.index, 43) - 0.5) * loose;
-      }
-      if (at) draw(raster, at, CELL, cell.shade * cell.cover, WHITE);
+  frontAt(t) {
+    const [from, to] = this.schedule.light;
+    if (t < from) return Number.POSITIVE_INFINITY;
+    if (t >= to) return Number.NEGATIVE_INFINITY;
+    return mix(1.6, -2.3, 1 - (1 - span(t, from, to)) ** 2);
+  }
+
+  /** The light at a point `x` along the key's length with the front at `front`: brightest on the front. */
+  lightAt(x, front) {
+    return REST + (1 - REST) * Math.exp(-(((x - front) / 0.6) ** 2));
+  }
+
+  /** The colour of a grain `x` along the key's length: the opening's key is red until the front passes. */
+  colourAt(x, front) {
+    return this.schedule.hot && x < front ? RED : WHITE;
+  }
+
+  /** A view from camera distance `distance` along the line. */
+  view(distance) {
+    const { focal, vanish } = this;
+    return {
+      distance,
+      project([x, y, z]) {
+        const d = distance - z;
+        if (d < 40) return null;
+        const s = focal / d;
+        return [vanish[0] + x * s, vanish[1] + y * s, s];
+      },
+    };
+  }
+
+  /**
+   * The key's surface as grain: each grain turned with the key, lit and dithered as the lock screen does,
+   * hidden by what is nearer. `shows(voxel)` says which parts are there yet. As the camera nears, the grains
+   * thin out and grow more slowly than the space round them, so they come apart and the camera can pass.
+   */
+  drawSolid(raster, distance, t, shows = null) {
+    const { points, focal, vanish, grain, exposure } = this;
+    const pose = this.poseAt(t);
+    const { place: m, normal: q, origin: o } = pose;
+    const present = shows && new Uint8Array(this.voxels.length).map((_, v) => (shows(v) ? 1 : 0));
+    const front = this.frontAt(t);
+    for (let i = 0; i < points.count; i++) {
+      if (present && !present[points.voxel[i]]) continue;
+      const [qx, qy, qz] = [points.x[i], points.y[i], points.z[i]];
+      const [ax, ay, az] = [points.nx[i], points.ny[i], points.nz[i]];
+      const nx = q[0][0] * ax + q[0][1] * ay + q[0][2] * az;
+      const ny = q[1][0] * ax + q[1][1] * ay + q[1][2] * az;
+      const nz = q[2][0] * ax + q[2][1] * ay + q[2][2] * az;
+      const off = points.loose[i] && points.loose[i] * (0.6 + 0.4 * Math.sin(t * mix(0.8, 1.9, hash2(i, 43)) + i));
+      const x = m[0][0] * qx + m[0][1] * qy + m[0][2] * qz + o[0] + nx * off;
+      const y = m[1][0] * qx + m[1][1] * qy + m[1][2] * qz + o[1] + ny * off;
+      const z = m[2][0] * qx + m[2][1] * qy + m[2][2] * qz + o[2] + nz * off;
+      const d = distance - z;
+      if (d < 40 || nx * -x + ny * -y + nz * d <= 0) continue;
+      const s = focal / d;
+      if (s > 1.05 && hash2(i, 31) > (1.05 / s) ** 1.3) continue;
+      const sx = vanish[0] + x * s;
+      const sy = vanish[1] + y * s;
+      if (sx < -10 || sy < -10 || sx > this.format.width + 10 || sy > this.format.height + 10) continue;
+      const length = Math.hypot(x, y, d);
+      const shade = shadeOf([nx, ny, nz], [-x / length, -y / length, d / length], this.lightAt(qx, front), exposure);
+      const side = grain * Math.max(1, s) ** 0.4;
+      const dither = hash2(i, Math.floor(t * RESEED + points.dither[i]));
+      const k = brightness(shade, dither) * (off ? 0.7 : 1) * (side > 4 ? (4 / side) ** 0.5 : 1);
+      const rgb = this.colourAt(qx, front);
+      raster.solid(sx, sy, side, [rgb[0] * k, rgb[1] * k, rgb[2] * k], d);
     }
-    for (const grain of this.volume) {
-      const at = project(grain.x, grain.y, grain.z);
-      if (at && present(grain.cell)) draw(raster, at, CELL, grain.shade, WHITE);
+    // Inside it, for the camera to pass through once it is close; nothing there until it is built.
+    const near = focal / (distance - this.half);
+    if (near < 1.4 || shows) return;
+    const fade = smooth(span(near, 1.4, 2.2));
+    for (const point of this.inside) {
+      const [x, y, z] = placeOf(pose, point.x, point.y, point.z);
+      const d = distance - z;
+      if (d < 40) continue;
+      const s = focal / d;
+      const side = grain * 1.2 * s ** 0.4;
+      const k = point.shade * fade * (side > 4 ? (4 / side) ** 0.5 : 1);
+      raster.solid(vanish[0] + x * s, vanish[1] + y * s, side, [WHITE[0] * k, WHITE[1] * k, WHITE[2] * k], d);
     }
   }
+
+  /** The opening, from the catch to the dive: the storm, the build and the hit, the camera at rest. */
+  drawForming(raster, mark, t) {
+    raster.clearDepth();
+    if (t < T.gather[0]) mark.drawBreakUp(raster, t, (grain) => !grain.lens);
+    this.storm.advance(t);
+    const building = t < this.schedule.build[1];
+    this.drawSolid(raster, this.rest, t, building ? (v) => this.build.shows(v, t) : null);
+    if (building) this.build.draw(raster, this.view(this.rest), t);
+    this.storm.draw(raster, t);
+  }
+
+  /** The key as the camera flies at it, from camera distance `distance`. */
+  drawInFlight(raster, distance, t) {
+    raster.clearDepth();
+    this.drawSolid(raster, distance, t);
+  }
+
+  /** The ending: the key built again from white blocks, out of the field's grains, as the camera pulls back. */
+  drawReturn(raster, distance, t) {
+    raster.clearDepth();
+    const building = t < this.schedule.build[1];
+    const view = this.view(distance);
+    this.drawSolid(raster, distance, t, building ? (v) => this.build.shows(v, t) : null);
+    if (!building) return;
+    this.build.draw(raster, view, t);
+    this.field.drawInto(raster, view, t, (index, at) => this.build.centreAt(this.build.byIndex.get(index), at));
+  }
+}
+
+/** Surface grains as flat arrays, which the loop over them every frame reads much faster than objects. */
+function packed(points) {
+  const out = { count: points.length };
+  for (const name of ['x', 'y', 'z', 'nx', 'ny', 'nz', 'dither'])
+    out[name] = Float32Array.from(points, (point) => point[name]);
+  return out;
 }

@@ -16,7 +16,12 @@ const CAPTIONS = [
 // The name and its line land whole with the drop, over the window dimmed; as the camera starts in on the
 // composer they go while the window comes up, the two crossing, the dark behind the letters gone first so
 // the window comes up evenly.
-const TITLE = { at: T.drop, leaves: [7.45, 7.8], bright: [7.4, 7.75], hidden: [7.4, 7.6] };
+const TITLE = {
+  at: T.drop,
+  leaves: [T.drop + 1.45, T.drop + 1.8],
+  bright: [T.drop + 1.4, T.drop + 1.75],
+  hidden: [T.drop + 1.4, T.drop + 1.6],
+};
 // Read aloud is clicked just before its start; the voice runs until the caption goes.
 const VOICE = [T.voice + 0.08, T.sealed - 0.02];
 // On a beat before its caption, so it is seen working before it goes off on the caption's beat.
@@ -133,13 +138,19 @@ export class Overlay {
   }
 
   /**
-   * The strip kept clear for the caption in the field of ciphertext: how strongly, 0 to 1, and the frame
-   * rows (CSS px) its fade runs between, so the caption never sits on moving text. (App shots are framed
-   * above it.)
+   * The patch of the flight's field kept dim behind the caption: how strongly, 0 to 1, the frame rows
+   * (CSS px) of the words, and the frame columns they span, measured from the text in the caption's font.
    */
   band(t) {
-    const [from, to] = CAPTIONS[1];
-    return { strength: span(t, from - 0.2, from) * (1 - span(t, to, to + 0.25)), range: this.format.caption.band };
+    const [from, to, text] = CAPTIONS[1];
+    const { caption, width } = this.format;
+    const middle = caption.x * width;
+    const half = this.captionWidth(text) / 2;
+    return {
+      strength: span(t, from - 0.2, from) * (1 - span(t, to, to + 0.25)),
+      range: caption.band,
+      across: [middle - half, middle + half],
+    };
   }
 
   place(bottom) {

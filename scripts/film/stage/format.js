@@ -11,17 +11,31 @@ export const FORMATS = {
     height: 1080,
     focal: 1200,
     window: { width: 960, height: 600 },
-    // baseline: where the line ends when no app shot places it; band: the frame rows over which the dive's
-    // grain dims above it; gap: between an app shot's block and it.
+    // baseline: where the line ends when no app shot places it; band: the frame rows its words take in the
+    // dive, where the grain dims round them; gap: between an app shot's block and it.
     // How much every app shot grows over its length, as the camera pushes in.
     push: 0.02,
-    caption: { size: 76, line: 1.1, baseline: 0.9, x: 0.5, maxWidth: 1600, band: [760, 840], gap: 40 },
+    caption: { size: 76, line: 1.1, baseline: 0.9, x: 0.5, maxWidth: 1600, band: [905, 965], gap: 40 },
     // dim: how much of the window still shows under the name; hide: the frame px (at the drop) of the
     // window's heading and composer, kept dark behind the name so nothing shows through its letters.
     title: { y: 0.5, size: 280, tagline: 52, dim: 0.16, hide: [560, 360, 1820, 700] },
     // speed: CSS px a second the sound travels out from the middle.
     voice: { gap: 24, width: 1920, height: 300, cell: 8, speed: 1500 },
-    end: { key: [0, -150], keyUnit: 136, title: 0.64, size: 150, tagline: 40 },
+    end: { title: 0.64, size: 150, tagline: 40 },
+    // The key: its grain (frame px) and blocks (key units), how far its light is pushed towards white, and
+    // its final pose with the turn it makes to get there. At the start it fills `height` of the frame,
+    // centred on the line; at the end it stands above the name, smaller, so it has more grains to the px
+    // and more light to hold its own beside the name.
+    key: {
+      grain: 1.6,
+      block: 0.022,
+      exposure: 1.45,
+      yaw: 0.3,
+      pitch: -0.12,
+      turn: 0.45,
+      open: { height: 0.58, at: [0, 0] },
+      end: { height: 0.3, at: [0, -150], density: 1.4, exposure: 1.75 },
+    },
     wifi: { size: 76, gap: 22 },
     // The window as the flight leaves it at the drop, against filling the frame, and the creep it carries
     // on with: the share of its size it grows by a second.
@@ -35,9 +49,9 @@ export const FORMATS = {
         moves: [
           // In on the composer and level, never rising: wide enough that once sent the question lands whole
           // below the top edge, with the thinking under it.
-          { from: 7.4, to: 8.6, scale: 1.161, point: [608, 300], at: [960, 540] },
+          { from: T.drop + 1.4, to: T.drop + 2.6, scale: 1.161, point: [608, 300], at: [960, 540] },
         ],
-        still: [8.6, 11.6],
+        still: [T.drop + 2.6, T.works - 0.4],
         // Down with the reply as it is written, at rest once its last lines are in; what it leaves goes
         // out through a fade at the top of the frame, `top` app CSS px deep.
         pans: [{ from: T.works + 0.1, to: T.works + 1.5, by: 200 }],

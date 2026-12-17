@@ -3,9 +3,9 @@
 // resting size; the key's axis is the origin, z towards the camera, and the camera's centre of view stays
 // on the key's place in the frame, so everything converges there.
 //
-// The field between key and window is bands of grain shaped like lines of writing. As the window comes,
-// each band in reach flies straight to one line of the app's text and becomes it: its grains land on
-// that line's own pixels, and the live app shows the line from then on.
+// The field between key and window is single grains, the key's own, evenly random and finer and dimmer
+// with distance. As the window comes, grains in sight fly straight to the lit pixels of the app's lines
+// and become them, and the live app shows each line from then on.
 
 import { clamp01, makeCamera, mix, span } from './camera.js';
 import { hash2, seeded } from './random.js';
@@ -16,21 +16,21 @@ const STEP = 1 / 1000;
 // When the push into the key starts and the speed it reaches through the field; when it brakes to the
 // drop's creep.
 const PUSH = [T.dive[0], T.face];
-const BRAKE = [4.15, 5.6];
-// How much smaller the window is when its place first shows than at the drop.
+const BRAKE = [T.face + 0.65, T.resolve[1]];
+// When the window's place first shows, and how much smaller it is then than at the drop.
+const SHOWS = T.face + 0.5;
 const FAR = 16;
 // The ending runs the flight backwards, faster: from the window at the pull's start to the key at rest.
 const RETURN = [T.implode[0], T.locked];
-// Frame px round the centre of view that the field keeps dark, so it never reads as a tunnel.
-const CLEAR = [130, 240];
+const GRAINS = 220000;
 // The window is at full brightness by the time the field round it has gone, so the frame never dims.
 const LIT = T.resolve[0] + 0.7;
 
 const smootherstep = (x) => x * x * x * (x * (x * 6 - 15) + 10);
 const smoothstep = (x) => x * x * (3 - 2 * x);
 
-/** cubic-bezier(.6, 0, .1, 1), as the key's grains fly. */
-function flightEase(x) {
+/** cubic-bezier(.6, 0, .1, 1): slow to leave, fast through the middle, settling with no overshoot. */
+export function flightEase(x) {
   const curve = (u, a, b) => 3 * a * u * (1 - u) ** 2 + 3 * b * u * u * (1 - u) + u ** 3;
   let lo = 0;
   let hi = 1;
@@ -64,7 +64,7 @@ function buildLine(format, half) {
       at -= v * STEP;
     }
     const sample = (t) => table[Math.round(t / STEP)];
-    const depth = (sample(4.0) - FAR * sample(T.drop)) / (FAR - 1);
+    const depth = (sample(SHOWS) - FAR * sample(T.drop)) / (FAR - 1);
     return { table, depth, arrival: sample(T.drop) + depth };
   };
   let line = solve(0);
@@ -87,7 +87,7 @@ export class Flight {
       ((format.width / 2 - this.vanish[0]) * arrival) / this.focal,
       ((format.height / 2 - this.vanish[1]) * arrival) / this.focal,
     ];
-    this.bands = this.buildBands();
+    this.field = this.buildField();
     this.lines = new Map();
   }
 
@@ -134,155 +134,167 @@ export class Flight {
   }
 
   /**
-   * Bands of grain like lines of writing: 3 to 7 words of ragged length with word gaps between, each word
-   * a loose block of grains thinning to its edges, the band some depth thick. Spread through the field
-   * from just behind the key to the window, those nearest the window drawn in closer to it.
+   * Single grains through the whole depth from just behind the key to the window, more of them the nearer
+   * the window, spread round the line more widely the farther from it, so the frame stays about as full
+   * all the way in. Round the line they thin softly, never to an edge.
    */
-  buildBands() {
+  buildField() {
     const random = seeded(9127);
-    const bands = [];
-    const back = -this.key.half - 120;
     const window = -this.depth;
-    for (let b = 0; b < 340; b++) {
-      // The last eighty just short of the window and close round it, to become its lines or stay in sight
-      // while they form.
-      const last = b >= 260;
-      const z = last ? mix(window + 600, window + 60, random()) : mix(back, window + 600, random() ** 0.85);
-      const near = last ? mix(0.16, 0.4, (z - window - 60) / 540) : mix(0.4, 1, clamp01((z - window) / 2600));
-      let x;
-      let y;
-      do {
-        x = (random() * 2 - 1) * 1350 * near;
-        y = (random() * 2 - 1) * 800 * near;
-      } while (Math.hypot(x, y / 0.8) < 330 * near);
-      const height = 15 + 5 * random();
-      const words = [];
-      let cursor = 0;
-      for (let w = 0, n = 3 + Math.floor(random() * 5); w < n; w++) {
-        const width = 12 + 52 * random() ** 1.4;
-        words.push([cursor, width]);
-        cursor += width + 7 + 4 * random();
-      }
-      const grains = [];
-      const length = cursor;
-      for (const [start, width] of words) {
-        const count = Math.round(width * height * 0.12);
-        for (let g = 0; g < count; g++) {
-          // Denser in the middle of the word, no hard edge.
-          const u = (random() + random() + random()) / 3;
-          const v = (random() + random()) / 2;
-          grains.push({
-            x: x - length / 2 + start + u * width,
-            y: y + (v - 0.5) * height * 1.3,
-            z: z + (random() - 0.5) * 40,
-            size: 2.2 + random() * 0.8,
-            shade: 0.55 + 0.4 * random(),
-            seed: Math.floor(random() * 1e9),
-          });
-        }
-      }
-      bands.push({ z, x, grains, index: b });
+    const length = -this.key.half - 120 - window;
+    const gauss = () => Math.sqrt(-2 * Math.log(1 - random())) * Math.cos(2 * Math.PI * random());
+    const field = { count: GRAINS };
+    for (const name of ['x', 'y', 'z', 'size', 'shade', 'off']) field[name] = new Float32Array(GRAINS);
+    for (let i = 0; i < GRAINS; i++) {
+      const lead = 40 + (length - 40) * random() ** 1.6;
+      const spread = lead + 900;
+      field.z[i] = window + lead;
+      field.x[i] = this.centre[0] + gauss() * spread * 0.9;
+      field.y[i] = this.centre[1] + gauss() * spread * 0.55;
+      // Mostly fine, a few larger.
+      field.size[i] = 1.3 + 2 * random() ** 3;
+      field.shade[i] = 0.45 + 0.55 * random();
+      field.off[i] = Number.POSITIVE_INFINITY;
     }
-    // Taken in pairs by depth, the two on opposite sides of the axis, so no stretch of the flight is heavier
-    // on one side.
-    const byDepth = [...bands].sort((a, b) => a.z - b.z);
-    for (let i = 1; i < byDepth.length; i += 2) {
-      const band = byDepth[i];
-      if (Math.sign(band.x) !== Math.sign(byDepth[i - 1].x)) continue;
-      for (const grain of band.grains) grain.x -= 2 * band.x;
-      band.x = -band.x;
-    }
-    return bands;
+    return field;
   }
 
   /**
-   * Fits the app's lines to bands: the bands that are still ahead of the camera as the window comes, the
-   * farthest first, one per line of text, each grain bound for one of the line's own lit pixels.
+   * Fits the app's lines to grains: for each line of text, grains in sight between the camera and the
+   * window as the window comes, taken at random, each bound for one of the line's own lit pixels.
    */
   prepareLines(name, lines) {
     const start = T.resolve[0];
-    const ahead = this.bands
-      .filter((band) => band.z < this.at(start) - 300)
-      .sort((a, b) => a.z - b.z)
-      .slice(0, lines.length);
+    const { field } = this;
+    const camera = this.at(start);
+    const pool = [];
+    for (let i = 0; i < field.count; i++) {
+      const at = this.project(camera, field.x[i], field.y[i], field.z[i]);
+      if (at && at[0] > 0 && at[1] > 0 && at[0] < this.format.width && at[1] < this.format.height) pool.push(i);
+    }
+    pool.sort((a, b) => hash2(a, 17) - hash2(b, 17));
     const order = [...lines].sort((a, b) => a.y - b.y);
-    const landings = order.map((line, i) => {
-      const band = ahead[i % ahead.length];
-      const leaves = start + (0.4 * i) / Math.max(1, order.length - 1);
-      const targets = line.pixels;
+    const share = Math.floor(pool.length / Math.max(1, order.length));
+    const bound = new Set();
+    const landings = order.map((line, n) => {
+      const leaves = start + (0.4 * n) / Math.max(1, order.length - 1);
+      const grains = pool.slice(n * share, n * share + Math.min(share, line.pixels.length));
+      for (const i of grains) bound.add(i);
       return {
         line,
-        band,
+        grains,
         leaves,
         lands: leaves + 0.45,
-        targets: band.grains.map((_, g) => targets[Math.floor((g * targets.length) / band.grains.length)]),
+        targets: grains.map((_, g) => line.pixels[Math.floor((g * line.pixels.length) / grains.length)]),
       };
     });
-    const bound = new Set(landings.map((landing) => landing.band));
-    // Every band not bound for a line switches off as the lines form, nearest the window first.
-    const spare = this.bands.filter((band) => !bound.has(band));
-    for (const band of spare) band.off = mix(T.resolve[0] + 0.25, T.resolve[1], hash2(band.index, 3));
+    // Every grain not bound for a line goes out as the lines form, at a time of its own.
+    for (let i = 0; i < field.count; i++) {
+      if (!bound.has(i)) field.off[i] = mix(T.resolve[0] + 0.25, T.resolve[1], hash2(i, 3));
+    }
     this.lines.set(name, landings);
   }
 
   /** How much of the window the dark over it hides at dive time `tau`: none of it before its place shows. */
   static cover(tau) {
-    if (tau < 4.0) return 1;
-    return mix(mix(1, 0.93, smoothstep(span(tau, 4.0, 4.4))), 0, smoothstep(span(tau, T.resolve[0], LIT)));
+    if (tau < SHOWS) return 1;
+    return mix(mix(1, 0.93, smoothstep(span(tau, SHOWS, SHOWS + 0.4))), 0, smoothstep(span(tau, T.resolve[0], LIT)));
   }
 
   /**
    * The field at film time t into `raster`, from camera distance `camera`, at dive time `tau` (the same as
-   * t on the way in). `name` picks the capture whose lines the bands become; `bare` is how each line's
-   * place looks without its text, drawn over it until it lands; `key` draws the key as it stands.
+   * t on the way in). `name` picks the capture whose lines the grains become; `band` is the title's.
    */
   draw(raster, t, tau, camera, name, band) {
     const landings = this.lines.get(name) ?? [];
-    const byBand = new Map(landings.map((landing) => [landing.band, landing]));
-    const frame = Math.floor(t * 30);
-    const sheet = -300 - 1100 * (tau - T.face);
-    for (const fieldBand of this.bands) {
-      const landing = byBand.get(fieldBand);
-      if (!landing && tau >= (fieldBand.off ?? Number.POSITIVE_INFINITY)) continue;
-      if (landing && tau >= landing.lands + 2 / 60) continue;
-      const still = landing && tau >= landing.leaves;
-      for (const [g, grain] of fieldBand.grains.entries()) {
-        let { x, y, z } = grain;
-        if (!still) {
-          // Churning, on a grid of a little under a grain, until the band sets off.
-          x += Math.round((hash2(grain.seed, frame) - 0.5) * 2) * 1.6;
-          y += Math.round((hash2(grain.seed + 9, frame) - 0.5) * 2) * 1.6;
-        }
-        let rgb = WHITE;
-        let shade = grain.shade;
-        let size = grain.size;
-        if (still) {
-          const target = landing.targets[g];
-          if (!target) continue;
-          const u = flightEase(span(tau, landing.leaves, landing.lands));
-          const [wx, wy] = this.onWindow(target.x, target.y);
-          x = mix(x, wx, u);
-          y = mix(y, wy, u);
-          z = mix(z, -this.depth, u);
-          // Landing at the size and colour of the pixel it settles on.
-          const pixel = 2 * this.scale;
-          size = mix(size, pixel, u);
-          rgb = target.rgb.map((value, c) => mix(WHITE[c], value, u));
-          shade = mix(shade, 1, u);
-        }
-        const at = this.project(camera, x, y, z);
-        if (!at) continue;
-        const [sx, sy] = at;
-        const off = Math.hypot(sx - this.vanish[0], sy - this.vanish[1]);
-        let k = shade * (still ? 1 : smoothstep(span(off, ...CLEAR)));
-        // The field gathers as the push starts.
-        k *= smoothstep(span(tau, PUSH[0] + 0.05, PUSH[1] - 0.1));
-        // Far grains fade into the dark; the one sheet of light lifts those it passes through.
-        k *= clamp01(at[2] * 2.2);
-        k *= 1 + 0.6 * Math.exp(-(((z + 0.35 * x - sheet) / 160) ** 2));
-        if (band && sy > band.range[0] - 60 && sy < band.range[1] + 160) k *= 1 - 0.65 * band.strength;
-        drawGrain(raster, at, size, Math.min(k, 1), rgb);
+    const { field } = this;
+    const bound = new Uint8Array(field.count);
+    for (const landing of landings) for (const i of landing.grains) bound[i] = 1;
+    // The field gathers as the push starts; on the way back it goes into the key instead of fading.
+    const gather = this.into ? 1 : smoothstep(span(tau, PUSH[0] + 0.05, PUSH[1] - 0.1));
+    const gone = (i) => this.into && t >= this.into.leaves[i];
+    const lit = (at, k, size, rgb) => {
+      let light = k * gather * clamp01(at[2] * 2) ** 1.7;
+      if (band) {
+        // Kept dim just round the words, falling off softly from them.
+        const [top, bottom] = band.range;
+        const [left, right] = band.across;
+        const dx = Math.max(0, left - at[0], at[0] - right) / 90;
+        const dy = Math.max(0, top - at[1], at[1] - bottom) / 60;
+        light *= 1 - 0.6 * band.strength * Math.exp(-(dx * dx + dy * dy));
       }
+      drawGrain(raster, at, size, Math.min(light, 1), rgb);
+    };
+    for (let i = 0; i < field.count; i++) {
+      if (bound[i] || gone(i)) continue;
+      const out = span(tau, field.off[i], field.off[i] + 0.12);
+      if (out >= 1) continue;
+      const at = this.project(camera, ...this.grainAt(i, t));
+      if (at) lit(at, field.shade[i] * (1 - out), field.size[i], WHITE);
+    }
+    for (const landing of landings) {
+      if (tau >= landing.lands + 2 / 60) continue;
+      for (const [g, i] of landing.grains.entries()) {
+        if (gone(i)) continue;
+        const target = landing.targets[g];
+        const u = flightEase(span(tau, landing.leaves, landing.lands));
+        const [wx, wy] = this.onWindow(target.x, target.y);
+        const [fx, fy, fz] = this.grainAt(i, t);
+        const at = this.project(camera, mix(fx, wx, u), mix(fy, wy, u), mix(fz, -this.depth, u));
+        if (!at) continue;
+        // Landing at the size and colour of the pixel it settles on.
+        const rgb = target.rgb.map((value, c) => mix(WHITE[c], value, u));
+        lit(at, mix(field.shade[i], 1, u), mix(field.size[i], 2 * this.scale, u), rgb);
+      }
+    }
+  }
+
+  /** Grain i of the field at film time t (line units): drifting a little, each its own way. */
+  grainAt(i, t) {
+    const { field } = this;
+    return [field.x[i] + 5 * Math.sin(t * 0.9 + i * 0.37), field.y[i] + 5 * Math.cos(t * 0.7 + i * 0.61), field.z[i]];
+  }
+
+  /**
+   * The ending: sends every grain of the field into the key's `blocks`, none left over. The first grain
+   * for each block is the one it comes out of; the rest leave the field once every grain is back from the
+   * window, and join their block on its way in. Returns which grain each block comes out of.
+   */
+  feedKey(blocks) {
+    const { count } = this.field;
+    const back = mix(...RETURN, span(T.resolve[0], T.drop, PUSH[0] - 0.25)) + 0.05;
+    this.into = { block: new Int32Array(count), leaves: new Float32Array(count), arrives: new Float32Array(count) };
+    const order = [...Array(count).keys()].sort((a, b) => hash2(a, 71) - hash2(b, 71));
+    const carriers = new Map();
+    for (const [n, i] of order.entries()) {
+      const block = blocks[n % blocks.length];
+      this.into.block[i] = block.index;
+      if (n < blocks.length) {
+        carriers.set(block.index, i);
+        this.into.leaves[i] = block.peels;
+        this.into.arrives[i] = block.peels;
+        continue;
+      }
+      // Not before its block sets off, so it always has somewhere to go.
+      const leaves = Math.max(back, mix(block.peels, block.locks - 0.15, hash2(i, 72)));
+      this.into.leaves[i] = leaves;
+      this.into.arrives[i] = mix(leaves, block.locks, mix(0.6, 0.95, hash2(i, 73)));
+    }
+    return carriers;
+  }
+
+  /** The field's grains on their way into the key at t, through `view`; `blockAt(index, t)` is a block's place. */
+  drawInto(raster, view, t, blockAt) {
+    const { field, into } = this;
+    for (let i = 0; i < field.count; i++) {
+      if (t < into.leaves[i] || t >= into.arrives[i]) continue;
+      const to = blockAt(into.block[i], t);
+      if (!to) continue;
+      const from = this.grainAt(i, into.leaves[i]);
+      // Faster and faster as it closes.
+      const u = span(t, into.leaves[i], into.arrives[i]) ** 2;
+      const at = view.project(from.map((v, k) => mix(v, to[k], u)));
+      if (at) drawGrain(raster, at, field.size[i], field.shade[i] * clamp01(at[2] * 2) ** 1.7, WHITE);
     }
   }
 

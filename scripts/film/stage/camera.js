@@ -49,19 +49,6 @@ export function project(camera, p, width, height) {
   return [width / 2 + vx * k + camera.shift[0], height / 2 + vy * k + camera.shift[1], depth];
 }
 
-/** The world point at `depth` in front of the camera that lands on screen point (sx, sy). */
-export function unproject(camera, sx, sy, depth, width, height) {
-  const vx = ((sx - width / 2 - camera.shift[0]) * depth) / camera.focal;
-  const vy = ((sy - height / 2 - camera.shift[1]) * depth) / camera.focal;
-  const r = camera.rot;
-  const v = [vx, vy, -depth];
-  return [
-    camera.pos[0] + r[0] * v[0] + r[1] * v[1] + r[2] * v[2],
-    camera.pos[1] + r[3] * v[0] + r[4] * v[1] + r[5] * v[2],
-    camera.pos[2] + r[6] * v[0] + r[7] * v[1] + r[8] * v[2],
-  ];
-}
-
 /**
  * The CSS transform that shows a plane, placed in the world by `plane` (local CSS px to world: scale,
  * then offset), through `camera`. Flat cameras get a 2D matrix: Chromium rasterises 2D-scaled layers at

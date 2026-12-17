@@ -26,6 +26,7 @@ import { master } from './master.mjs';
 import {
   bassNote,
   bell,
+  block,
   clap,
   click,
   clunk,
@@ -63,6 +64,9 @@ export const MOTIF = [
   [2.5, 72, 0.5, 0.86],
   [3, 68, 1, 0.9],
 ];
+
+// The particles are cut dead this long before each clunk, so the hit lands on silence.
+const SLAM_GAP = 0.025;
 
 const PENTATONIC = [65, 68, 70, 72, 75];
 const BASS_GROOVE = [
@@ -245,31 +249,113 @@ export function render(sheet) {
   }
 
   {
-    const rng = seeded('gather');
+    const rng = seeded('storm');
     add('sfx', crack, obliterate, { gain: 0 });
-    const frozen = at('gather');
-    const hiss = stereo(secs(frozen - obliterate + 0.05));
-    for (const ch of [hiss.l, hiss.r]) {
-      ch.set(noise(rng, ch.length));
-      svf(ch, 7000, 0.7, 'high');
-      fade(ch, 0.09, 0.05);
-      for (let i = 0; i < secs(0.09); i++) ch[i] = 0;
-    }
-    add('intro', hiss, obliterate, { gain: -42 });
+    const into = at('gather');
+    const built = until('build');
+    const slam = at('key-turn') - SLAM_GAP;
+    // How much storm there is: it rushes in as the crack dies, grows through the gather, then is used up by the
+    // key, narrowing as it goes.
+    const amount = (t) =>
+      smooth(ramp(t, obliterate + 0.03, obliterate + 0.2)) *
+      (0.45 + 0.55 * ramp(t, into, until('gather'))) *
+      (1 - smooth(ramp(t, until('gather'), built)));
+    const width = (t) => 1 - 0.85 * ramp(t, until('gather'), built);
+    // The last of it is sucked into the key, faster and faster, and stops dead with the blocks.
+    const pullFrom = slam - 0.575;
+    const pull = (t) =>
+      t < pullFrom || t >= slam ? 0 : (Math.exp((t - pullFrom) / 0.12) - 1) / (Math.exp((slam - pullFrom) / 0.12) - 1);
+    // Gusts: slow, uneven swells from a few random targets, never quite still.
+    const gustAt = [];
+    for (let t = obliterate; t < built + 0.5; t += between(rng, 0.18, 0.45)) gustAt.push([t, between(rng, 0.35, 1)]);
+    const gust = (t) => {
+      const k = gustAt.findIndex(([at]) => at > t);
+      if (k < 1) return 0.6;
+      const [a, ga] = gustAt[k - 1];
+      const [b, gb] = gustAt[k];
+      return ga + (gb - ga) * smooth((t - a) / (b - a));
+    };
+    // The wind goes round us about once every three seconds; panned by level only, so it folds to mono intact.
+    const around = (t) => Math.sin(TAU * 0.32 * (t - obliterate));
 
-    // The particles landing as the key: ticks that come faster and close in on C from either side.
-    const to = until('gather');
-    const span = to - frozen;
-    for (const t of scatter(rng, frozen, to, (t) => 10 * 9 ** ramp(t, frozen, to))) {
-      const u = (t - frozen) / span;
-      const m = 84 + (2 * rng() - 1) * 14 * (1 - u) ** 1.5;
-      add('intro', grainTone(rng, midiHz(m), between(rng, 0.005, 0.012)), t, {
-        gain: -20 + 12 * u + between(rng, -3, 0),
-        pan: between(rng, -0.8, 0.8) * (1 - u),
-        send: 0.3,
+    const from = obliterate;
+    const len = secs(built - from + 0.1);
+    const wind = stereo(len);
+    const air = noise(rng, len);
+    svf(air, (i) => 450 + 500 * gust(from + i / SR) + 2500 * pull(from + i / SR), 1.6, 'band');
+    const body = filter(filter(noise(rng, len), biquad('lowpass', 130, 0.7)), biquad('lowpass', 130, 0.7));
+    for (let i = 0; i < len; i++) {
+      const t = from + i / SR;
+      const a = amount(t) + 1.1 * pull(t);
+      const g = gust(t);
+      const angle = (Math.PI / 4) * (1 + 0.8 * width(t) * (1 - pull(t)) * around(t));
+      const sand = air[i] * a * g * 4;
+      wind.l[i] = sand * Math.cos(angle) * Math.SQRT2 + body[i] * a * (0.5 + 0.5 * g) * 6;
+      wind.r[i] = sand * Math.sin(angle) * Math.SQRT2 + body[i] * a * (0.5 + 0.5 * g) * 6;
+    }
+    add('intro', wind, from, { gain: -13 });
+    const drawn = seeded('pull');
+    for (const t of scatter(drawn, pullFrom, slam - 0.004, (t) => 150 + 1500 * pull(t))) {
+      const p = pull(t);
+      add(
+        'intro',
+        grainNoise(drawn, between(drawn, 2500, 7000) * (1 + 0.5 * p), between(drawn, 0.001, 0.003), 1.4),
+        t,
+        {
+          gain: -26 + 10 * p + between(drawn, -6, 0),
+          pan: between(drawn, -0.6, 0.6) * (1 - p),
+        },
+      );
+    }
+
+    // The sand itself: thousands of grains of a few milliseconds, densest where the wind is, scattered round it.
+    for (const t of scatter(rng, from, built, (t) => 1400 * amount(t) * gust(t) + 1)) {
+      const a = amount(t);
+      const pan = Math.max(-1, Math.min(1, 0.8 * width(t) * around(t) + between(rng, -0.5, 0.5) * width(t)));
+      add('intro', grainNoise(rng, between(rng, 2500, 8000), between(rng, 0.001, 0.004), 1.4), t, {
+        gain: -26 + 10 * a + between(rng, -6, 0),
+        pan,
       });
     }
-    add('intro', theClunk, at('key-turn'), { gain: -3 });
+
+    // Close passes: a gust of sand that whips past from one side to the other, falling in pitch as it goes.
+    for (const t of [into + 0.28, into + 0.72, until('gather') + 0.4]) {
+      const dur = 0.32;
+      const n = secs(dur);
+      const pass = stereo(n);
+      const src = noise(rng, n);
+      svf(src, (i) => 3500 * 0.35 ** (i / n), 2.2, 'band');
+      const side = rng() < 0.5 ? -1 : 1;
+      for (let i = 0; i < n; i++) {
+        const u = i / n;
+        const env = Math.sin(Math.PI * u) ** 3;
+        const angle = (Math.PI / 4) * (1 + side * (1.6 * u - 0.8));
+        pass.l[i] = src[i] * env * Math.cos(angle) * Math.SQRT2;
+        pass.r[i] = src[i] * env * Math.sin(angle) * Math.SQRT2;
+      }
+      add('intro', pass, t, { gain: -15 * (t > until('gather') ? 1.2 : 1) });
+    }
+
+    // The key built from the bottom up out of the storm: single blocks, then a run, climbing to C6.
+    for (const [t, midi, vel] of blockRun(rng, at('build'), slam - 0.012, 6)) {
+      add('intro', block(rng, midiHz(midi), { vel }), t, { gain: -13, pan: between(rng, -0.2, 0.2), send: 0.12 });
+    }
+
+    // From the middle of the build, a low swell leaning into the clunk, pressing on each beat.
+    const leanFrom = at('build') + 0.75;
+    const lean = new Float32Array(secs(slam - leanFrom));
+    const rumble = filter(filter(noise(rng, lean.length), biquad('lowpass', 90, 0.7)), biquad('lowpass', 90, 0.7));
+    let ph = 0;
+    for (let i = 0; i < lean.length; i++) {
+      const t = leanFrom + i / SR;
+      const u = i / lean.length;
+      const sinceBeat = (t - drop + 100 * beat) % beat;
+      ph += (TAU * midiHz(29) * (1 + 0.5 * u * u)) / SR;
+      lean[i] = (Math.sin(ph) + rumble[i] * 4) * u ** 2 * (0.7 + 0.3 * Math.exp(-sinceBeat / 0.1));
+    }
+    add('intro', fade(saturate(lean, 1.8), 0.2, 0.001), leanFrom, { gain: -9 });
+    add('intro', theClunk, at('key-turn'), { gain: 0 });
+    add('intro', whiteSweep(seeded('white')), at('key-turn'), { gain: -12, send: 0.05 });
   }
 
   {
@@ -702,17 +788,18 @@ export function render(sheet) {
     add('outro', fade(saturate(suck, 2.2), 0.05, 0.006), from, { gain: -14 });
     add('outro', throughMetal(rng), pass - 0.1, { gain: -12 });
 
-    // The last particles landing on the key, further and further apart.
-    for (let t = to + 0.03, d = 0.03; t < at('locked') - 0.06; t += d, d *= 1.45) {
-      const u = ramp(t, to, at('locked'));
-      add('outro', grainTone(rng, midiHz(84 + between(rng, -0.6, 0.6)), 0.008), t, {
-        gain: -17 - 6 * u,
-        pan: between(rng, -0.2, 0.2),
-        send: 0.2,
-      });
+    // Back out of the key it is built again, quickly and more softly, and pulled in onto the clunk.
+    const slam = at('locked') - SLAM_GAP;
+    for (const [t, midi, vel] of blockRun(rng, slam - 0.7, slam - 0.012, 10)) {
+      // Rounded off: over the muffled pass a hard edge stands out as a click rather than a block.
+      const soft = filter(
+        filter(block(rng, midiHz(midi), { vel }), biquad('lowpass', 3200, 0.7)),
+        biquad('lowpass', 3200, 0.7),
+      );
+      add('sfx', soft, t, { gain: -18, pan: between(rng, -0.15, 0.15), send: 0.1 });
     }
-
-    add('outro', theClunk, at('locked'), { gain: -3 });
+    add('outro', suction(rng, slam - to), to, { gain: -8 });
+    add('outro', theClunk, at('locked'), { gain: -4 });
 
     const end = at('end-card');
     add('outro', kick(rng, { vel: 1.1, decay: 0.6, punch: 1.1 }), end, { gain: -3 });
@@ -839,7 +926,11 @@ export function render(sheet) {
   }
   const out = master(mix, { targetLufs: -14, ceilingDb: -1.7 });
   // The master's filters ring for a few milliseconds after the gate; the hushes are made exact after them.
-  for (const [from, to] of [[silenceFrom, drop]]) {
+  for (const [from, to] of [
+    [silenceFrom, drop],
+    [at('key-turn') - SLAM_GAP, at('key-turn')],
+    [at('locked') - SLAM_GAP, at('locked')],
+  ]) {
     for (let i = secs(from); i < secs(to); i++) {
       const g = i < secs(from) + secs(0.004) ? Math.cos(((i - secs(from)) / secs(0.004)) * (Math.PI / 2)) ** 2 : 0;
       out.l[i] *= g;
@@ -882,6 +973,71 @@ function shatter(rng) {
       ch[i] = Math.tanh(src[i] * env * 3) * 0.8 * Math.min(1, Math.exp(-(t - 0.1) / 0.02)) + sub[i] * 0.7;
     }
     fade(ch, 0, 0.03);
+  }
+  return out;
+}
+
+// The order a key is built in: single blocks at `rate` a second at first, then faster and faster into a run,
+// climbing through the notes of F minor 9 from F3 and settling on C6 for the last of them.
+function blockRun(rng, from, to, rate) {
+  const notes = [53, 55, 56, 60, 63, 65, 67, 68, 72, 75, 77, 79, 80, 84];
+  const run = [];
+  for (let t = from; t < to; t += 1 / (rate * (45 / rate) ** (ramp(t, from, to) ** 2.2))) {
+    const u = ramp(t, from, to);
+    run.push([
+      t + between(rng, -0.002, 0.002),
+      notes[Math.min(notes.length - 1, Math.round(u ** 0.75 * notes.length))],
+      0.85 + 0.15 * u,
+    ]);
+  }
+  return run;
+}
+
+// White running through the key from the teeth to the bow: the clunk's ring an octave up, brightening as it
+// travels across the stereo field, with paired partials a few hertz apart so it shimmers, gone in 0.4 s.
+function whiteSweep(rng) {
+  const n = secs(0.4);
+  const out = stereo(n);
+  const partials = [2374, 3460, 4748, 7244].flatMap((f) => [f - 2.5, f + 2.5]);
+  const phases = partials.map(() => rng() * TAU);
+  for (let i = 0; i < n; i++) {
+    const t = i / SR;
+    const u = i / n;
+    const centre = Math.log2(2374) + u * Math.log2(7244 / 2374);
+    let s = 0;
+    partials.forEach((f, k) => {
+      s += Math.sin(phases[k] + TAU * f * t) * Math.exp(-((Math.log2(f) - centre) ** 2) / (2 * 0.45 ** 2));
+    });
+    s *= Math.min(1, t / 0.015) * Math.sin(Math.PI * Math.min(1, u * 1.1)) ** 2 * 0.25;
+    const angle = (Math.PI / 4) * (1 + 0.5 * (2 * u - 1));
+    out.l[i] = s * Math.cos(angle) * Math.SQRT2;
+    out.r[i] = s * Math.sin(angle) * Math.SQRT2;
+  }
+  return out;
+}
+
+// The pull that brings the particles in: noise drawn up through a rising band, and a sub rising from F1 to F2,
+// both growing exponentially so that most of the rise comes in the last quarter second, then stopping dead.
+function suction(rng, dur) {
+  const n = secs(dur);
+  const out = stereo(n);
+  const tau = 0.09;
+  const grow = (t) => (Math.exp(t / tau) - 1) / (Math.exp(dur / tau) - 1);
+  const sub = new Float32Array(n);
+  let ph = 0;
+  for (let i = 0; i < n; i++) {
+    const w = grow(i / SR);
+    ph += (TAU * midiHz(29) * 2 ** w) / SR;
+    sub[i] = Math.sin(ph) * w;
+  }
+  saturate(sub, 2);
+  const shared = noise(rng, n);
+  for (const ch of [out.l, out.r]) {
+    const own = noise(rng, n);
+    for (let i = 0; i < n; i++) ch[i] = shared[i] + own[i] * (1 - grow(i / SR));
+    svf(ch, (i) => 300 * 20 ** grow(i / SR), 1.3, 'band');
+    for (let i = 0; i < n; i++) ch[i] = ch[i] * grow(i / SR) * 1.5 + sub[i] * 0.6;
+    fade(ch, 0, 0.001);
   }
   return out;
 }

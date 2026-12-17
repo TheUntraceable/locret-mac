@@ -71,9 +71,7 @@ async function openStage() {
   });
   await contents.loadURL(`${options.url}__film/`);
   const js = (code) => contents.executeJavaScript(code, true);
-  const size = await js(
-    `window.stage.init(${JSON.stringify({ format: options.format, scale: options.scale, key: options.key })})`,
-  );
+  const size = await js(`window.stage.init(${JSON.stringify({ format: options.format, scale: options.scale })})`);
   window.setContentSize(size.width, size.height + size.stamp);
   await js('window.stage.layout()');
 

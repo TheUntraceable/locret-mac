@@ -198,8 +198,16 @@ const MODES = [
   [3622, 0.04, 0.05],
 ];
 
-// The key's quarter turn: a sub thud, the strike, the metal ringing at inharmonic modes, then the latch catching
-// 42 ms later, all in a small room of its own so the same clunk can land twice unchanged.
+// The same metal ringing on after the hit, more slowly, so the key is still sounding as the push begins.
+const RING = [
+  [1187, 0.6, 0.05],
+  [1730, 0.45, 0.035],
+  [3622, 0.35, 0.02],
+];
+
+// The key reaching the end of the lock: a sub thud that drops an octave onto F1, the strike, a dense body of
+// metal modes, a hard knock on top, then the latch catching 42 ms later and a short ring, all in a small room of
+// its own so the same clunk can land twice unchanged.
 export function clunk(rng) {
   const n = secs(1.8);
   const dry = stereo(n);
@@ -207,17 +215,25 @@ export function clunk(rng) {
   const body = midiHz(41);
   const strike = filter(noise(rng, n), biquad('lowpass', 1800, 0.7));
   const latchAt = 0.042;
+  const mass = Array.from({ length: 14 }, (_, k) => [
+    380 * (k + 1) ** 0.83 * between(rng, 0.97, 1.03),
+    between(rng, 0.08, 0.18),
+  ]);
   for (const [ch, side] of [
     [dry.l, 0],
     [dry.r, 1],
   ]) {
     const phases = MODES.map(() => rng() * TAU);
+    const massPhases = mass.map(() => rng() * TAU);
     const latchNoise = filter(noise(rng, n), biquad('highpass', 2500, 0.7));
     let ph = 0;
     for (let i = 0; i < n; i++) {
       const t = i / SR;
-      ph += (TAU * root * (1 + 1.8 * Math.exp(-t / 0.03))) / SR;
-      let s = Math.sin(ph) * (0.9 * Math.exp(-t / 0.13) + 0.32 * Math.exp(-t / 0.6)) * Math.min(1, t / 0.0006);
+      ph += (TAU * root * (1 + Math.exp(-t / 0.045) + 1.8 * Math.exp(-t / 0.012))) / SR;
+      let s = Math.sin(ph) * (Math.exp(-t / 0.16) + 0.32 * Math.exp(-t / 0.6)) * Math.min(1, t / 0.0006);
+      mass.forEach(([f, tau], k) => {
+        s += 0.11 * Math.sin(TAU * f * (1 + side * 0.004) * t + massPhases[k]) * Math.exp(-t / tau);
+      });
       s += Math.sin(TAU * body * t) * 0.28 * Math.exp(-t / 0.16);
       s += strike[i] * 0.9 * Math.exp(-t / 0.011);
       MODES.forEach(([f, tau, a], k) => {
@@ -233,6 +249,16 @@ export function clunk(rng) {
       ch[i] = s;
     }
     saturate(ch, 1.6);
+    // The knock goes on after the drive so it stays sharp: on a phone, which plays none of the sub, this is the hit.
+    const knock = filter(noise(rng, secs(0.03)), biquad('highpass', 1500, 0.7));
+    for (let i = 0; i < knock.length; i++) {
+      const t = i / SR;
+      ch[i] += knock[i] * 1.4 * Math.exp(-t / 0.0022) + Math.sin(TAU * 1350 * t) * 0.5 * Math.exp(-t / 0.006);
+    }
+    for (let i = 0; i < n; i++) {
+      const t = i / SR;
+      for (const [f, tau, a] of RING) ch[i] += a * Math.sin(TAU * f * (1 + side * 0.003) * t) * Math.exp(-t / tau);
+    }
   }
   const room = reverb(dry, { rt60: 0.5, predelay: 0.004, damping: 4500, size: 0.45 });
   for (let i = 0; i < n; i++) {
@@ -315,4 +341,25 @@ export function grainWash(rng, { decay = 0.7, lo = 500, hi = 9000, len = 3 } = {
     fade(ch, 0, 0.05);
   }
   return out;
+}
+
+// A small stone or metal block seating against the one below: a pitched, quickly damped knock with two
+// inharmonic overtones, a hard edge, and a short thump of weight under it.
+export function block(rng, hz, { vel = 1 } = {}) {
+  const n = secs(0.09);
+  const out = new Float32Array(n);
+  const edge = filter(noise(rng, secs(0.004)), biquad('highpass', 2000, 0.7));
+  const weight = Math.max(hz / 4, 90);
+  const p = rng() * TAU;
+  for (let i = 0; i < n; i++) {
+    const t = i / SR;
+    out[i] =
+      Math.sin(p + TAU * hz * t) * Math.exp(-t / 0.028) +
+      0.4 * Math.sin(TAU * hz * 2.76 * t) * Math.exp(-t / 0.011) +
+      0.2 * Math.sin(TAU * hz * 5.4 * t) * Math.exp(-t / 0.005) +
+      0.6 * Math.sin(TAU * weight * t) * Math.exp(-t / 0.02) +
+      (i < edge.length ? edge[i] * 1.2 * Math.exp(-t / 0.0007) : 0);
+    out[i] *= Math.min(1, t / 0.0003) * vel;
+  }
+  return fade(out, 0, 0.01);
 }

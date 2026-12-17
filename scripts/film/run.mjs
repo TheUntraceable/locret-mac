@@ -4,7 +4,6 @@
 //   node scripts/film/run.mjs                          the 4K master and the 1080p cut, in chunks, resumable
 //   node scripts/film/run.mjs --preview --from 5 --to 10 [--fps 30] [--scale 0.5]
 //   node scripts/film/run.mjs --stills 0,2.5,7.25 [--scale 1]
-//   [--key gather|survive]                            how the print's particles become the key
 //
 // Dev only: it serves src/renderer through Vite with the project's renderer config, as the screenshots do.
 import { spawn } from 'node:child_process';
@@ -27,7 +26,6 @@ const { values } = parseArgs({
     preview: { type: 'boolean', default: false },
     name: { type: 'string', default: 'preview' },
     format: { type: 'string', default: 'landscape' },
-    key: { type: 'string', default: 'gather' },
   },
 });
 const out = resolve(values.out);
@@ -44,7 +42,6 @@ const options = {
   scale: Number(values.scale ?? (mode === 'master' ? 2 : mode === 'stills' ? 1 : 0.5)),
   stills: values.stills?.split(',').map(Number) ?? [],
   name: values.name,
-  key: values.key,
 };
 
 const TYPES = { '.png': 'image/png', '.json': 'application/json' };

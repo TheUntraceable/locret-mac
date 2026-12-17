@@ -183,13 +183,8 @@ const frameOf = (t) => (t - T.obliterate[0]) / FRAME;
 const front = (n) => (n <= 2 ? 0 : (1 - 2 ** (-4 * Math.min(1, (n - 2) / 7))) / (1 - 2 ** -4));
 
 export class Mark {
-  /**
-   * `keep(x, y)`, when given, is the shape that survives: what of the print lies in it stays where it is
-   * and everything else is blasted out past the lens, leaving no static.
-   */
-  constructor(format, keep = null) {
+  constructor(format) {
     this.format = format;
-    this.keep = keep;
     this.strokes = drawing();
     this.field = buildField(this.strokes);
     this.touches = touchPoints(this.strokes, this.field.lengths);
@@ -296,7 +291,7 @@ export class Mark {
           throw: 20 + 120 * hash2(key, 11),
           distance: 0,
           weight: 0,
-          breaks: 4.5 + 3 * hash2(key, 29),
+          breaks: 3 + 2 * hash2(key, 29),
           large: hash2(key, 19) < 0.035,
         });
       }
@@ -324,9 +319,8 @@ export class Mark {
           const x = (cx + 0.5) * GRAIN;
           const y = (cy + 0.5) * GRAIN;
           const kind = h(1);
-          const kept = Boolean(this.keep?.(x, y));
-          const lens = !kept && (this.keep !== null || h(2) < 0.12);
-          const deep = !lens && !kept && h(2) > 0.7;
+          const lens = h(2) < 0.12;
+          const deep = !lens && h(2) > 0.7;
           // Into the distance: a straight line to a point spread evenly over the frame.
           const radius = h(10) ** 0.8;
           const target = [
@@ -334,7 +328,7 @@ export class Mark {
             format.height * (0.5 + 0.52 * radius * Math.sin(2 * Math.PI * h(11))) - y,
           ];
           const away = Math.atan2(y - centre[1], x - centre[0]);
-          if (!lens && !deep && !kept) segment.weight++;
+          if (!lens && !deep) segment.weight++;
           grains.push({
             x,
             y,
@@ -343,14 +337,10 @@ export class Mark {
             spin: (h(3) - 0.5) * 1.6,
             reach: 0.55 + 0.9 * h(4),
             distance: deep ? Math.hypot(...target) : 0,
-            leaves: deep ? 2 : segment.breaks - 2 * h(5) ** 3,
+            leaves: deep ? 2 : segment.breaks - 1.5 * h(5) ** 3,
             side: sizeOf(kind, h(6), deep),
             deep,
             lens,
-            kept,
-            near: this.keep ? 3 + 7 * h(12) : 14,
-            off: h(7) < 0.25 ? 6 + 3 * h(8) : Number.POSITIVE_INFINITY,
-            hops: h(9) < 1 / 3,
             seed: cx * 7919 + cy + copy * 104729,
           });
         }
@@ -419,7 +409,6 @@ export class Mark {
    */
   grainAt(grain, n) {
     const { segment } = grain;
-    if (grain.kept) return { x: grain.x, y: grain.y, speed: 0, side: 3 };
     if (grain.lens) {
       const pass = clamp01((n - 1.5) / 3) ** 1.2;
       const d = Mark.travel(segment, Math.min(n, 2)) + 1700 * pass;
@@ -427,7 +416,7 @@ export class Mark {
         x: grain.x + grain.dir[0] * d,
         y: grain.y + grain.dir[1] * d,
         speed: 500,
-        side: mix(grain.side, grain.near, pass),
+        side: mix(grain.side, 6, pass),
       };
     }
     const place = (m) => {
@@ -444,45 +433,41 @@ export class Mark {
     return { x, y, speed: Math.hypot(x - px, y - py), side: n < grain.leaves ? GRAIN : grain.side };
   }
 
-  /** The obliteration at t into `raster`: the fast front bright, what has slowed or stopped behind it darker. */
+  /** The obliteration at t into `raster`: the fast front bright, what has slowed behind it darker. */
   drawBreakUp(raster, t, gone = () => false) {
-    this.pieces ??= this.breakUp();
     const n = frameOf(t);
-    for (const grain of this.pieces.grains) {
-      if (n >= grain.off || gone(grain)) continue;
+    for (const grain of this.grains()) {
+      if (gone(grain)) continue;
       const at = this.grainAt(grain, n);
-      const [x, y] = this.hop(grain, at, n);
-      const shade = grain.kept ? 1 : grain.deep ? 0.68 : 0.64 + 0.36 * Math.min(1, at.speed / 30);
+      const shade = grain.deep ? 0.68 : 0.64 + 0.36 * Math.min(1, at.speed / 30);
       const rgb = [RED[0] * shade, RED[1] * shade, RED[2] * shade];
       // The fastest, early on, drawn a little long along their way.
       const reach = n < 5.5 && !grain.deep ? Math.min(at.side * 3, at.speed * 0.04) : 0;
       if (reach > 2) {
         const dir = grain.lens || n >= grain.leaves ? grain.dir : grain.segment.out;
-        raster.bar(x - (dir[0] * reach) / 2, y - (dir[1] * reach) / 2, dir[0], dir[1], at.side + reach, at.side, rgb);
-      } else raster.square(x, y, at.side, rgb);
+        raster.bar(
+          at.x - (dir[0] * reach) / 2,
+          at.y - (dir[1] * reach) / 2,
+          dir[0],
+          dir[1],
+          at.side + reach,
+          at.side,
+          rgb,
+        );
+      } else raster.square(at.x, at.y, at.side, rgb);
     }
     for (const piece of this.pieces.large) this.drawLarge(raster, piece, n);
   }
 
-  /** Grains that have left their segment and slowed jump about on a 2 px grid each frame: the static's churn. */
-  hop(grain, at, n) {
-    const whole = Math.floor(n);
-    if (grain.kept) {
-      return [
-        at.x + Math.round((hash2(grain.seed, whole) - 0.5) * 2) * 3,
-        at.y + Math.round((hash2(grain.seed + 1, whole * 3) - 0.5) * 2) * 3,
-      ];
-    }
-    if (!grain.hops || n < grain.leaves || at.speed > 6) return [at.x, at.y];
-    return [
-      at.x + Math.round((hash2(grain.seed, whole) - 0.5) * 12) * 2,
-      at.y + Math.round((hash2(grain.seed + 1, whole * 3) - 0.5) * 12) * 2,
-    ];
+  /** Every grain the print breaks into. */
+  grains() {
+    this.pieces ??= this.breakUp();
+    return this.pieces.grains;
   }
 
-  /** A large piece of a stroke coming at the lens, frames 1 to 6: growing as it nears, gone off the frame. */
+  /** A large piece of a stroke coming at the lens, frames 1 to 5: growing as it nears, gone off the frame. */
   drawLarge(raster, piece, n) {
-    if (n < 1 || n > 7) return;
+    if (n < 1 || n > 5) return;
     const grow = 1 + 1.6 * clamp01((n - 1) / 5) ** 1.5;
     const away = [piece.middle[0] - this.centre[0], piece.middle[1] - this.centre[1]];
     const distance = Math.hypot(...away) || 1;
@@ -491,34 +476,14 @@ export class Mark {
     const y = this.centre[1] + away[1] * grow + (away[1] / distance) * go;
     raster.bar(x, y, piece.tangent[0], piece.tangent[1], piece.length * grow, piece.thickness * grow, RED);
   }
-
-  /** The static as it stands at t: where each grain that is left is, and how big. */
-  staticAt(t) {
-    this.pieces ??= this.breakUp();
-    const out = [];
-    for (const grain of this.pieces.grains) {
-      const at = this.staticOf(grain, t);
-      if (at) out.push({ grain, ...at });
-    }
-    return out;
-  }
-
-  /** Where one grain of the static is at t, or null if it is not part of it. */
-  staticOf(grain, t) {
-    const n = frameOf(t);
-    if (grain.lens || n >= grain.off) return null;
-    const at = this.grainAt(grain, n);
-    const [x, y] = this.hop(grain, at, n);
-    return { x, y, side: at.side };
-  }
 }
 
-/** A grain's size from two draws: mostly fine, some chunks, a few large; those going far are never large. */
+/** A grain's size from two draws: mostly fine, some coarser, none larger than a few px. */
 function sizeOf(kind, spread, deep) {
-  if (deep) return kind < 0.6 ? 2 : kind < 0.9 ? 3 : 4 + 2 * spread;
+  if (deep) return kind < 0.6 ? 2 : 3;
   if (kind < 0.5) return 2;
-  if (kind < 0.78) return 3;
-  return kind < 0.93 ? 4 + 2 * spread : 8 + 6 * spread;
+  if (kind < 0.8) return 3;
+  return 4 + 2 * spread;
 }
 
 const segmentThrow = (segment, n) => segment.throw * easeOut(clamp01(n / 2));
