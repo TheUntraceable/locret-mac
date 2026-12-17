@@ -1,6 +1,6 @@
 // The lock screen's key (src/renderer/src/components/key-scene.ts): the same signed distance field, pose,
-// light and dither, but evaluated once per grain cell, at the cell's centre, into a texture with one texel
-// per cell. Drawn back with nearest sampling it is the key; read back it is where each grain sits, which is
+// light and dither, exposed brighter, but evaluated once per grain cell, at the cell's centre, into a texture
+// with one texel per cell. Drawn back with nearest sampling it is the key; read back it is where each grain sits, which is
 // what lets the particles take over from the shader, and give back to it, without a visible seam.
 export const KEY_FRAGMENT = `#version 300 es
 precision highp float;
@@ -13,6 +13,7 @@ uniform float uTime;
 uniform float uGrain;
 uniform vec3 uPose;
 uniform float uLight;
+uniform float uExposure;
 out vec4 outColor;
 
 const mat2 SET = mat2(0.8525, -0.5227, 0.5227, 0.8525);
@@ -119,8 +120,11 @@ void main() {
   float shade = 0.05 + 0.7 * max(dot(n, key), 0.0) + 0.12 * max(dot(n, fill), 0.0)
     + 0.25 * pow(1.0 - max(dot(n, -rd), 0.0), 3.0);
   shade = pow(clamp(shade * (0.85 + 0.5 * light), 0.0, 1.0), 1.7);
-  float grain = step(hash(cellId + uGrain * 7.31), shade);
-  float value = mix(0.05, 1.0, grain) * (0.22 + 0.78 * shade);
+  // Exposed up from the lock screen's, so the key holds its own next to the white print.
+  shade = clamp(shade * uExposure, 0.0, 1.0);
+  // Never every cell lit, so a face square to the light keeps its grain, as the grain's own key does.
+  float grain = step(hash(cellId + uGrain * 7.31), min(shade, 0.78));
+  float value = mix(0.05, 1.0, grain) * (0.5 + 0.5 * shade);
   outColor = vec4(value, pos.z, shade, 1.0);
 }
 `;

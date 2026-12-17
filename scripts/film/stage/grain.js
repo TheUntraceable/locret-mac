@@ -1,30 +1,29 @@
-import { span } from './camera.js';
+import { smooth, span } from './camera.js';
 import {
-  buildPages,
-  buildVolume,
+  diveTime,
   grainCamera,
   grainSeed,
-  grainsFromKey,
   keyPlacement,
-  keyPose,
   keyTime,
   PAGE_LINES,
   pairGather,
   prepareAppParticles,
-  prepareDiveGrains,
+  SIGNS,
   STRIDE,
   writeDive,
   writeGather,
-  writePages,
   writePrint,
+  writeTunnel,
 } from './choreo.js';
 import { fingerprint } from './fingerprint.js';
+import { buildTunnel } from './flight.js';
 import { ATLAS, glyphAtlas, pageAtlas } from './glyphs.js';
 import { KEY_FRAGMENT } from './key.js';
+import { keyCloud, keyPose } from './keycloud.js';
 import { T } from './shots.js';
 
 const INK = [252 / 255, 252 / 255, 252 / 255];
-// Half a frame: the streaks of a 180° shutter.
+// Half a frame: the streaks of a 180° shutter; under the key, a quarter, so its teeth stay teeth.
 const SHUTTER = 0.5 / 60;
 const MAX_PARTICLES = 160_000;
 const TILE = 8;
@@ -91,9 +90,10 @@ layout(location = 2) in vec3 aAxisV;
 layout(location = 3) in vec4 aParams;
 layout(location = 4) in float aMix;
 layout(location = 5) in vec4 aRect;
-layout(location = 6) in float aChars;
 uniform vec3 uEye;
 uniform mat3 uView;
+uniform vec3 uEyeNext;
+uniform mat3 uViewNext;
 uniform float uFocal;
 uniform vec2 uFrame;
 uniform vec2 uShift;
@@ -101,12 +101,14 @@ out vec2 vUv;
 flat out vec4 vParams;
 flat out float vMix;
 flat out vec4 vRect;
-flat out float vChars;
 flat out vec2 vSize;
 void main() {
   vec2 corner = vec2((gl_VertexID & 1) == 0 ? -1.0 : 1.0, (gl_VertexID & 2) == 0 ? -1.0 : 1.0);
   vec3 world = aCenter + corner.x * aAxisU + corner.y * aAxisV;
-  vec3 view = uView * (world - uEye);
+  // Each particle sees the camera at its own moment between this shutter sample and the next, so the
+  // samples smear into one streak instead of stacking up as copies.
+  float h = fract(sin(float(gl_InstanceID) * 12.9898) * 43758.5453);
+  vec3 view = (uView + (uViewNext - uView) * h) * (world - mix(uEye, uEyeNext, h));
   float depth = -view.z;
   vec2 screen = uFrame * 0.5 + view.xy * uFocal / depth + uShift;
   vec2 ndc = vec2(screen.x / uFrame.x * 2.0 - 1.0, 1.0 - screen.y / uFrame.y * 2.0);
@@ -115,7 +117,6 @@ void main() {
   vParams = aParams;
   vMix = aMix;
   vRect = aRect;
-  vChars = aChars;
   vSize = vec2(length(aAxisU), length(aAxisV)) * 2.0;
 }`;
 
@@ -125,7 +126,6 @@ in vec2 vUv;
 flat in vec4 vParams;
 flat in float vMix;
 flat in vec4 vRect;
-flat in float vChars;
 flat in vec2 vSize;
 uniform sampler2D uAtlas;
 uniform sampler2D uDiff;
@@ -159,14 +159,17 @@ void main() {
   } else if (mode < 1.5) {
     color = uInk * value * glyphAt(glyph, vUv);
   } else if (mode < 2.5) {
-    float k = floor(vUv.x * vChars);
-    float front = flip * (vChars + 2.0) - 1.0;
+    // Ciphertext in cells of the mono face's own shape, filling the line's height whatever its text, so a
+    // line reads as solid as the plaintext it turns into.
+    float cells = max(1.0, floor(vSize.x / (vSize.y * CELL_ASPECT * 0.92)));
+    float k = floor(vUv.x * cells);
+    float front = flip * (cells + 2.0) - 1.0;
     if (k < front - 0.5) {
       color = texture(uDiff, mix(vRect.xy, vRect.zw, vUv)).rgb * value;
     } else {
-      float aspect = (vSize.x / vChars) / vSize.y;
-      float h = min(0.82, aspect / CELL_ASPECT);
-      vec2 local = vec2((fract(vUv.x * vChars) - 0.5) * aspect / (CELL_ASPECT * h) + 0.5, (vUv.y - 0.5) / h + 0.5);
+      float aspect = (vSize.x / cells) / vSize.y;
+      float h = 0.78;
+      vec2 local = vec2((fract(vUv.x * cells) - 0.5) * aspect / (CELL_ASPECT * h) + 0.5, (vUv.y - 0.5) / h + 0.5);
       float churn = k < front + 1.5 && flip > 0.0 ? floor(uTime * 30.0) : 0.0;
       float index = floor(hash(glyph + k * 7.0, churn) * 64.0);
       color = uInk * 0.85 * value * glyphAt(index, local);
@@ -179,13 +182,19 @@ void main() {
   outColor = vec4(color * uWeight, 1.0);
 }`;
 
+// uBand clears the strip a caption sits in, softly, so nothing moves behind its words.
 const RESOLVE = `#version 300 es
 precision highp float;
 uniform sampler2D uAccum;
-uniform float uFade;
+uniform float uBand;
+uniform vec2 uBandRange;
+uniform float uScale;
+uniform float uHeight;
 out vec4 outColor;
 void main() {
-  outColor = vec4(clamp(texelFetch(uAccum, ivec2(gl_FragCoord.xy), 0).rgb, 0.0, 1.0) * uFade, 1.0);
+  float y = (uHeight - gl_FragCoord.y) / uScale;
+  float clear = 1.0 - 0.97 * uBand * smoothstep(uBandRange.x, uBandRange.y, y);
+  outColor = vec4(clamp(texelFetch(uAccum, ivec2(gl_FragCoord.xy), 0).rgb, 0.0, 1.0) * clear, 1.0);
 }`;
 
 export class Grain {
@@ -241,7 +250,6 @@ export class Grain {
       [3, 4, 9],
       [4, 1, 13],
       [5, 4, 14],
-      [6, 1, 18],
     ];
     for (const [location, size, offset] of layout) {
       gl.enableVertexAttribArray(location);
@@ -261,7 +269,8 @@ export class Grain {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     this.empty = this.floatTexture(1, 1, new Float32Array(4));
-    const pages = await pageAtlas(PAGE_LINES);
+    const signWords = SIGNS.map(([, text]) => text.split(' '));
+    const pages = await pageAtlas([...PAGE_LINES, ...signWords.flat()]);
     this.pageTexture = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, this.pageTexture);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
@@ -271,14 +280,15 @@ export class Grain {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    this.pages = buildPages(format, pages.rows);
-
+    let next = PAGE_LINES.length;
+    const signs = SIGNS.map(([at], index) => ({ at, words: signWords[index].map(() => pages.rows[next++]) }));
+    this.tunnel = buildTunnel(format, pages.rows.slice(0, PAGE_LINES.length), signs);
     this.print = fingerprint(format);
-    const gatherAt = T.regroup[1];
-    const keyGrains = grainsFromKey(format, grainCamera(format, gatherAt), this.readKey(gatherAt));
-    this.pairs = pairGather(format, this.print, keyGrains);
-    this.diveGrains = prepareDiveGrains(grainsFromKey(format, grainCamera(format, T.dive[0]), this.readKey(T.dive[0])));
-    this.volume = buildVolume();
+    this.cloud = keyCloud(format);
+    this.gather = pairGather(format, this.print, this.cloud);
+    console.log(
+      `film: ${this.print.length} print grains, ${this.cloud.grains.length} key grains, ${this.tunnel.lines.length} tunnel lines`,
+    );
   }
 
   program(vertexSource, fragmentSource) {
@@ -368,17 +378,9 @@ export class Grain {
       uGrain: grainSeed(frame),
       uPose: keyPose(t),
       uLight: 1,
+      uExposure: 2.5,
     });
     gl.drawArrays(gl.TRIANGLES, 0, 3);
-  }
-
-  readKey(t) {
-    const { gl } = this;
-    this.renderKey(t);
-    const cells = new Float32Array(this.columns * this.rows * 4);
-    gl.readPixels(0, 0, this.columns, this.rows, gl.RGBA, gl.FLOAT, cells);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    return { cells, columns: this.columns, rows: this.rows };
   }
 
   hasApp(name) {
@@ -425,7 +427,7 @@ export class Grain {
             for (let c = 0; c < 3; c++) under[(y * width + x) * 4 + c] += diff[(y * width + x) * 4 + c];
         continue;
       }
-      pieces.push(piece('word', x0, y0, x1, y1, { chars: [...word.text].length }));
+      pieces.push(piece('word', x0, y0, x1, y1));
     }
     const tile = Math.round(TILE * scale);
     for (let y0 = 0; y0 < height; y0 += tile) {
@@ -459,9 +461,8 @@ export class Grain {
     this.apps.set(name, {
       diff: this.floatTexture(width, height, diff),
       under: this.floatTexture(width, height, under),
-      app: prepareAppParticles(format, pieces),
-      grains: this.diveGrains,
-      volume: this.volume,
+      app: prepareAppParticles(format, pieces, this.tunnel),
+      tunnel: this.tunnel,
     });
     gl.bindTexture(gl.TEXTURE_2D, null);
     console.log(`film: ${name}: ${pieces.length} pieces from ${words.length} words`);
@@ -471,7 +472,7 @@ export class Grain {
     this.canvas.style.visibility = 'hidden';
   }
 
-  draw(t, phase) {
+  draw(t, phase, band) {
     if (phase.app) {
       this.hide();
       return;
@@ -483,24 +484,36 @@ export class Grain {
     gl.clearColor(0, 0, 0, 1);
     gl.clear(gl.COLOR_BUFFER_BIT);
     const samples = this.samplesAt(t);
-    for (let i = 0; i < samples; i++) this.drawAt(t - (SHUTTER * i) / samples, 1 / samples, t);
+    const tau = diveTime(t);
+    const under = smooth(span(tau, 5.7, 5.85)) * (1 - smooth(span(tau, 6.45, 6.6)));
+    const step = (SHUTTER * (1 - 0.5 * under)) / samples;
+    for (let i = 0; i < samples; i++) this.drawAt(t - step * i, 1 / samples, t, t - step * (i + 1));
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
     gl.disable(gl.BLEND);
-    this.bind('resolve', { uAccum: this.accum.texture, uFade: 1 });
+    this.bind('resolve', {
+      uAccum: this.accum.texture,
+      uBand: band.strength,
+      uBandRange: band.range,
+      uScale: this.scale,
+      uHeight: this.canvas.height,
+    });
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
   samplesAt(t) {
-    if ((t > T.dive[0] && t < T.drop) || (t > T.implode[0] && t < T.implode[1])) return 10;
+    // Fastest through the ciphertext, both ways; streaks there are longest.
+    if ((t > 6.5 && t < 9.2) || (t > T.implode[0] + 0.15 && t < T.implode[1] - 0.4)) return 28;
+    if ((t > T.dive[0] && t < T.drop) || (t > T.implode[0] && t < T.implode[1])) return 14;
     if (t > T.regroup[0] && t < T.regroup[1] + 0.05) return 6;
     return 1;
   }
 
   /** One shutter sample at t; the grain's dither follows the frame, or blur would average it to grey. */
-  drawAt(t, weight, frame) {
+  drawAt(t, weight, frame, next) {
     const { gl, format, scale } = this;
     const camera = grainCamera(format, t);
+    const following = grainCamera(format, next);
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.accum.framebuffer);
     gl.viewport(0, 0, this.accum.width, this.accum.height);
     gl.enable(gl.BLEND);
@@ -527,7 +540,7 @@ export class Grain {
       });
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
-    const shaderKey = (t >= T.regroup[1] && t < T.dive[0]) || t >= T.implode[1];
+    const shaderKey = t >= T.implode[1];
     if (shaderKey) {
       gl.disable(gl.BLEND);
       this.renderKey(t, frame);
@@ -549,17 +562,33 @@ export class Grain {
     let count;
     let textures = { uDiff: this.empty, uUnder: this.empty };
     if (t < T.regroup[0]) count = writePrint(format, t, this.print, this.instances);
-    else if (t < T.regroup[1]) count = writeGather(format, t, this.pairs, this.instances);
+    else if (t < T.dive[0]) count = writeGather(format, t, this.gather, this.cloud, this.instances);
     else {
       const scene = this.apps.get(t < T.drop ? 'arrive' : 'depart');
       if (!scene) return;
-      count = writeDive(format, t, scene, this.instances);
+      count = writeDive(format, t, scene, this.cloud, this.instances);
       textures = { uDiff: scene.diff, uUnder: scene.under };
     }
-    this.drawParticles(count, { ...view, uView: camera.rot, uAtlas: this.atlas, ...textures, uTime: t });
-    if (t >= T.regroup[1]) {
-      const lines = writePages(format, t, this.pages, this.instances);
-      this.drawParticles(lines, { ...view, uView: camera.rot, uAtlas: this.atlas, uDiff: this.pageTexture, uTime: t });
+    this.drawParticles(count, {
+      ...view,
+      uView: camera.rot,
+      uEyeNext: following.pos,
+      uViewNext: following.rot,
+      uAtlas: this.atlas,
+      ...textures,
+      uTime: t,
+    });
+    if (t >= T.dive[0]) {
+      const lines = writeTunnel(format, t, this.tunnel, this.instances);
+      this.drawParticles(lines, {
+        ...view,
+        uView: camera.rot,
+        uEyeNext: following.pos,
+        uViewNext: following.rot,
+        uAtlas: this.atlas,
+        uDiff: this.pageTexture,
+        uTime: t,
+      });
     }
   }
 
@@ -578,7 +607,7 @@ export class Grain {
 function latticeStrength(t) {
   if (t < T.dive[0]) return 1;
   if (t < T.drop) return 1 - span(t, T.dive[0] + 0.1, 6.3);
-  return span(t, T.implode[1] - 0.5, T.implode[1]) * (1 - span(t, 35.9, 36.9));
+  return span(t, T.implode[1] - 0.5, T.implode[1]) * (1 - span(t, T.fade[0], T.fade[1]));
 }
 
 function transpose(r) {

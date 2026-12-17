@@ -2,60 +2,92 @@
 // for the same shots, not new code. Positions are world px (origin at the frame's centre, y down) unless
 // they say otherwise; framings are in the app's own CSS px.
 
-const full = { center: [640, 360], zoom: 1 };
-const float = { center: [640, 360], zoom: 0.54, at: [0.715, 0.5], tilt: [-0.2, 0.05, 0] };
-const composer = { center: [768, 360], zoom: 1.6, at: [0.5, 0.45] };
+import { punch } from './camera.js';
 
+const full = { center: [480, 300], zoom: 1 };
+// The whole window, as large as the picture area holds it.
+const whole = { rect: [0, 0, 960, 600] };
+// Blocks of the window, each shown alone, its edges in the gaps round it (app CSS px, as laid out at the
+// shot's time).
+const block = (rect) => ({ rect, clip: [rect] });
+const composer = block([100, 207, 860, 376]);
+const letter = block([104, 98, 856, 462]);
+const recalled = block([104, 141, 856, 343]);
+const ending = { ...block([104, 212, 856, 462]), below: 140 };
+// The sealed header over a block below it, leaving out what lies between, half under the header.
+const underHeader = (rect) => ({
+  rect: [80, 0, 878, rect[3]],
+  clip: [[80, 0, 878, 52], rect],
+});
+const sealedClosed = underHeader([270, 150, 690, 435]);
+const sealedLetter = underHeader([104, 128, 856, 462]);
+const chainTop = block([515, 159, 925, 431]);
+const chainEnd = block([515, 347, 925, 590]);
 export const FORMATS = {
   landscape: {
     width: 1920,
     height: 1080,
     focal: 1200,
-    window: { width: 1280, height: 720 },
+    window: { width: 960, height: 600 },
     grain: 4,
     print: { center: [0, -36], height: 820 },
     key: { center: [0, -24], unit: 228, aim: [0, 0] },
     lattice: { cell: 18, depth: -90, radius: 820 },
-    caption: { size: 68, baseline: 0.9, x: 0.5, align: 'center', maxWidth: 1500 },
-    title: { x: 0.06, y: 0.46, size: 132, tagline: 38, width: 640 },
-    end: { key: [0, -150], keyUnit: 150, title: 0.66, size: 104, tagline: 36 },
-    wifi: { size: 84 },
+    // baseline: where the line ends when no app shot places it; band: the frame rows over which the dive's
+    // grain dims above it; gap: between an app shot's block and it.
+    caption: { size: 76, line: 1.1, baseline: 0.9, x: 0.5, maxWidth: 1600, band: [760, 840], gap: 40 },
+    // clear: the frame columns over which the window's left edge comes back in behind the name.
+    title: { x: 0.045, y: 0.47, size: 260, tagline: 44, width: 900, clear: [800, 880] },
+    // speed: CSS px a second the sound travels out from the middle.
+    voice: { gap: 8, width: 1240, height: 132, cell: 6, speed: 1500 },
+    end: { key: [0, -150], keyUnit: 150, title: 0.64, size: 150, tagline: 40 },
+    wifi: { size: 76, gap: 22 },
+    // Where app shots and their captions are composed, with a margin all round.
+    area: [64, 28, 1856, 1052],
     shots: {
       recruiter: [
         [10, full],
-        [10.75, float],
-        [11.9, { ...float, zoom: 0.57, tilt: [-0.15, 0.04, 0] }],
-        [12.7, composer],
-        [14.9, { ...composer, zoom: 1.66 }],
-        // The reply's last line stays above the caption while it streams.
-        [15, { center: [768, 150], zoom: 1.75, at: [0.5, 0.42] }],
-        [15.9, { center: [768, 170], zoom: 1.74, at: [0.5, 0.42] }],
-        [16.4, { center: [768, 268], zoom: 1.72, at: [0.5, 0.42] }],
-        [17.5, { center: [768, 372], zoom: 1.68, at: [0.5, 0.42] }],
-        [20, { center: [768, 386], zoom: 1.66, at: [0.5, 0.42] }],
+        // The drop: thrown back on the beat to the right of the frame, leaving the left to the name.
+        [11.9, { center: [480, 300], zoom: 0.74, at: [0.845, 0.5], tilt: [-0.12, 0.03, 0] }, punch],
+        // Cut on the beat to the composer, with the line above it, as the prompt is typed.
+        [12, { ...composer, drift: 0.96 }],
+        [15, composer],
+        [15, { ...whole, drift: 0.97 }],
+        [18, whole],
+        // In on the reply as a whole letter, from its greeting to its buttons.
+        [18, { ...letter, drift: 0.92 }],
+        [20, letter],
       ],
       dinner: [
-        [20, { center: [768, 190], zoom: 1.74, at: [0.5, 0.42] }],
-        [22, { center: [768, 235], zoom: 1.7, at: [0.5, 0.42] }],
+        // What it recalled, and the reply starting from it.
+        [20, { ...recalled, drift: 0.96 }],
+        [22, recalled],
       ],
       search: [
-        [22, { center: [640, 170], zoom: 1.85, at: [0.5, 0.4] }],
-        [24, { center: [640, 185], zoom: 1.92, at: [0.5, 0.4] }],
+        [22, { rect: [150, 62, 810, 354], clip: [[160, 72, 800, 344]], drift: 0.97 }],
+        [24, { rect: [150, 62, 810, 354], clip: [[160, 72, 800, 344]] }],
       ],
       voice: [
-        [24, { center: [740, 455], zoom: 1.8, at: [0.5, 0.45] }],
-        [26, { center: [640, 520], zoom: 2.4, at: [0.5, 0.45] }],
+        // The end of the reply and the button reading it, which becomes Stop, above the voice.
+        [24, { ...ending, drift: 0.97 }],
+        [26, ending],
       ],
       sealed: [
-        [26, { center: [768, 320], zoom: 2.0, at: [0.5, 0.4] }],
-        [26.8, { center: [768, 330], zoom: 2.08, at: [0.5, 0.4] }],
-        [27.25, { center: [740, 236], zoom: 1.36, at: [0.5, 0.42] }],
-        [28, { center: [740, 246], zoom: 1.4, at: [0.5, 0.42] }],
+        // Closed, waiting for Touch ID; then cut, as it opens, to the letter in it.
+        [26, { ...sealedClosed, drift: 0.97 }],
+        [27, sealedClosed],
+        [27, { ...sealedLetter, drift: 0.97 }],
+        [28, sealedLetter],
       ],
       security: [
-        [28, { center: [790, 190], zoom: 2.25, at: [0.5, 0.42] }],
-        [30.2, { center: [790, 430], zoom: 2.25, at: [0.5, 0.42] }],
-        [30.85, { center: [560, 420], zoom: 1.25 }],
+        // The key chain in two parts, cut on the beat, whole steps inside the card, then the whole window
+        // for the lock.
+        [28, { ...chainTop, drift: 0.96 }],
+        [29.3, chainTop],
+        [29.3, { ...chainEnd, drift: 0.97 }],
+        [30.1, chainEnd],
+        [30.1, whole],
+        [30.85, whole],
         [31.2, full],
       ],
     },

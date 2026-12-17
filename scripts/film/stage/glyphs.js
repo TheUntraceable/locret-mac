@@ -26,11 +26,11 @@ export async function glyphAtlas() {
   return canvas;
 }
 
-/** Lines of the sample chats as they read once decrypted, in the app's serif, one row each. */
+/** Lines of the sample chats as they read once decrypted, one row each. */
 export async function pageAtlas(lines) {
   const size = 44;
   const row = Math.round(size * 1.5);
-  const font = `400 ${size}px "Source Serif 4 Variable"`;
+  const font = `500 ${size}px "Inter Variable"`;
   await document.fonts.load(font);
   const canvas = document.createElement('canvas');
   const context = canvas.getContext('2d');
@@ -46,7 +46,6 @@ export async function pageAtlas(lines) {
     return {
       rect: [0, (index * row) / canvas.height, width / canvas.width, ((index + 1) * row) / canvas.height],
       aspect: width / row,
-      chars: [...line].length,
     };
   });
   return { canvas, rows };

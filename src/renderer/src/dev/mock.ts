@@ -1394,7 +1394,13 @@ export async function installMock(params: URLSearchParams): Promise<void> {
           }
         }
       }
-      return { query, chats: chatHits, messages: [...hits.values()].slice(0, limit) };
+      // Best first and, among equals, the newest, as main ranks them.
+      const ranked = [...hits.values()].sort(
+        (x, y) =>
+          y.score - x.score ||
+          (messages.get(y.messageId)?.createdAt ?? 0) - (messages.get(x.messageId)?.createdAt ?? 0),
+      );
+      return { query, chats: chatHits, messages: ranked.slice(0, limit) };
     },
     'search:status': () => search,
 

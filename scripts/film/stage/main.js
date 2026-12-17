@@ -1,11 +1,10 @@
 import '@fontsource-variable/inter';
-import '@fontsource-variable/source-serif-4/opsz.css';
-import { cssTransform, project } from './camera.js';
+import { cssTransform, project, span } from './camera.js';
 import { FORMATS } from './format.js';
 import { Grain } from './grain.js';
 import { Overlay } from './overlay.js';
 import { SCENES, Scene } from './scenes.js';
-import { appCamera, fillCamera, phaseAt } from './shots.js';
+import { appFraming, fillCamera, framingCamera, phaseAt, T } from './shots.js';
 
 const realFrame = () => new Promise((resolve) => requestAnimationFrame(resolve));
 
@@ -29,12 +28,16 @@ function planeOf() {
 }
 
 function createView(host) {
+  // The frame holds still while the shift and depth move, so the caption's strip stays where captions are.
+  const frame = document.createElement('div');
+  frame.className = 'frame';
   const shift = document.createElement('div');
   shift.className = 'shift';
+  frame.append(shift);
   const depth = document.createElement('div');
   depth.className = 'depth';
   shift.append(depth);
-  host.append(shift);
+  host.append(frame);
   const cameras = new Map();
   return {
     host: depth,
@@ -46,6 +49,11 @@ function createView(host) {
       depth.style.perspective = perspective ? `${used.focal}px` : 'none';
       shift.style.transform = `translate(${offset[0]}px, ${offset[1]}px)`;
     },
+    clear({ strength, range: [from, to], side }) {
+      const below = `linear-gradient(#000 ${from}px, rgb(0 0 0 / ${1 - strength}) ${to}px)`;
+      const left = `linear-gradient(to right, rgb(0 0 0 / ${1 - side.strength}) ${side.range[0]}px, #000 ${side.range[1]}px)`;
+      frame.style.maskImage = strength > 0 || side.strength > 0 ? `${below}, ${left}` : 'none';
+    },
     toScreen(scene, u, v) {
       const camera = cameras.get(scene) ?? fillCamera(format);
       const plane = planeOf();
@@ -53,6 +61,11 @@ function createView(host) {
       return project(camera, world, format.width, format.height);
     },
   };
+}
+
+function roundedRect([x0, y0, x1, y1]) {
+  const r = Math.min(10, (x1 - x0) / 2, (y1 - y0) / 2);
+  return `M${x0 + r} ${y0}H${x1 - r}A${r} ${r} 0 0 1 ${x1} ${y0 + r}V${y1 - r}A${r} ${r} 0 0 1 ${x1 - r} ${y1}H${x0 + r}A${r} ${r} 0 0 1 ${x0} ${y1 - r}V${y0 + r}A${r} ${r} 0 0 1 ${x0 + r} ${y0}Z`;
 }
 
 function sceneAt(t) {
@@ -74,16 +87,17 @@ async function* prepare(t) {
   const cursor = overlay.cursorAt(scene, t);
   if (cursor) {
     scene.iframe.style.pointerEvents = 'auto';
-    view.place(scene, appCamera(format, scene, t));
+    view.place(scene, framingCamera(format, appFraming(format, scene, t)));
     const [x, y] = scene.toWindow(cursor.point);
     yield { type: 'mouse', event: { type: 'mouseMove', x, y } };
   }
 }
 
 /** The app exactly as it will be on screen when the grain hands over to it (or takes it back). */
-async function* captureApp(scene, { name, at }) {
+async function* captureApp(scene, { name }) {
   for (const other of scenes) if (other.iframe) other.iframe.style.visibility = other === scene ? 'visible' : 'hidden';
   view.place(scene, fillCamera(format));
+  scene.iframe.style.clipPath = '';
   scene.iframe.style.opacity = '1';
   overlay.hide();
   grain.hide();
@@ -98,7 +112,7 @@ async function* captureApp(scene, { name, at }) {
   const words = wordsOf(scene);
   hide.remove();
   await settleFrames();
-  await grain.loadApp(name, words, at);
+  await grain.loadApp(name, words);
 }
 
 /** Every visible word of the app, as a rectangle in frame CSS px at the fill camera. */
@@ -159,6 +173,7 @@ window.stage = {
     await grain.ready;
     view = createView(document.body);
     overlay = new Overlay(document.body, format);
+    overlay.layout(scale);
     // Scenes mark their steps done, so each gets its own copies.
     scenes = SCENES.map(
       (definition) =>
@@ -182,16 +197,30 @@ window.stage = {
   async draw(t) {
     const phase = phaseAt(t);
     const shown = phase.app ? sceneAt(t) : null;
+    let caption = format.caption.baseline * format.height;
     for (const scene of scenes) {
       if (!scene.iframe) continue;
       const visible = scene === shown;
       scene.iframe.style.visibility = visible ? 'visible' : 'hidden';
       scene.iframe.style.opacity = visible ? '1' : '0';
-      if (visible) view.place(scene, appCamera(format, scene, t));
-      else scene.iframe.style.pointerEvents = 'none';
+      if (visible) {
+        const framing = appFraming(format, scene, t);
+        view.place(scene, framingCamera(format, framing));
+        caption = framing.caption;
+        // While the window stands beside the name, its edge is drawn brighter, so it is seen as a window.
+        const edge = t < T.drop + 2 ? 0.13 + 0.3 * span(t, T.drop, T.drop + 0.25) : 0.13;
+        scene.iframe.style.boxShadow = `0 0 0 1px rgb(255 255 255 / ${edge})`;
+        const { width, height } = format.window;
+        const [[x0, y0, x1, y1], ...more] = framing.clip;
+        const whole = more.length === 0 && x0 <= 0 && y0 <= 0 && x1 >= width && y1 >= height;
+        // Unclipped when whole, which keeps the window's hairline edge.
+        scene.iframe.style.clipPath = whole ? '' : `path('${framing.clip.map(roundedRect).join(' ')}')`;
+      } else scene.iframe.style.pointerEvents = 'none';
     }
-    grain.draw(t, phase);
-    overlay.draw(t, shown, view);
+    const band = overlay.band(t);
+    grain.draw(t, phase, band);
+    view.clear(band);
+    overlay.draw(t, shown, view, caption);
     await settleFrames();
   },
 };
@@ -202,8 +231,9 @@ html, body { margin: 0; width: var(--width); height: calc(var(--height) + ${STAM
 .stamp { position: absolute; left: 0; top: var(--height); width: ${STAMP}px; height: ${STAMP}px; z-index: 10; }
 body { position: relative; -webkit-font-smoothing: antialiased; }
 canvas.grain { position: absolute; inset: 0; width: var(--width); height: var(--height); }
-.shift, .depth { position: absolute; left: 0; top: 0; width: var(--width); height: var(--height); transform-style: flat; }
+.frame, .shift, .depth { position: absolute; left: 0; top: 0; width: var(--width); height: var(--height); transform-style: flat; }
 .depth { perspective-origin: 50% 50%; }
+.frame { mask-composite: intersect; }
 iframe.app { position: absolute; left: 0; top: 0; border: 0; width: var(--window-width); height: var(--window-height); transform-origin: 0 0; background: #000;
   border-radius: 10px; pointer-events: none; visibility: hidden; box-shadow: 0 0 0 1px rgb(255 255 255 / 0.13); }
 `;

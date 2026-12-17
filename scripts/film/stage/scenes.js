@@ -17,6 +17,15 @@ const sidebarRow = (text) => ({ text, selector: 'aside button', prefix: true });
 const composer = 'textarea[aria-label="Message"]';
 const play = (reply) => ({ js: (win) => win.__locretMock.playReply(reply) });
 const newChat = { key: 'n', modifiers: ['meta'] };
+const hideSidebar = { click: '[aria-label="Hide sidebar"]' };
+// The film's own scroll to the end of the chat, as the owner would scroll it, so the reply's last lines
+// and its buttons are above the composer.
+const toLatest = {
+  js: (win) => {
+    const list = win.document.querySelector('main .overflow-y-auto');
+    list.scrollTop = list.scrollHeight;
+  },
+};
 const sendRecruiter = [
   newChat,
   { click: composer },
@@ -39,7 +48,14 @@ export const SCENES = [
     from: 10,
     to: 20,
     prep: [newChat, { click: composer }, play({ events: recruiter.events, timings: recruiter.timings, recall: [] })],
-    steps: [...typing(QUESTION, 12, 13.6), { at: 15, key: 'Enter' }],
+    // The sidebar is there for the drop, when the whole window is seen, and goes on the cut to the composer.
+    steps: [
+      { at: 11.98, ...hideSidebar },
+      { at: 11.99, click: composer },
+      ...typing(QUESTION, 12, 13.6),
+      { at: 15, key: 'Enter' },
+      { at: 17.95, ...toLatest },
+    ],
   },
   {
     id: 'dinner',
@@ -47,6 +63,7 @@ export const SCENES = [
     from: 20,
     to: 22,
     prep: [
+      hideSidebar,
       newChat,
       { click: composer },
       play({ events: dinner.events, timings: dinner.timings, recall: DINNER_RECALL }),
@@ -59,21 +76,22 @@ export const SCENES = [
     query: BASE,
     from: 22,
     to: 24,
-    prep: [...sendRecruiter, newChat, { wait: 600 }],
-    steps: [{ at: 21.9, key: 'k', modifiers: ['meta'] }, ...typing('pay rise', 22.05, 22.45)],
+    prep: [hideSidebar, ...sendRecruiter, newChat, { wait: 600 }],
+    // Typed while the dinner shot still holds, so the results are in as the cut lands.
+    steps: [{ at: 21.0, key: 'k', modifiers: ['meta'] }, ...typing('pay rise', 21.1, 21.4)],
   },
   {
     id: 'voice',
     query: `${BASE}&voice=ready`,
     from: 24,
     to: 26,
-    prep: sendRecruiter,
+    prep: [hideSidebar, ...sendRecruiter, toLatest],
     cursor: [
-      { at: 23.9, to: { selector: '[aria-label="Read aloud"]', offset: [60, 70] } },
-      { at: 24.3, to: '[aria-label="Read aloud"]' },
-      { at: 24.8, to: { selector: '[aria-label="Read aloud"]', offset: [90, 46] } },
+      { at: 23.8, to: { selector: '[aria-label="Read aloud"]', offset: [120, 24] } },
+      { at: 24.1, to: '[aria-label="Read aloud"]' },
     ],
-    steps: [{ at: 24.35, click: '[aria-label="Read aloud"]' }],
+    cursorGone: 24.4,
+    steps: [{ at: 24.12, click: '[aria-label="Read aloud"]' }],
   },
   {
     id: 'sealed',
@@ -81,7 +99,11 @@ export const SCENES = [
     from: 26,
     to: 28,
     prep: [],
-    steps: [{ at: 25.85, click: sidebarRow('Sealed chat') }],
+    steps: [
+      { at: 25.85, click: sidebarRow('Sealed chat') },
+      { at: 25.9, ...hideSidebar },
+      { at: 26.98, ...toLatest },
+    ],
   },
   {
     id: 'security',

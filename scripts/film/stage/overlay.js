@@ -1,4 +1,5 @@
-import { clamp01, easeOut, mix, span } from './camera.js';
+import { clamp01, easeInOut, easeOut, mix, smooth, span } from './camera.js';
+import { hash2, seeded } from './random.js';
 import { T } from './shots.js';
 
 // [from, to, text, extra]: the wording is fixed; each is up for at least two seconds.
@@ -13,7 +14,10 @@ const CAPTIONS = [
   [26, 27.98, 'Seal a chat with its own key.'],
   [28, 30.92, 'Post-quantum keys. In the Secure Enclave.'],
 ];
-const TITLE = [10.5, 11.9];
+// The name lands with the drop; its line follows on the next beat.
+const TITLE = { name: T.drop, tagline: T.drop + 0.5, gone: 11.9 };
+// Read aloud is clicked at its start; the voice runs until the caption goes.
+const VOICE = [24.15, 25.98];
 // On a beat before its caption, so it is seen working before it goes off on the caption's beat.
 const WIFI = { on: 13.5, off: 14, gone: 19.97 };
 
@@ -21,6 +25,33 @@ const WIFI = { on: 13.5, off: 14, gone: 19.97 };
 const ARROW =
   '<svg viewBox="0 0 17 25" width="17" height="25"><path d="M1.5 1.5v19.2l4.6-4.4 3 7 3-1.3-3-6.9h6.4z" fill="#000" stroke="#fff" stroke-width="1.4" stroke-linejoin="round"/></svg>';
 const WIFI_ARCS = ['M3 9.2a13 13 0 0 1 18 0', 'M6.2 12.6a8.4 8.4 0 0 1 11.6 0', 'M9.4 16a3.8 3.8 0 0 1 5.2 0'];
+
+/** The words of `text` in `node`, one inline block each, so each can move on its own; set once per text. */
+function wordsOf(node, text) {
+  if (node.dataset.text !== text) {
+    node.dataset.text = text;
+    node.replaceChildren(
+      ...text.split(' ').flatMap((word, index) => {
+        const span = document.createElement('span');
+        span.className = 'word';
+        span.textContent = word;
+        return index === 0 ? [span] : [' ', span];
+      }),
+    );
+  }
+  return node.querySelectorAll('.word');
+}
+
+/** Word by word from `from`: each rises in over 120 ms, the next 35 ms behind it. */
+function riseWords(words, t, from) {
+  for (const [index, word] of words.entries()) {
+    const start = from + index * 0.035;
+    const u = from === 0 ? 1 : span(t, start, start + 0.12);
+    const e = easeOut(u);
+    word.style.opacity = String(u);
+    word.style.transform = `translateY(${(1 - e) * 0.28}em)`;
+  }
+}
 
 const element = (parent, className, html = '') => {
   const node = document.createElement('div');
@@ -45,16 +76,12 @@ export class Overlay {
       'wifi',
       `<svg viewBox="0 0 24 24">${WIFI_ARCS.map((d) => `<path d="${d}"/>`).join('')}<circle cx="12" cy="19.4" r="1.5"/><path class="slash" d="M4 3.5 20.5 20"/></svg>`,
     );
-    this.title = element(
-      root,
-      'title',
-      '<div class="name">Locret</div><div class="tagline">Private AI that lives on your Mac.</div>',
-    );
-    this.end = element(
-      root,
-      'end',
-      '<div class="name">Locret</div><div class="tagline">Your AI. Your Mac. Your key.</div>',
-    );
+    this.title = element(root, 'title', '<div class="name"></div><div class="tagline"></div>');
+    this.end = element(root, 'end', '<div class="name"></div><div class="tagline"></div>');
+    this.voice = document.createElement('canvas');
+    this.voice.className = 'voice';
+    root.append(this.voice);
+    this.syllables = syllables();
     this.cursor = element(root, 'cursor', ARROW);
     this.black = element(root, 'black');
   }
@@ -77,20 +104,50 @@ export class Overlay {
     const pressed = (scene.steps ?? []).some(
       (step) => (step.click || step.press) && t >= step.at && t < step.at + (step.press ? 9 : 0.12),
     );
+    const gone = scene.cursorGone ?? Number.POSITIVE_INFINITY;
+    if (t >= gone) return null;
     return {
       point: [mix(from[0], to[0], u), mix(from[1], to[1], u)],
       pressed,
-      shown: span(t, keys[0].at, keys[0].at + 0.15),
+      shown: Math.min(span(t, keys[0].at, keys[0].at + 0.15), 1 - span(t, gone - 0.12, gone)),
     };
   }
 
-  draw(t, scene, view) {
+  /** `caption`: where the caption's line ends, in frame px; the Wi-Fi glyph and the voice go by it. */
+  draw(t, scene, view, caption) {
     this.root.style.visibility = 'visible';
+    this.place(caption);
     this.drawCaption(t);
     this.drawTitle(t);
     this.drawEnd(t);
+    this.drawVoice(t);
     this.drawCursor(t, scene, view);
-    this.black.style.opacity = String(easeOut(span(t, 35.9, 36.9)));
+    this.black.style.opacity = String(smooth(span(t, T.fade[0], T.fade[1])));
+  }
+
+  /**
+   * The strip kept clear for the caption in the dive: how strongly, 0 to 1, and the frame rows (CSS px)
+   * its fade runs between, so the caption never sits on moving text. (App shots are framed above it.)
+   * While the name is up the window's left edge dissolves, so the name stands in front of it on black.
+   */
+  band(t) {
+    const dive = span(t, 6.8, 7) * (1 - span(t, 9.45, 9.7));
+    const name = span(t, TITLE.name, TITLE.name + 0.12) * (1 - smooth(span(t, TITLE.gone - 0.1, TITLE.gone + 0.2)));
+    return {
+      strength: dive,
+      range: this.format.caption.band,
+      side: { strength: name, range: this.format.title.clear },
+    };
+  }
+
+  place(bottom) {
+    const { caption, wifi, voice } = this.format;
+    const size = caption.size;
+    this.caption.style.top = `${bottom}px`;
+    // On the x-height: Inter's baseline sits 0.19em above the line's foot and its x-height is 0.55em; the
+    // glyph's own middle is half way down its box.
+    this.wifi.style.top = `${bottom - 0.19 * size - 0.273 * size - 0.508 * wifi.size}px`;
+    this.voice.style.top = `${bottom - size * caption.line - voice.gap - voice.height}px`;
   }
 
   drawCaption(t) {
@@ -99,19 +156,36 @@ export class Overlay {
     this.drawWifi(t);
     if (!shown) return;
     const [from, to, text] = shown;
-    if (this.caption.textContent !== text) this.caption.textContent = text;
-    // On screen from the first frame of the film; every other one rises in on its beat.
-    const rise = from === 0 ? 1 : easeOut(span(t, from, from + 0.28));
-    const fall = clamp01((to - t) / 0.12);
-    this.caption.style.opacity = String(Math.min(rise, fall));
-    this.caption.style.transform = `translate(-50%, ${(1 - rise) * 14}px)`;
+    // On screen from the first frame of the film; every other one comes in word by word on its beat.
+    riseWords(wordsOf(this.caption, text), t, from);
+    this.caption.style.opacity = String(clamp01((to - t) / 0.1));
+  }
+
+  /** How wide a caption's text is set, in frame px. */
+  captionWidth(text) {
+    this.widths ??= new Map();
+    if (!this.widths.has(text)) {
+      const probe = element(this.root, 'caption');
+      probe.textContent = text;
+      this.widths.set(text, probe.offsetWidth);
+      probe.remove();
+    }
+    return this.widths.get(text);
   }
 
   drawWifi(t) {
-    const rise = easeOut(span(t, WIFI.on, WIFI.on + 0.28));
-    const fall = clamp01((WIFI.gone - t) / 0.12);
+    const rise = easeOut(span(t, WIFI.on, WIFI.on + 0.12));
+    const fall = clamp01((WIFI.gone - t) / 0.1);
     this.wifi.style.opacity = String(t < WIFI.on ? 0 : Math.min(rise, fall));
-    this.wifi.style.transform = `translate(-50%, ${(1 - rise) * 14}px)`;
+    // On the caption's line, just before its first word, so it never stands over the window above;
+    // it slides on the beat the caption's width changes.
+    const width = mix(
+      this.captionWidth(CAPTIONS[2][2]),
+      this.captionWidth(CAPTIONS[3][2]),
+      easeInOut(span(t, CAPTIONS[3][0], CAPTIONS[3][0] + 0.2)),
+    );
+    const { gap, size } = this.format.wifi;
+    this.wifi.style.transform = `translate(${-width / 2 - gap - size}px, ${(1 - rise) * 0.28 * size}px)`;
     // Switched off on the beat: the arcs empty from the outside in and a stroke crosses them.
     const off = span(t, WIFI.off, WIFI.off + 0.45);
     for (const [index, arc] of [...this.wifi.querySelectorAll('svg > path:not(.slash)')].entries()) {
@@ -122,27 +196,59 @@ export class Overlay {
   }
 
   drawTitle(t) {
-    const [from, to] = TITLE;
     const name = this.title.querySelector('.name');
+    const fall = clamp01((TITLE.gone - t) / 0.1);
+    // Full strength three frames after the drop, and a hair larger, settling as the window pulls back.
+    const settle = easeOut(span(t, TITLE.name, TITLE.name + 0.6));
+    name.textContent = 'Locret';
+    name.style.opacity = String(Math.min(span(t, TITLE.name, TITLE.name + 0.05), fall));
+    name.style.transform = `scale(${1.06 - 0.06 * settle})`;
     const tagline = this.title.querySelector('.tagline');
-    const fall = clamp01((to - t) / 0.15);
-    const a = easeOut(span(t, from, from + 0.4));
-    const b = easeOut(span(t, from + 0.18, from + 0.6));
-    name.style.opacity = String(t < from ? 0 : Math.min(a, fall));
-    name.style.transform = `translateY(${(1 - a) * 18}px)`;
-    tagline.style.opacity = String(t < from ? 0 : Math.min(b, fall));
-    tagline.style.transform = `translateY(${(1 - b) * 18}px)`;
+    riseWords(wordsOf(tagline, 'Private AI that lives on your Mac.'), t, TITLE.tagline);
+    tagline.style.opacity = String(fall);
+  }
+
+  /** The reply read aloud, drawn in the film's grain: mirrored columns of cells, the sound spreading out from the middle. */
+  drawVoice(t) {
+    const shown = Math.min(easeOut(span(t, VOICE[0], VOICE[0] + 0.2)), 1 - span(t, VOICE[1] - 0.13, VOICE[1]));
+    this.voice.style.opacity = String(t < VOICE[0] ? 0 : shown);
+    if (t < VOICE[0] || t >= VOICE[1]) return;
+    const { voice: layout } = this.format;
+    const scale = this.scale;
+    const context = this.voice.getContext('2d');
+    context.clearRect(0, 0, this.voice.width, this.voice.height);
+    const cell = layout.cell;
+    const columns = Math.floor(layout.width / (cell * 2));
+    const rows = Math.floor(layout.height / 2 / cell);
+    for (let column = 0; column < columns; column++) {
+      const age = (Math.abs(column - (columns - 1) / 2) * cell * 2) / layout.speed;
+      const at = t - age;
+      if (at < VOICE[0]) continue;
+      const slot = Math.floor(at * 40);
+      const level = loudness(this.syllables, at - VOICE[0]) * (0.45 + 0.55 * hash2(column, slot));
+      const reach = Math.max(1, Math.round(level * rows));
+      const edge = Math.min(1, (column + 1) / 16, (columns - column) / 16);
+      for (let row = 0; row < reach; row++) {
+        for (const side of [-1, 1]) {
+          const tip = row === reach - 1 ? 0.55 : 1;
+          context.fillStyle = `rgb(252 252 252 / ${(0.6 + 0.4 * hash2(column * 131 + row * 7 + side, slot)) * tip * edge})`;
+          const y = layout.height / 2 + (side < 0 ? -(row + 1) : row) * cell;
+          context.fillRect(column * cell * 2 * scale, y * scale, cell * scale, cell * scale);
+        }
+      }
+    }
+  }
+
+  layout(scale) {
+    this.scale = scale;
+    const { voice } = this.format;
+    this.voice.width = Math.round(voice.width * scale);
+    this.voice.height = Math.round(voice.height * scale);
   }
 
   drawEnd(t) {
-    const name = this.end.querySelector('.name');
-    const tagline = this.end.querySelector('.tagline');
-    const a = easeOut(span(t, T.end, T.end + 0.5));
-    const b = easeOut(span(t, T.end + 0.25, T.end + 0.8));
-    name.style.opacity = String(a);
-    name.style.transform = `translateY(${(1 - a) * 16}px)`;
-    tagline.style.opacity = String(b);
-    tagline.style.transform = `translateY(${(1 - b) * 16}px)`;
+    riseWords(wordsOf(this.end.querySelector('.name'), 'Locret'), t, T.end);
+    riseWords(wordsOf(this.end.querySelector('.tagline'), 'Your AI. Your Mac. Your key.'), t, T.end + 0.25);
   }
 
   drawCursor(t, scene, view) {
@@ -158,25 +264,55 @@ export class Overlay {
 }
 
 function css(format) {
-  const { caption, title, end, wifi } = format;
+  const { caption, title, end, wifi, voice } = format;
   return `
-.overlay > div { position: absolute; }
-.caption { left: ${caption.x * format.width}px; top: ${caption.baseline * format.height}px; translate: 0 -100%;
-  max-width: ${caption.maxWidth}px; white-space: nowrap; font: 500 ${caption.size}px/1.1 "Source Serif 4 Variable", serif;
-  color: #fcfcfc; letter-spacing: -0.01em;
-  -webkit-text-stroke: 14px #000; paint-order: stroke fill; text-shadow: 0 0 28px #000, 0 0 12px #000; }
-.wifi { left: ${caption.x * format.width}px; top: ${caption.baseline * format.height - caption.size * 1.3 - wifi.size}px;
-  width: ${wifi.size}px; height: ${wifi.size}px; filter: drop-shadow(0 0 6px #000) drop-shadow(0 0 14px #000); }
+.overlay > * { position: absolute; }
+.caption { left: ${caption.x * format.width}px; translate: -50% -100%;
+  max-width: ${caption.maxWidth}px; white-space: nowrap; font: 600 ${caption.size}px/${caption.line} "Inter Variable", sans-serif;
+  color: #fcfcfc; letter-spacing: -0.035em;
+}
+.word { display: inline-block; }
+.wifi { left: ${caption.x * format.width}px; width: ${wifi.size}px; height: ${wifi.size}px; }
+.voice { left: ${(format.width - voice.width) / 2}px; width: ${voice.width}px; height: ${voice.height}px; }
 .wifi svg { width: 100%; height: 100%; fill: none; stroke: #fcfcfc; stroke-width: 1.7; stroke-linecap: round; }
 .wifi circle { fill: #fcfcfc; stroke: none; }
 .wifi .slash { stroke-dasharray: 24; }
 .title { left: ${title.x * format.width}px; top: ${title.y * format.height}px; width: ${title.width}px; translate: 0 -50%; }
-.title .name, .end .name { font: 500 ${title.size}px/1 "Source Serif 4 Variable", serif; color: #fcfcfc; letter-spacing: -0.02em; }
-.title .tagline { margin-top: 26px; font: 400 ${title.tagline}px/1.25 "Inter Variable", sans-serif; color: #a1a1a1; }
-.end { left: 0; width: ${format.width}px; top: ${end.title * format.height}px; text-align: center; }
+.title .name { transform-origin: 0 50%; }
+.title, .end { white-space: nowrap; color: #fcfcfc; }
+.title .name, .end .name { font: 650 ${title.size}px/1 "Inter Variable", sans-serif; letter-spacing: -0.05em; }
 .end .name { font-size: ${end.size}px; }
-.end .tagline { margin-top: 22px; font: 400 ${end.tagline}px/1.25 "Inter Variable", sans-serif; color: #a1a1a1; }
+.title .tagline, .end .tagline { font: 500 ${title.tagline}px/1.25 "Inter Variable", sans-serif; letter-spacing: -0.025em; }
+.title .tagline { margin-top: 28px; }
+.end { left: 0; width: ${format.width}px; top: ${end.title * format.height}px; text-align: center; }
+.end .tagline { margin-top: 20px; font-size: ${end.tagline}px; }
 .cursor { left: 0; top: 0; width: 17px; height: 25px; transform-origin: 0 0; }
 .black { inset: 0; background: #000; }
 `;
+}
+
+/** Speech's shape: syllables of uneven length and loudness, gathered into words, with breaths between. */
+function syllables() {
+  const random = seeded(2405);
+  const list = [];
+  let at = 0.08;
+  while (at < 2.2) {
+    const count = 1 + Math.floor(random() * 3);
+    for (let i = 0; i < count; i++) {
+      const length = 0.09 + random() * 0.14;
+      list.push({ at, length, peak: 0.55 + 0.45 * random() });
+      at += length + 0.015;
+    }
+    at += random() < 0.2 ? 0.22 + random() * 0.15 : 0.04 + random() * 0.06;
+  }
+  return list;
+}
+
+function loudness(list, at) {
+  let level = 0.04;
+  for (const syllable of list) {
+    const u = (at - syllable.at) / syllable.length;
+    if (u > 0 && u < 1) level = Math.max(level, syllable.peak * Math.sin(Math.PI * u) ** 0.6);
+  }
+  return level;
 }
