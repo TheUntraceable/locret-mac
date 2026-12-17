@@ -1,4 +1,4 @@
-import { easeIn, mix, smooth, span } from './camera.js';
+import { easeIn, smooth, span } from './camera.js';
 import { hash2 } from './random.js';
 import { T } from './shots.js';
 
@@ -169,33 +169,25 @@ export function shadeGrain(n, position, eye, id, seed, exposure = 1.5) {
   shade = Math.min(Math.min(shade * 1.15, 1) ** 1.7 * exposure, 1);
   // Never every grain lit, so a surface square to the light keeps its grain instead of going flat white;
   // and seen edge on, the grains crowd together, so they are let go dim.
-  const lit = hash2(id, seed) < Math.min(shade, 0.78);
+  const lit = hash2(id, seed) < Math.min(shade, 0.7);
   return (lit ? 1 : 0.05) * (0.5 + 0.5 * shade) * smooth(span(toward, 0.02, 0.2));
 }
 
-/** How far round the key starts its turn: about its shaft, little enough that it already reads as a key. */
-const EDGE = -0.87;
-// Locking, it is face on as the camera comes back out of it, and turns once right round to land on the beat.
-const ROUND = -Math.PI * 2;
-
 /**
- * The key's pose: [yaw, pitch, roll], in key-scene.ts's terms. Both turns, unlocking and locking, end face
- * on, as the lock screen shows it when it opens: a round ring, a clear hole and both teeth.
+ * The key's pose: [yaw, pitch, roll], in key-scene.ts's terms. It forms face on but turned half round about
+ * its shaft, teeth up; both turns, unlocking and locking, are that half turn, landing face on with the teeth
+ * down, as the lock screen shows it when it opens.
  */
 export function keyPose(t) {
   const locking = t >= T.dive[1];
-  const at = locking ? T.locked : T.turn;
-  const turn = landing(t, at, 0.3);
-  const approach = locking ? 1 : smooth(span(t, T.regroup[0], at - 0.3));
+  const turn = landing(t, locking ? T.locked : T.turn, 0.3);
   const idle = locking ? 0.09 * Math.sin((t - T.locked) * 1.3) * smooth(span(t, T.locked + 0.3, T.end + 0.6)) : 0;
-  const yaw = (locking ? 0.03 : mix(-0.3 + 0.1 * approach, 0.03, Math.min(turn, 1))) + idle;
   // Locking, its sway picks up where the flight left it, so the grain's key and the end card's are one.
   const sway = locking ? T.dive[0] + t - T.implode[1] : t;
-  const pitch = 0.04 * Math.sin(sway / 2.3 + 1.2);
-  return [yaw, pitch, (locking ? ROUND : EDGE) * (1 - turn)];
+  return [0.03 + idle, 0.04 * Math.sin(sway / 2.3 + 1.2), -Math.PI * (1 - turn)];
 }
 
-/** A quarter turn's progress: it speeds up into its stop and lands hard, with one small rebound. */
+/** A half turn's progress: it speeds up into its stop and lands hard, with one small rebound. */
 function landing(t, at, duration) {
   if (t < at - duration) return 0;
   if (t < at) return easeIn(span(t, at - duration, at)) ** 0.8;

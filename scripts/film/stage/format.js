@@ -21,8 +21,9 @@ const underHeader = (rect) => ({
 });
 const sealedClosed = underHeader([270, 150, 690, 435]);
 const sealedLetter = underHeader([104, 128, 856, 462]);
-const chainTop = block([515, 159, 925, 431]);
-const chainEnd = block([515, 347, 925, 590]);
+// The card whole round its edge where it has one; cut between two steps where it does not.
+const chainTop = block([496, 140, 944, 431]);
+const chainEnd = block([496, 347, 944, 596]);
 export const FORMATS = {
   landscape: {
     width: 1920,
@@ -30,17 +31,61 @@ export const FORMATS = {
     focal: 1200,
     window: { width: 960, height: 600 },
     grain: 4,
-    print: { center: [0, -36], height: 820 },
+    print: {
+      // height: the fingertip the ridges are laid out for; extent: the square grown, wider than any view of it.
+      height: 820,
+      extent: 1066,
+      pattern: {
+        seed: 47,
+        cores: [
+          [-0.14, -0.2],
+          [0.12, 0.04],
+        ],
+        deltas: [
+          [-0.62, 0.36],
+          [0.56, 0.48],
+        ],
+        arch: [-0.02, 0],
+        lean: -0.22,
+        period: 18,
+        passes: 14,
+      },
+      // Where the swirl turns, in print units.
+      core: [-53, -29],
+      // The ridges' height, and how far below the key's level the print lies and before the key it ends.
+      relief: 6,
+      ground: 300,
+      approach: 450,
+      // path: the drone's way over the print (print units) at 0, 1.25 and 2.5 s; pitch: how far it looks down;
+      // bank: how far it leans per radian a second of turn; lift: when it levels out to the key.
+      flight: {
+        path: [
+          [-250, 190],
+          [-200, 150],
+          [-168, 96],
+        ],
+        height: 34,
+        pitch: 0.36,
+        bank: 0.6,
+        lift: [2.7, 4.3],
+      },
+
+      // The scan's light sets off from `from` at at[0] and reaches the core at at[1].
+      scan: { from: [-191, 143], at: [0.6, 2.35] },
+      // Grains are drawn this many CSS px across wherever they are; lifted off in cells this size.
+      grain: 2,
+      lift: 2,
+    },
     key: { center: [0, -24], unit: 228, aim: [0, 0] },
     lattice: { cell: 18, depth: -90, radius: 820 },
     // baseline: where the line ends when no app shot places it; band: the frame rows over which the dive's
     // grain dims above it; gap: between an app shot's block and it.
     caption: { size: 76, line: 1.1, baseline: 0.9, x: 0.5, maxWidth: 1600, band: [760, 840], gap: 40 },
     // clear: the frame columns over which the window's left edge comes back in behind the name.
-    title: { x: 0.045, y: 0.47, size: 260, tagline: 44, width: 900, clear: [800, 880] },
+    title: { x: 0.045, y: 0.47, size: 260, tagline: 44, width: 900, clear: [890, 970] },
     // speed: CSS px a second the sound travels out from the middle.
     voice: { gap: 8, width: 1240, height: 132, cell: 6, speed: 1500 },
-    end: { key: [0, -150], keyUnit: 150, title: 0.64, size: 150, tagline: 40 },
+    end: { key: [0, -150], keyUnit: 136, title: 0.64, size: 150, tagline: 40 },
     wifi: { size: 76, gap: 22 },
     // Where app shots and their captions are composed, with a margin all round.
     area: [64, 28, 1856, 1052],
@@ -48,7 +93,7 @@ export const FORMATS = {
       recruiter: [
         [10, full],
         // The drop: thrown back on the beat to the right of the frame, leaving the left to the name.
-        [11.9, { center: [480, 300], zoom: 0.74, at: [0.845, 0.5], tilt: [-0.12, 0.03, 0] }, punch],
+        [11.9, { center: [480, 300], zoom: 0.74, at: [0.9, 0.5], tilt: [-0.12, 0.03, 0] }, punch],
         // Cut on the beat to the composer, with the line above it, as the prompt is typed.
         [12, { ...composer, drift: 0.96 }],
         [15, composer],

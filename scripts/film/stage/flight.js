@@ -1,4 +1,4 @@
-import { clamp01, easeInOut, lookCamera, makeCamera, mix, smooth, span } from './camera.js';
+import { clamp01, easeInOut, lookCamera, mix, smooth, span } from './camera.js';
 import { keyFrame, keyPose } from './keycloud.js';
 import { seeded } from './random.js';
 import { T } from './shots.js';
@@ -24,15 +24,6 @@ export function preDiveZoom(t) {
   // The turn lands at T.turn and the camera takes the knock with it.
   const knock = t > T.turn ? 0.012 * Math.exp(-(t - T.turn) / 0.1) * Math.cos((t - T.turn) * 26) : 0;
   return push + knock;
-}
-
-/** While the grains gather the camera swings out to one side and back, square to the key when it turns. */
-function gatherCamera(format, t) {
-  const swing = Math.sin(Math.PI * smooth(span(t, 2.7, 4.95)));
-  const z = format.focal / preDiveZoom(t);
-  const eye = [-240 * swing, 150 * swing, z];
-  const target = [format.key.center[0] * swing, format.key.center[1] * swing, 0];
-  return lookCamera({ eye, forward: unit(sub(target, eye)), up: [0, -1, 0], focal: format.focal });
 }
 
 const cache = new WeakMap();
@@ -251,8 +242,107 @@ export function flightCamera(format, tau) {
   return lookCamera({ eye, forward, up, roll: bank, focal: focalAt(format, tau) });
 }
 
+/** Where the print lies: flat below the key, turned so the drone's way over it ends heading for the key. */
+export function terrainOf(format) {
+  if (!cache.has(format.print)) {
+    const { print, focal } = format;
+    const [, from, to] = print.flight.path;
+    const turn = -Math.PI / 2 - Math.atan2(to[1] - from[1], to[0] - from[0]);
+    const [c, s] = [Math.cos(turn), Math.sin(turn)];
+    const z = focal / preDiveZoom(LANDED) + print.approach;
+    const place = { c, s, x: -(c * to[0] - s * to[1]), z: z - (s * to[0] + c * to[1]), ground: print.ground };
+    place.toWorld = (u, v, h = 0) => [place.x + c * u - s * v, place.ground - h, place.z + s * u + c * v];
+    place.toPrint = (x, z) => [c * (x - place.x) + s * (z - place.z), -s * (x - place.x) + c * (z - place.z)];
+    cache.set(format.print, place);
+  }
+  return cache.get(format.print);
+}
+
+/** When the drone is square on to the key, as the key's own shots have it until the dive. */
+const LANDED = 4.5;
+
+function keyCamera(format, t) {
+  return lookCamera({
+    eye: [0, 0, format.focal / preDiveZoom(t)],
+    forward: [0, 0, -1],
+    up: [0, -1, 0],
+    focal: format.focal,
+  });
+}
+
+/** The drone's glide over the ridges: a Catmull-Rom curve through the path's points, in print units. */
+function glideAt(path, t) {
+  const [a, b, c] = path;
+  const before = a.map((x, i) => 2 * x - b[i]);
+  const after = c.map((x, i) => 2 * x - b[i]);
+  const points = [before, a, b, c, after];
+  const at = Math.min(Math.max(t / GLIDE, 0), 1) * 2;
+  const k = Math.min(Math.floor(at), 1);
+  const f = at - k;
+  const [p0, p1, p2, p3] = points.slice(k, k + 4);
+  return p1.map(
+    (_, i) =>
+      0.5 *
+      (2 * p1[i] +
+        (p2[i] - p0[i]) * f +
+        (2 * p0[i] - 5 * p1[i] + 4 * p2[i] - p3[i]) * f * f +
+        (3 * p1[i] - p0[i] - 3 * p2[i] + p3[i]) * f * f * f),
+  );
+}
+
+const GLIDE = 2.5;
+
+function droneEye(format, t) {
+  const { flight } = format.print;
+  const place = terrainOf(format);
+  if (t <= GLIDE) return place.toWorld(...glideAt(flight.path, t), flight.height);
+  // Lifting off: from the glide's end, at its speed, to the key's shot at its own.
+  const h = 0.01;
+  const start = place.toWorld(...glideAt(flight.path, GLIDE), flight.height);
+  const before = place.toWorld(...glideAt(flight.path, GLIDE - h), flight.height);
+  const span0 = LANDED - GLIDE;
+  const v0 = scale(sub(start, before), span0 / h);
+  const end = keyCamera(format, LANDED).pos;
+  const v1 = scale(sub(end, keyCamera(format, LANDED - h).pos), span0 / h);
+  const f = (t - GLIDE) / span0;
+  const [a, b, c, d] = [
+    2 * f ** 3 - 3 * f ** 2 + 1,
+    f ** 3 - 2 * f ** 2 + f,
+    -2 * f ** 3 + 3 * f ** 2,
+    f ** 3 - f ** 2,
+  ];
+  return start.map((x, i) => a * x + b * v0[i] + c * end[i] + d * v1[i]);
+}
+
+/**
+ * The opening as one drone take: low over the print's ridges, looking down across them at a grazing angle
+ * and banking with its curve, then lifting off and levelling out to face the key as its grains gather.
+ */
+function droneCamera(format, t) {
+  const { flight } = format.print;
+  const eye = droneEye(format, t);
+  // The way it is heading over the ground, read off the glide (it keeps its last heading as it lifts off).
+  const yaw = (k) => {
+    const g = Math.min(Math.max(k, 0.03), GLIDE - 0.03);
+    const [p, q] = [droneEye(format, g - 0.02), droneEye(format, g + 0.02)];
+    return Math.atan2(q[0] - p[0], -(q[2] - p[2]));
+  };
+  const heading = yaw(t);
+  const down = [
+    Math.sin(heading) * Math.cos(flight.pitch),
+    Math.sin(flight.pitch),
+    -Math.cos(heading) * Math.cos(flight.pitch),
+  ];
+  const level = easeInOut(span(t, flight.lift[0], flight.lift[1]));
+  const forward = unit(lerp(down, [0, 0, -1], level));
+  // Banked into the curve by how fast it is turning.
+  const turning = (yaw(t + 0.05) - yaw(t - 0.05)) / 0.1;
+  const roll = -flight.bank * turning * (1 - level);
+  return lookCamera({ eye, forward, up: [0, -1, 0], roll, focal: format.focal });
+}
+
 export function prediveCamera(format, t) {
-  return t < 2.7 ? makeCamera({ z: format.focal / preDiveZoom(t), focal: format.focal }) : gatherCamera(format, t);
+  return t < LANDED ? droneCamera(format, t) : keyCamera(format, t);
 }
 
 /** The tunnel's frame at arc position s along its centre line: point, along, and two axes round it. */
@@ -337,7 +427,8 @@ export function buildTunnel(format, rows, signs) {
         seed: lines.length,
         // Some rows brighter than the rest, for rhythm.
         bright: random() < 0.15 ? 1.5 : 0.55 + 0.45 * random(),
-        leave: leaves ? 9.24 + 0.16 * random() : 0,
+        // Nearest first, so they go as one wave, all one way.
+        leave: leaves ? 9.22 + 0.18 * span(u, peel, 1) : 0,
         target: leaves
           ? [
               wall.outward[0] * 880 * (0.25 + 0.75 * random()),

@@ -2,6 +2,9 @@
 // light and dither, exposed brighter, but evaluated once per grain cell, at the cell's centre, into a texture
 // with one texel per cell. Drawn back with nearest sampling it is the key; read back it is where each grain sits, which is
 // what lets the particles take over from the shader, and give back to it, without a visible seam.
+/** The shader's own lens (an eye 6 units out, rays spread 0.92/5) draws the key's middle this much smaller. */
+export const KEY_LENS = (6 * 0.92) / 5;
+
 export const KEY_FRAGMENT = `#version 300 es
 precision highp float;
 uniform vec2 uFrame;
@@ -123,7 +126,7 @@ void main() {
   // Exposed up from the lock screen's, so the key holds its own next to the white print.
   shade = clamp(shade * uExposure, 0.0, 1.0);
   // Never every cell lit, so a face square to the light keeps its grain, as the grain's own key does.
-  float grain = step(hash(cellId + uGrain * 7.31), min(shade, 0.78));
+  float grain = step(hash(cellId + uGrain * 7.31), min(shade, 0.7));
   float value = mix(0.05, 1.0, grain) * (0.5 + 0.5 * shade);
   outColor = vec4(value, pos.z, shade, 1.0);
 }

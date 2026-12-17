@@ -1,6 +1,6 @@
 import dinner from '../replies/dinner.json';
 import { easeInOut, easeOutQuint, makeCamera, mix, project, smooth, span, toView } from './camera.js';
-import { APP_DEPTH, flightCamera, prediveCamera, tunnelFrame } from './flight.js';
+import { APP_DEPTH, flightCamera, prediveCamera, terrainOf, tunnelFrame } from './flight.js';
 import { keyFrame, keyPose, shadeGrain } from './keycloud.js';
 import { hash2, seeded } from './random.js';
 import { T } from './shots.js';
@@ -96,41 +96,73 @@ function grainAt(out, index, camera, x, y, z, half, value, glyph = 0, glyphMix =
   );
 }
 
-// The print: its ridges flicker like the key's static, a band of light reads them, and they pulse once
-// when the print is accepted.
-export function writePrint(format, t, print, out) {
-  const half = format.grain / 2;
-  const camera = grainCamera(format, t);
-  const cy = format.print.center[1];
-  const top = cy - format.print.height / 2 - 90;
-  const bottom = cy + format.print.height / 2 + 90;
-  const band = mix(top, bottom, easeInOut(span(t, T.scan[0], T.scan[1])));
-  const scanning = t > T.scan[0] - 0.1 && t < T.scan[1] + 0.1;
-  const pulse = span(t, T.accepted, T.accepted + 0.55);
-  const ring = easeOut(pulse) * 1.25;
-  const flash = t >= T.accepted ? Math.exp(-(t - T.accepted) / 0.16) : 0;
-  let index = 0;
-  for (const cell of print) {
-    const { shade } = cell;
-    let lift = 0;
-    let boost = 0;
-    if (scanning) {
-      const g = Math.exp(-(((cell.y - band) / 46) ** 2));
-      boost += 0.9 * g;
-      lift += 10 * g;
-    }
-    // What the band has passed stays a little brighter: read.
-    if (t > T.scan[0] && cell.y < band) boost += 0.12;
-    if (pulse > 0 && pulse < 1) boost += 0.95 * Math.exp(-(((cell.radius - ring) / 0.07) ** 2)) * (1 - pulse);
-    boost += 0.5 * flash;
-    const level = Math.min(1, shade + (1 - shade) * Math.min(boost, 1));
-    const slot = Math.floor(t * 10 + cell.flicker * 10);
-    const lit = hash2(Math.round(cell.x * 7 + cell.y * 131), slot) < level;
-    const value = lit ? 0.22 + 0.78 * level : 0.04 * level;
-    index = grainAt(out, index, camera, cell.x, cell.y, lift, half, value);
-  }
-  return index;
+const smoothstep = (a, b, x) => smooth(span(x, a, b));
+
+// The print's light, shared with the terrain shader in grain.js, which draws it: the same sums here give
+// a grain the brightness it had on the ground as it lifts off.
+
+/** Low from ahead and to the left of the drone's way in, so each ridge has a lit flank and a dark one. */
+export const PRINT_LIGHT = (() => {
+  const v = [-0.62, -0.34, -0.7];
+  const n = Math.hypot(...v);
+  return v.map((x) => x / n);
+})();
+
+/** When the lifted cell at (i, j) leaves the ground: those under the drone (at `eye`) first, then on ahead. */
+function departure(eye, x, z, i, j) {
+  const far = Math.hypot(x - eye[0], z - eye[2]);
+  return T.regroup[0] + 0.55 * smooth(Math.min(far / 520, 1)) + 0.2 * hash2(i, j);
 }
+
+function sampleTerrain(print, map, channel, u, v) {
+  const { columns, rows, spacing } = print;
+  const fx = Math.min(Math.max(u / spacing + columns / 2 - 0.5, 0), columns - 1.001);
+  const fy = Math.min(Math.max(v / spacing + rows / 2 - 0.5, 0), rows - 1.001);
+  const i = Math.floor(fx);
+  const j = Math.floor(fy);
+  const a = fx - i;
+  const b = fy - j;
+  const at = (di, dj) => map[((j + dj) * columns + i + di) * 4 + channel];
+  return (at(0, 0) * (1 - a) + at(1, 0) * a) * (1 - b) + (at(0, 1) * (1 - a) + at(1, 1) * a) * b;
+}
+
+/** A point of the print's brightness at t, before its distance from the camera dims it. */
+function terrainTone(format, print, u, v, t) {
+  const { relief, core } = format.print;
+  const { c, s } = terrainOf(format);
+  const { surface, lit } = print;
+  const field = (du, dv) => sampleTerrain(print, surface, 0, u + du, v + dv);
+  const f = field(0, 0);
+  const level = sampleTerrain(print, surface, 1, u, v);
+  const ink = smoothstep(level - 0.2, level + 0.2, f) * sampleTerrain(print, surface, 2, u, v);
+  const glow = sampleTerrain(print, surface, 3, u, v);
+  const hu = (relief * 0.5 * (field(0.6, 0) - field(-0.6, 0))) / 1.2;
+  const hv = (relief * 0.5 * (field(0, 0.6) - field(0, -0.6))) / 1.2;
+  const n = [-(c * hu - s * hv), -1, -(s * hu + c * hv)];
+  const length = Math.hypot(...n);
+  const lambert = Math.max(0, (n[0] * PRINT_LIGHT[0] + n[1] * PRINT_LIGHT[1] + n[2] * PRINT_LIGHT[2]) / length);
+  const crest = smoothstep(0.2, 0.95, f);
+  let tone = ink * (0.06 + 1.3 * lambert + 0.45 * crest);
+  const reached = sampleTerrain(print, lit, 0, u, v);
+  tone *= 1 + 0.25 * smoothstep(reached, reached + 0.35, t);
+  tone += currentAt(t - reached) * ink * (0.4 + crest);
+  if (t > T.accepted) {
+    const d = Math.hypot(u - core[0], v - core[1]);
+    const ring =
+      Math.exp(-(((d - (t - T.accepted) * RING_SPEED) / 16) ** 2)) * (1 - smoothstep(T.accepted, T.accepted + 0.8, t));
+    tone += (0.9 * ink * crest + 0.2 * glow) * ring;
+  }
+  return tone;
+}
+
+/** The scan's light at a point of ridge, `since` seconds after it got there: a bright head, a short tail. */
+const currentAt = (since) => 2.2 * Math.exp(-((since / 0.05) ** 2)) + (since > 0 ? 0.35 * Math.exp(-since / 0.25) : 0);
+
+/** World px a second the accepted ring rolls out from the core. */
+export const RING_SPEED = 900;
+
+/** How the terrain dims with distance: dark underfoot, so the caption has clear ground, and black far off. */
+const terrainDistance = (d) => smoothstep(560, 260, d) * mix(0.2, 1, smoothstep(35, 110, d));
 
 /** A grain of the key's surface, lying on it, with its light; or nothing when it faces away. */
 function keyGrain(out, index, format, camera, frame, grain, id, seed, half) {
@@ -227,12 +259,37 @@ export function pairGather(format, print, cloud) {
     targets.push({ id, order: order(sx, sy) });
   });
   targets.sort((a, b) => a.order - b.order);
-  const sources = print
-    .map((cell) => ({ ...cell, order: order(cell.x + format.width / 2, cell.y + format.height / 2) }))
-    .sort((a, b) => a.order - b.order);
-  const sweepOf = (cell) => cell.x * 0.8 + cell.y * 0.6;
-  const sweeps = sources.map(sweepOf);
-  const [low, high] = [Math.min(...sweeps), Math.max(...sweeps)];
+  // The ground's grains in lifted cells, those lit enough to carry anything, near enough not to be lost in
+  // the dark and in front of the drone as it lifts off.
+  const place = terrainOf(format);
+  const lift = format.print.lift;
+  const liftOff = grainCamera(format, T.regroup[0]);
+  const cameras = new Map();
+  const cameraAt = (t) => {
+    const key = Math.round(t * 120);
+    if (!cameras.has(key)) cameras.set(key, grainCamera(format, key / 120));
+    return cameras.get(key);
+  };
+  const [cu, cv] = place.toPrint(liftOff.pos[0], liftOff.pos[2]);
+  const sources = [];
+  for (let j = Math.floor((cv - 560) / lift); j <= (cv + 560) / lift; j++) {
+    for (let i = Math.floor((cu - 560) / lift); i <= (cu + 560) / lift; i++) {
+      const [u, v] = [(i + 0.5) * lift, (j + 0.5) * lift];
+      if (Math.hypot(u - cu, v - cv) > 560) continue;
+      const [x, , z] = place.toWorld(u, v);
+      const leaves = departure(liftOff.pos, x, z, i, j);
+      const eye = cameraAt(leaves);
+      const f = sampleTerrain(print, print.surface, 0, u, v);
+      const point = place.toWorld(u, v, format.print.relief * (0.5 + 0.5 * f));
+      const view = toView(eye, point);
+      if (view[2] < 8) continue;
+      const tone = terrainTone(format, print, u, v, leaves) * terrainDistance(Math.hypot(...view));
+      if (tone < 0.05) continue;
+      const [sx, sy] = project(liftOff, point, format.width, format.height);
+      sources.push({ point, tone, leaves, order: order(sx, sy) });
+    }
+  }
+  sources.sort((a, b) => a.order - b.order);
   const arrival = new Float32Array(cloud.grains.length).fill(T.regroup[0] + 1.1);
   const count = Math.max(sources.length, targets.length);
   const pairs = [];
@@ -243,9 +300,8 @@ export function pairGather(format, print, cloud) {
     const toIndex = Math.floor((i * targets.length) / count);
     const from = sources[fromIndex];
     const to = targets[toIndex].id;
-    // Each grain on its own: a soft front crosses the print, and grains near each other set off apart.
-    const start = T.regroup[0] + 0.45 * ((sweepOf(from) - low) / (high - low)) + 0.25 * random();
-    const end = start + 0.3 + 0.22 * random();
+    const start = from.leaves;
+    const end = start + 0.45 + 0.15 * random();
     // Where one side has more grains, the extra pairs share one; only the first shows it.
     const leads = toIndex !== lastTo;
     if (leads) arrival[to] = end;
@@ -256,8 +312,8 @@ export function pairGather(format, print, cloud) {
       end,
       fromValue: fromIndex === lastFrom ? 0 : 1,
       leads,
-      lift: 30 + 90 * random(),
-      swerve: [(random() - 0.5) * 140, (random() - 0.5) * 140],
+      rise: 50 + 110 * random(),
+      swerve: [(random() - 0.5) * 140, (random() - 0.5) * 140, (random() - 0.5) * 140],
       seed: i,
     });
     lastFrom = fromIndex;
@@ -266,34 +322,37 @@ export function pairGather(format, print, cloud) {
   return { pairs, arrival };
 }
 
+/**
+ * The ground's grains as the drone lifts off: each comes up off its ridge and streams ahead to its place in
+ * the key, growing from the ground's grain to the key's. Until it leaves, the terrain shader draws it.
+ */
 export function writeGather(format, t, gather, cloud, out) {
-  const half = format.grain / 2;
   const camera = grainCamera(format, t);
   const frame = keyFrame(format, keyPose(t));
   const frameNumber = Math.floor(t * 60);
   let index = 0;
   for (const pair of gather.pairs) {
     const u = span(t, pair.start, pair.end);
-    if (u >= 1) continue;
+    if (u <= 0 || u >= 1) continue;
     const e = easeInOut(u);
-    const { from } = pair;
+    const { point, tone } = pair.from;
     const to = frame.point(cloud.grains[pair.to].q);
-    const arc = Math.sin(Math.PI * e);
-    const x = mix(from.x, to[0], e) + pair.swerve[0] * arc;
-    const y = mix(from.y, to[1], e) + pair.swerve[1] * arc;
-    const z = mix(0, to[2], e) + pair.lift * Math.sin(Math.PI * e);
-    let value;
-    if (u <= 0) {
-      const slot = Math.floor(t * 10 + from.flicker * 10);
-      value =
-        hash2(Math.round(from.x * 7 + from.y * 131), slot) < from.shade ? 0.22 + 0.78 * from.shade : 0.04 * from.shade;
-      value *= pair.fromValue;
-    } else {
-      // In flight the grain churns like static, every frame.
-      const churn = hash2(pair.seed, frameNumber) < 0.55 ? 1 : 0.15;
-      value = mix(0.6 * pair.fromValue, pair.leads ? 0.8 : 0, e) * churn + 0.25 * Math.sin(Math.PI * e) * churn;
-    }
-    index = grainAt(out, index, camera, x, y, z, half, value);
+    // Up off the ridge first, then on to the key: a curve through a point above where it lay.
+    const bend = point.map((p, i) => p + pair.swerve[i] - (i === 1 ? pair.rise : 0));
+    const [a, b, c] = [(1 - e) ** 2, 2 * (1 - e) * e, e * e];
+    const p = point.map((x, i) => a * x + b * bend[i] + c * to[i]);
+    // In flight the grain churns like static, every frame.
+    const churn = hash2(pair.seed, frameNumber) < 0.55 ? 1 : 0.15;
+    const value =
+      mix(tone * pair.fromValue, pair.leads ? 0.8 : 0, e) * mix(1, churn, smooth(span(u, 0, 0.2))) +
+      0.25 * Math.sin(Math.PI * e) * churn;
+    const depth = Math.max(toView(camera, p)[2], 1);
+    // Two CSS px as it leaves the ground, the key's grain as it lands, and never a blot near the lens.
+    const size = Math.min(
+      mix((format.print.grain * depth) / camera.focal, format.grain, smooth(span(u, 0.1, 0.9))),
+      (4.5 * depth) / camera.focal,
+    );
+    index = grainAt(out, index, camera, p[0], p[1], p[2], size / 2, value);
   }
   return writeKey(format, t, camera, keyPose(t), cloud, out, index, gather.arrival);
 }
@@ -341,7 +400,7 @@ export function prepareAppParticles(format, pieces, tunnel) {
 export function writeDive(format, t, scene, cloud, out) {
   const tau = diveTime(t);
   const camera = grainCamera(format, t);
-  const pose = t < T.drop ? keyPose(tau) : keyPose(T.dive[0]);
+  const pose = keyPose(t < T.drop ? tau : t);
   let index = writeKey(format, t, camera, pose, cloud, out, 0);
   const { tunnel } = scene;
   const emerging = smooth(span(tau, 6.0, 6.5));
@@ -425,15 +484,16 @@ export function writeTunnel(format, t, tunnel, out) {
     const p = e > 0 ? line.point.map((x, i) => mix(x, line.target[i], e)) : line.point;
     const depth = toView(camera, p)[2];
     if (depth < 8 || depth > 2800) continue;
-    const seen = e > 0 ? 1 - smooth(span(e, 0.5, 1)) : tunnel.visible(camera.pos, p);
+    // The rows that stay on the wall go dark as the rest leave it, so only those streaming ahead are seen.
+    const staying = line.leave ? 1 : 1 - smooth(span(tau, 9.3, 9.5));
+    const seen = (e > 0 ? 1 - smooth(span(e, 0.5, 1)) : tunnel.visible(camera.pos, p)) * staying;
     const flip = span(tau, line.flip, line.flip + 0.22);
     // Ciphertext is thin strokes in a cell; it needs more light than the decrypted line to read as bright.
     const value = line.bright * mix(3, 2.2, flip) * reach(depth) * emerging * seen;
     if (value < 0.003) continue;
-    // Flying to the window, a row turns to lie flat in it, the nearer way round that keeps it unmirrored.
-    const turn = Math.sign(line.along[0]) || 1;
-    const u = mixAxis(line.along, [turn, 0, 0], e);
-    const v = mixAxis(line.around, [0, turn, 0], e);
+    // Flying to the window, a row turns to lie flat in it, upright.
+    const u = mixAxis(line.along, [1, 0, 0], e);
+    const v = mixAxis(line.around, [0, 1, 0], e);
     const w = line.width / 2;
     const h = line.height / 2;
     index = put(

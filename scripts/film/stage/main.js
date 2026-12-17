@@ -64,7 +64,7 @@ function createView(host) {
 }
 
 function roundedRect([x0, y0, x1, y1]) {
-  const r = Math.min(10, (x1 - x0) / 2, (y1 - y0) / 2);
+  const r = Math.min(12, (x1 - x0) / 2, (y1 - y0) / 2);
   return `M${x0 + r} ${y0}H${x1 - r}A${r} ${r} 0 0 1 ${x1} ${y0 + r}V${y1 - r}A${r} ${r} 0 0 1 ${x1 - r} ${y1}H${x0 + r}A${r} ${r} 0 0 1 ${x0} ${y1 - r}V${y0 + r}A${r} ${r} 0 0 1 ${x0 + r} ${y0}Z`;
 }
 

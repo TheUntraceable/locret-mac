@@ -6,26 +6,28 @@ import {
   keyPlacement,
   keyTime,
   PAGE_LINES,
+  PRINT_LIGHT,
   pairGather,
   prepareAppParticles,
+  RING_SPEED,
   SIGNS,
   STRIDE,
   writeDive,
   writeGather,
-  writePrint,
   writeTunnel,
 } from './choreo.js';
 import { fingerprint } from './fingerprint.js';
-import { buildTunnel } from './flight.js';
+import { buildTunnel, terrainOf } from './flight.js';
 import { ATLAS, glyphAtlas, pageAtlas } from './glyphs.js';
-import { KEY_FRAGMENT } from './key.js';
+import { KEY_FRAGMENT, KEY_LENS } from './key.js';
 import { keyCloud, keyPose } from './keycloud.js';
 import { T } from './shots.js';
 
 const INK = [252 / 255, 252 / 255, 252 / 255];
-// Half a frame: the streaks of a 180° shutter; under the key, a quarter, so its teeth stay teeth.
+// Half a frame: the streaks of a 180° shutter; under the key and down the ciphertext, a quarter, so teeth
+// stay teeth and characters stay characters.
 const SHUTTER = 0.5 / 60;
-const MAX_PARTICLES = 160_000;
+const MAX_PARTICLES = 400_000;
 const TILE = 8;
 
 const FULLSCREEN = `#version 300 es
@@ -182,6 +184,169 @@ void main() {
   outColor = vec4(color * uWeight, 1.0);
 }`;
 
+// The print as terrain, flown over low: each pixel's ray is marched to the ridges' height field (the grown
+// field, smoothed by a cubic B-spline so ridges stay round however close), and where it lands it takes the
+// grain of the cell there. Cells are square in print units and about two CSS px at that distance, a
+// level at a time, and a cell between two levels picks one by its hash, so the grain dissolves finer as the
+// drone closes in instead of swimming. A cell's tone is worked out at its centre (the same sums as
+// terrainTone in choreo.js) and dithered in four steps, as the key's grain is.
+const TERRAIN = `#version 300 es
+precision highp float;
+precision highp int;
+uniform vec3 uEye;
+uniform mat3 uRot;
+uniform float uFocal;
+uniform vec2 uFrame;
+uniform vec2 uShift;
+uniform float uScale;
+uniform sampler2D uSurface;
+uniform sampler2D uLit;
+uniform vec2 uGrid;
+uniform float uSpacing;
+uniform vec4 uPlace;
+uniform float uGround;
+uniform float uRelief;
+uniform vec3 uLight;
+uniform vec2 uCore;
+uniform float uTime;
+uniform float uAccepted;
+uniform float uRing;
+uniform float uGrainPx;
+uniform vec2 uLiftEye;
+uniform float uLiftAt;
+uniform float uWeight;
+uniform vec3 uInk;
+out vec4 outColor;
+
+const float FAR = 560.0;
+
+uint mixBits(uint h) {
+  h ^= h >> 16u;
+  h *= 0x7feb352du;
+  h ^= h >> 15u;
+  h *= 0x846ca68bu;
+  h ^= h >> 16u;
+  return h;
+}
+
+float cellHash(ivec2 c, int salt) {
+  uint h = uint(c.x + 32768) * 73856093u ^ uint(c.y + 32768) * 19349663u ^ uint(salt + 64) * 83492791u;
+  return float(mixBits(h) >> 8u) / 16777216.0;
+}
+
+vec4 cubic(float v) {
+  vec4 n = vec4(1.0, 2.0, 3.0, 4.0) - v;
+  vec4 s = n * n * n;
+  float x = s.x;
+  float y = s.y - 4.0 * s.x;
+  float z = s.z - 4.0 * s.y + 6.0 * s.x;
+  return vec4(x, y, z, 6.0 - x - y - z) / 6.0;
+}
+
+// The surface maps at a print point, through a cubic B-spline in four bilinear taps.
+vec4 surfaceAt(vec2 q) {
+  vec2 texel = q / uSpacing + uGrid * 0.5 - 0.5;
+  vec2 f = fract(texel);
+  texel -= f;
+  vec4 xc = cubic(f.x);
+  vec4 yc = cubic(f.y);
+  vec4 c = texel.xxyy + vec2(-0.5, 1.5).xyxy;
+  vec4 s = vec4(xc.xz + xc.yw, yc.xz + yc.yw);
+  vec4 o = (c + vec4(xc.yw, yc.yw) / s) / uGrid.xxyy;
+  vec4 a = texture(uSurface, o.xz);
+  vec4 b = texture(uSurface, o.yz);
+  vec4 d = texture(uSurface, o.xw);
+  vec4 e = texture(uSurface, o.yw);
+  float sx = s.x / (s.x + s.y);
+  float sy = s.z / (s.z + s.w);
+  return mix(mix(e, d, sx), mix(b, a, sx), sy);
+}
+
+vec2 toPrint(vec2 xz) {
+  vec2 d = xz - uPlace.zw;
+  return vec2(uPlace.x * d.x + uPlace.y * d.y, -uPlace.y * d.x + uPlace.x * d.y);
+}
+
+float heightAt(vec2 xz) {
+  return uRelief * (0.5 + 0.5 * surfaceAt(toPrint(xz)).r);
+}
+
+float tone(vec2 q) {
+  vec4 m = surfaceAt(q);
+  float f = m.r;
+  float ink = smoothstep(m.g - 0.2, m.g + 0.2, f) * m.b;
+  float hu = uRelief * 0.5 * (surfaceAt(q + vec2(0.6, 0.0)).r - surfaceAt(q - vec2(0.6, 0.0)).r) / 1.2;
+  float hv = uRelief * 0.5 * (surfaceAt(q + vec2(0.0, 0.6)).r - surfaceAt(q - vec2(0.0, 0.6)).r) / 1.2;
+  vec3 n = normalize(vec3(-(uPlace.x * hu - uPlace.y * hv), -1.0, -(uPlace.y * hu + uPlace.x * hv)));
+  float crest = smoothstep(0.2, 0.95, f);
+  float value = ink * (0.06 + 1.3 * max(dot(n, uLight), 0.0) + 0.45 * crest);
+  float reached = texture(uLit, (q / uSpacing + uGrid * 0.5) / uGrid).r;
+  value *= 1.0 + 0.25 * smoothstep(reached, reached + 0.35, uTime);
+  float since = uTime - reached;
+  float current = 2.2 * exp(-pow(since / 0.05, 2.0)) + (since > 0.0 ? 0.35 * exp(-since / 0.25) : 0.0);
+  value += current * ink * (0.4 + crest);
+  if (uTime > uAccepted) {
+    float d = length(q - uCore);
+    float ring = exp(-pow((d - (uTime - uAccepted) * uRing) / 16.0, 2.0)) * (1.0 - smoothstep(uAccepted, uAccepted + 0.8, uTime));
+    value += (0.9 * ink * crest + 0.2 * m.a) * ring;
+  }
+  return value;
+}
+
+void main() {
+  vec2 css = vec2(gl_FragCoord.x, uFrame.y * uScale - gl_FragCoord.y) / uScale - uShift;
+  vec3 dir = normalize(uRot * vec3((css - uFrame * 0.5) / uFocal, -1.0));
+  outColor = vec4(0.0, 0.0, 0.0, 1.0);
+  if (dir.y <= 1e-4) return;
+  float top = uGround - uRelief;
+  float t = max(0.0, (top - uEye.y) / dir.y);
+  float floor_ = (uGround - uEye.y) / dir.y;
+  if (t > FAR) return;
+  float across = length(dir.xz);
+  float before = t;
+  bool landed = false;
+  for (int i = 0; i < 480; i++) {
+    if (t >= floor_) { t = floor_; landed = true; break; }
+    vec3 p = uEye + dir * t;
+    float gap = (uGround - heightAt(p.xz)) - p.y;
+    if (gap < 0.0) { landed = true; break; }
+    before = t;
+    t += max(gap / (dir.y + 2.6 * across), 0.08);
+    if (t > FAR) return;
+  }
+  if (!landed) return;
+  for (int i = 0; i < 8; i++) {
+    float mid = 0.5 * (before + t);
+    vec3 p = uEye + dir * mid;
+    if ((uGround - heightAt(p.xz)) - p.y < 0.0) t = mid; else before = mid;
+  }
+  vec3 hit = uEye + dir * t;
+  vec2 q = toPrint(hit.xz);
+  float distance = t;
+  // Seen at a grazing angle a cell is foreshortened; made a little finer for it, so it reaches less far
+  // over a crest's silhouette, but not so fine that the grain is lost.
+  float level = log2(uGrainPx * distance / uFocal * pow(max(dir.y, 0.12), 0.35) / 0.5);
+  float low = floor(level);
+  float coarse = 0.5 * exp2(low + 1.0);
+  float pick = cellHash(ivec2(floor(q / coarse)), int(low) + 1) < level - low ? low + 1.0 : low;
+  float size = 0.5 * exp2(pick);
+  ivec2 cell = ivec2(floor(q / size));
+  vec2 centre = (vec2(cell) + 0.5) * size;
+  // Lifted off: the grain has gone up to the key. Each grain goes on its own, at the time the lifted cells
+  // around it go (departure in choreo.js), so the ground dissolves grain by grain rather than in blocks.
+  if (uTime >= uLiftAt) {
+    float far = length(centre - uLiftEye);
+    float leaves = uLiftAt + 0.55 * smoothstep(0.0, 1.0, min(far / 520.0, 1.0)) + 0.2 * cellHash(cell, int(pick) + 96);
+    if (uTime >= leaves) return;
+  }
+  float edge = max(abs(q.x), abs(q.y));
+  float half_ = 0.5 * uGrid.x * uSpacing;
+  float shade = tone(centre) * smoothstep(FAR, 260.0, distance) * mix(0.2, 1.0, smoothstep(35.0, 110.0, distance));
+  shade *= smoothstep(half_, half_ - 50.0, edge);
+  float value = floor(shade * 4.0 + cellHash(cell, int(pick) + 32)) / 4.0;
+  outColor = vec4(uInk * value * uWeight, 1.0);
+}`;
+
 // uBand clears the strip a caption sits in, softly, so nothing moves behind its words.
 const RESOLVE = `#version 300 es
 precision highp float;
@@ -231,6 +396,7 @@ export class Grain {
       blit: this.program(FULLSCREEN, BLIT),
       lattice: this.program(FULLSCREEN, LATTICE),
       particle: this.program(PARTICLE_VERTEX, PARTICLE_FRAGMENT),
+      terrain: this.program(FULLSCREEN, TERRAIN),
       resolve: this.program(FULLSCREEN, RESOLVE),
     };
     this.columns = Math.round(format.width / format.grain);
@@ -284,10 +450,12 @@ export class Grain {
     const signs = SIGNS.map(([at], index) => ({ at, words: signWords[index].map(() => pages.rows[next++]) }));
     this.tunnel = buildTunnel(format, pages.rows.slice(0, PAGE_LINES.length), signs);
     this.print = fingerprint(format);
+    this.surface = this.floatTexture(this.print.columns, this.print.rows, this.print.surface);
+    this.lit = this.floatTexture(this.print.columns, this.print.rows, this.print.lit);
     this.cloud = keyCloud(format);
     this.gather = pairGather(format, this.print, this.cloud);
     console.log(
-      `film: ${this.print.length} print grains, ${this.cloud.grains.length} key grains, ${this.tunnel.lines.length} tunnel lines`,
+      `film: ${this.gather.pairs.length} grains lift off the print, ${this.cloud.grains.length} key grains, ${this.tunnel.lines.length} tunnel lines`,
     );
   }
 
@@ -329,6 +497,7 @@ export class Grain {
         gl.uniform1i(location, unit++);
       } else if (typeof value === 'number') gl.uniform1f(location, value);
       else if (value.length === 9) gl.uniformMatrix3fv(location, false, value);
+      else if (value.length === 4) gl.uniform4fv(location, value);
       else if (value.length === 3) gl.uniform3fv(location, value);
       else gl.uniform2fv(location, value);
     }
@@ -373,7 +542,8 @@ export class Grain {
       uCell: format.grain,
       uRows: this.rows,
       uCenter: placement.center,
-      uScale: placement.scale,
+      // Sized as the grain's key is at the same camera, so the one takes over from the other unseen.
+      uScale: placement.scale * KEY_LENS,
       uTime: k,
       uGrain: grainSeed(frame),
       uPose: keyPose(t),
@@ -486,7 +656,8 @@ export class Grain {
     const samples = this.samplesAt(t);
     const tau = diveTime(t);
     const under = smooth(span(tau, 5.7, 5.85)) * (1 - smooth(span(tau, 6.45, 6.6)));
-    const step = (SHUTTER * (1 - 0.5 * under)) / samples;
+    const tunnel = smooth(span(tau, 6.9, 7.1)) * (1 - smooth(span(tau, 8.45, 8.7)));
+    const step = (SHUTTER * (1 - 0.5 * Math.max(under, tunnel))) / samples;
     for (let i = 0; i < samples; i++) this.drawAt(t - step * i, 1 / samples, t, t - step * (i + 1));
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
@@ -506,6 +677,10 @@ export class Grain {
     if ((t > 6.5 && t < 9.2) || (t > T.implode[0] + 0.15 && t < T.implode[1] - 0.4)) return 28;
     if ((t > T.dive[0] && t < T.drop) || (t > T.implode[0] && t < T.implode[1])) return 14;
     if (t > T.regroup[0] && t < T.regroup[1] + 0.05) return 6;
+    // Low over the ridges the near ones sweep past.
+    if (t < T.regroup[0]) return 4;
+    // The key's half turns.
+    if ((t > T.turn - 0.34 && t < T.turn + 0.06) || (t > T.locked - 0.32 && t < T.locked + 0.06)) return 8;
     return 1;
   }
 
@@ -559,10 +734,10 @@ export class Grain {
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       return;
     }
-    let count;
+    if (t < TERRAIN_GONE) this.drawTerrain(t, camera, view);
+    let count = 0;
     let textures = { uDiff: this.empty, uUnder: this.empty };
-    if (t < T.regroup[0]) count = writePrint(format, t, this.print, this.instances);
-    else if (t < T.dive[0]) count = writeGather(format, t, this.gather, this.cloud, this.instances);
+    if (t >= T.regroup[0] && t < T.dive[0]) count = writeGather(format, t, this.gather, this.cloud, this.instances);
     else {
       const scene = this.apps.get(t < T.drop ? 'arrive' : 'depart');
       if (!scene) return;
@@ -592,6 +767,32 @@ export class Grain {
     }
   }
 
+  drawTerrain(t, camera, view) {
+    const { format, print } = this;
+    const place = terrainOf(format);
+    const liftOff = grainCamera(format, T.regroup[0]).pos;
+    this.bind('terrain', {
+      ...view,
+      uRot: transpose(camera.rot),
+      uSurface: this.surface,
+      uLit: this.lit,
+      uGrid: [print.columns, print.rows],
+      uSpacing: print.spacing,
+      uPlace: [place.c, place.s, place.x, place.z],
+      uGround: place.ground,
+      uRelief: format.print.relief,
+      uLight: PRINT_LIGHT,
+      uCore: format.print.core,
+      uTime: t,
+      uAccepted: T.accepted,
+      uRing: RING_SPEED,
+      uGrainPx: format.print.grain,
+      uLiftEye: place.toPrint(liftOff[0], liftOff[2]),
+      uLiftAt: T.regroup[0],
+    });
+    this.gl.drawArrays(this.gl.TRIANGLES, 0, 3);
+  }
+
   drawParticles(count, uniforms) {
     const { gl } = this;
     if (count === 0) return;
@@ -604,8 +805,12 @@ export class Grain {
   }
 }
 
+// Once the last of the print's grains has lifted off it, there is nothing left to draw of it.
+const TERRAIN_GONE = T.regroup[0] + 0.8;
+
 function latticeStrength(t) {
-  if (t < T.dive[0]) return 1;
+  // It comes up behind the key as the key gathers, not over the print.
+  if (t < T.dive[0]) return smooth(span(t, 3.6, 4.5));
   if (t < T.drop) return 1 - span(t, T.dive[0] + 0.1, 6.3);
   return span(t, T.implode[1] - 0.5, T.implode[1]) * (1 - span(t, T.fade[0], T.fade[1]));
 }
