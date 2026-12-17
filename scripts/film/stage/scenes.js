@@ -55,6 +55,8 @@ export const SCENES = [
       { at: T.type[0] - 0.01, click: composer },
       ...typing(QUESTION, ...T.type),
       { at: T.send, key: 'Enter' },
+      // Following the reply from before it reaches the composer, as the app does once scrolled to the end.
+      { at: T.works + 0.8, ...toLatest },
       { at: T.works + 1.95, ...toLatest },
     ],
   },
@@ -99,11 +101,14 @@ export const SCENES = [
     query: `${BASE}&sealed=some&touch=900`,
     from: T.sealed,
     to: T.security,
+    // The app shows the chat open a frame before its messages come; it is not seen doing so: the closed
+    // chat stays on screen, its clock stopped, until the cut to the letter.
+    hold: [T.sealed + 0.7, T.sealed + 1],
     prep: [],
     steps: [
       { at: T.sealed - 0.15, click: sidebarRow('Sealed chat') },
       { at: T.sealed - 0.1, ...hideSidebar },
-      { at: T.sealed + 0.98, ...toLatest },
+      { at: T.sealed + 1, ...toLatest },
     ],
   },
   {
@@ -142,9 +147,10 @@ export class Scene {
     return this.iframe.contentDocument;
   }
 
-  /** The scene's clock, in ms, at film time t. */
+  /** The scene's clock, in ms, at film time t: stopped through `hold`, then caught up at once. */
   clockAt(t) {
-    return this.clockBase + (t - this.anchor) * 1000;
+    const at = this.hold && t >= this.hold[0] && t < this.hold[1] ? this.hold[0] : t;
+    return this.clockBase + (at - this.anchor) * 1000;
   }
 
   async *load() {

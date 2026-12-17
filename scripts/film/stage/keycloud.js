@@ -180,6 +180,7 @@ export function keyCloud(format) {
         across,
         down.map((d) => -d),
       );
+      grains[grains.length - 1].at = [i, j];
       add(
         [x, y, -HALF_DEPTH],
         [0, 0, -1],
@@ -202,7 +203,7 @@ export function keyCloud(format) {
       }
     }
   }
-  return { grains, half: cell / 2 };
+  return { grains, half: cell / 2, cell, toGlyph };
 }
 
 /** Glyph space to world for the key standing square to the camera, its face's origin at `center`. */

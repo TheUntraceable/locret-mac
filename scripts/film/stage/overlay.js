@@ -4,7 +4,7 @@ import { T } from './shots.js';
 
 // [from, to, text, extra]: the wording is fixed; each is up for at least two seconds.
 const CAPTIONS = [
-  [0, T.turn - 0.08, 'Scan your fingerprint.'],
+  [0, T.accepted + 0.1, 'Scan your fingerprint.'],
   [T.ciphertext, T.decrypt[1] - 0.3, 'Every chat, encrypted.'],
   [T.wifi, T.works - 0.03, 'Turn off the Wi-Fi.'],
   [T.works, T.recall - 0.03, 'It still works.'],
@@ -77,6 +77,7 @@ export class Overlay {
       `<svg viewBox="0 0 24 24">${WIFI_ARCS.map((d) => `<path d="${d}"/>`).join('')}<circle cx="12" cy="19.4" r="1.5"/><path class="slash" d="M4 3.5 20.5 20"/></svg>`,
     );
     this.dim = element(root, 'dim');
+    this.hidden = element(root, 'hidden');
     this.title = element(
       root,
       'title',
@@ -199,6 +200,7 @@ export class Overlay {
     const shown = t >= TITLE.at && t < TITLE.gone ? '1' : '0';
     this.title.style.opacity = shown;
     this.dim.style.opacity = shown;
+    this.hidden.style.opacity = shown;
   }
 
   /** The reply read aloud, drawn in the film's grain: mirrored columns of cells, the sound spreading out from the middle. */
@@ -271,6 +273,8 @@ function css(format) {
 .wifi circle { fill: #fcfcfc; stroke: none; }
 .wifi .slash { stroke-dasharray: 24; }
 .dim { inset: 0; background: rgb(0 0 0 / ${1 - title.dim}); }
+.hidden { left: ${title.hide[0]}px; top: ${title.hide[1]}px; width: ${title.hide[2] - title.hide[0]}px;
+  height: ${title.hide[3] - title.hide[1]}px; background: #000; box-shadow: 0 0 60px 50px #000; }
 .title { left: 0; width: ${format.width}px; top: ${title.y * format.height}px; translate: 0 -50%; text-align: center; }
 .title, .end { white-space: nowrap; color: #fcfcfc; }
 .title .name, .end .name { font: 650 ${title.size}px/1 "Inter Variable", sans-serif; letter-spacing: -0.05em; }

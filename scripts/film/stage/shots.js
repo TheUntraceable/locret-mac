@@ -79,7 +79,12 @@ function resolve(format, framing) {
   const clip = framing.clip ?? [[0, 0, format.window.width, format.window.height]];
   const { caption } = format;
   if (!framing.rect) {
-    return { pos: cameraAt(format, { at: [0.5, 0.5], ...framing }), clip, caption: caption.baseline * format.height };
+    return {
+      pos: cameraAt(format, { at: [0.5, 0.5], ...framing }),
+      clip,
+      caption: caption.baseline * format.height,
+      fade: framing.fade,
+    };
   }
   const [x0, y0, x1, y1] = framing.rect;
   const [ax0, ay0, ax1, ay1] = format.area;
@@ -95,6 +100,7 @@ function resolve(format, framing) {
     }),
     clip,
     caption: top + height,
+    fade: framing.fade,
   };
 }
 
@@ -113,11 +119,37 @@ function framingAt(format, keys, t) {
     pos: lerp(a.pos, b.pos),
     clip: a.clip.length === b.clip.length ? a.clip.map((rect, i) => lerp(rect, b.clip[i])) : a.clip,
     caption: mix(a.caption, b.caption, u),
+    fade: a.fade,
   };
 }
 
-/** How an app scene is framed at t: its camera, the parts of the window shown, and where the caption ends. */
+/** How far into its shot (from cut to cut) t is, 0 to 1, and whether the lock's pull back follows it. */
+function shotAt(keys, scene, t) {
+  const cuts = keys.filter(([time], i) => i > 0 && keys[i - 1][0] === time).map(([time]) => time);
+  const bounds = [scene.from, ...cuts, scene.to];
+  const next = Math.max(
+    bounds.findIndex((time) => time > t),
+    1,
+  );
+  return { u: span(t, bounds[next - 1], bounds[next]), last: bounds[next] === T.implode[0] };
+}
+
+/**
+ * How an app scene is framed at t: its camera, the parts of the window shown, where the caption ends, and
+ * how far (CSS px) the top and bottom of the first part fade out. Through every shot the camera also
+ * pushes in at a steady speed, so no shot stands still, from `push` further back to the framing itself,
+ * so nothing the framing shows is ever cut. The grain lands that far back for the first; the last comes
+ * to rest, as the pull back starts from rest.
+ */
 export function appFraming(format, scene, t) {
-  const { pos, clip, caption } = framingAt(format, format.shots[scene.id], t);
-  return { camera: makeCamera({ x: pos[0], y: pos[1], z: pos[2], focal: format.focal }), clip, caption };
+  const keys = format.shots[scene.id];
+  const { pos, clip, caption, fade } = framingAt(format, keys, t);
+  const { u, last } = shotAt(keys, scene, t);
+  const back = 1 + format.push * (last ? (1 - u) ** 2 : 1 - u);
+  return {
+    camera: makeCamera({ x: pos[0], y: pos[1], z: pos[2] * back, focal: format.focal }),
+    clip,
+    caption,
+    fade,
+  };
 }

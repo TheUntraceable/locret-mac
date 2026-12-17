@@ -1,4 +1,4 @@
-import { fromFace, KEY_AIM, SKELETON, skeletonDistance, toFace } from './keycloud.js';
+import { fromFace, KEY_AIM, skeletonDistance } from './keycloud.js';
 import { fbm, seeded } from './random.js';
 import { T } from './shots.js';
 
@@ -10,9 +10,11 @@ import { T } from './shots.js';
 // real print is used. The camera flies over it as terrain, so it is grown far wider than a fingertip.
 //
 // The key is in it: its core is the key's bow, a ring of ridge, with one ridge running out of it for the
-// shaft and two short ones off that for the teeth. Every ridge round them is a ring at a ridge's spacing
-// from the one inside, so all the camera sees close up is long unbroken rings; the print's own endings,
-// forks and deltas are out beyond them, where it only sees them small.
+// shaft and two short ones off that for the teeth, and a few rings round them in the key's shape rounding
+// out into a whorl. Seen from a few ridges up, an ending or a fork is a rounded stump or a limb, so the
+// ground the camera passes low over is grown from long unbroken lanes that sweep in towards the core,
+// fanning out as they come nearer the camera; the print's own endings, forks and deltas are left to the
+// rest, which it only sees small.
 
 const smoothstep = (a, b, x) => {
   const t = Math.min(Math.max((x - a) / (b - a), 0), 1);
@@ -231,7 +233,8 @@ function keyDistance(core, unit, u, v) {
  */
 function ringDistance(core, unit, period, u, v) {
   const key = keyDistance(core, unit, u, v);
-  const round = Math.hypot(u - core[0], v - core[1]) - 2.5 * period;
+  // A little long down the finger and not quite even, as a whorl's rings are.
+  const round = Math.hypot(u - core[0], (v - core[1]) / 1.12) - 2.5 * period + 16 * (fbm(u / 260, v / 260, 5) - 0.5);
   return key + (round - key) * smoothstep(1.5 * period, 6 * period, key);
 }
 
@@ -263,6 +266,59 @@ function rings(core, unit, whorl, { columns, rows, period }) {
   return { angle, wave, weight };
 }
 
+/**
+ * The lanes the ground ahead of the camera is grown from: arcs round `sweep`, a point far off to one side,
+ * a ridge's spacing apart where they meet the core's rings and further apart (`fan`) towards the camera,
+ * gently wavering; held over the wedge the camera looks along (`wedge`: from how far out from the core,
+ * and how wide for each unit further), let go round it. Joined with the rings, as direction and ridges.
+ */
+function lanes(core, { sweep, fan, wedge }, guide, { columns, rows, period, seed }) {
+  const along = (u, v) => {
+    const r = Math.hypot(u - sweep[0], v - sweep[1]);
+    const track = Math.hypot(core[0] - sweep[0], v - sweep[1]);
+    const spacing = period * (1 + (fan - 1) * smoothstep(wedge[0], wedge[0] + 280, v - core[1]));
+    return (r - track) / spacing + 0.3 * (fbm(u / 140, v / 140, seed + 23) - 0.5);
+  };
+  const e = 0.4;
+  for (let j = 0; j < rows; j++) {
+    for (let i = 0; i < columns; i++) {
+      const k = j * columns + i;
+      const u = (i + 0.5 - columns / 2) * SPACING;
+      const v = (j + 0.5 - rows / 2) * SPACING;
+      const out = v - core[1];
+      const weight =
+        smoothstep(wedge[0], wedge[0] + 70, out) *
+        smoothstep(wedge[1] * out + 80, wedge[1] * out, Math.abs(u - core[0]));
+      if (weight <= guide.weight[k]) continue;
+      const n = along(u, v);
+      const gu = along(u + e, v) - along(u - e, v);
+      const gv = along(u, v + e) - along(u, v - e);
+      guide.angle[k] = Math.atan2(-gu, -gv);
+      guide.wave[k] = Math.max(-1, Math.min(1, 1.7 * Math.cos(2 * Math.PI * n)));
+      guide.weight[k] = weight;
+    }
+  }
+  return guide;
+}
+
+/**
+ * How much of the sun reaches the ground round the core before the scan's light does, 0 to 1: the core
+ * lies in shadow out to about `radius`, its edge wandering and soft, as ground falling away into the dark.
+ */
+function shadow(core, { radius, wander, edge }, { columns, rows, seed }) {
+  const shade = new Float32Array(columns * rows);
+  for (let j = 0; j < rows; j++) {
+    for (let i = 0; i < columns; i++) {
+      const u = (i + 0.5 - columns / 2) * SPACING;
+      const v = (j + 0.5 - rows / 2) * SPACING;
+      const wobble = 0.75 * (fbm(u / 150, v / 150, seed + 31) - 0.5) + 0.25 * (fbm(u / 45, v / 45, seed + 37) - 0.5);
+      const r = Math.hypot(u - core[0], v - core[1]) + 4 * wander * wobble;
+      shade[j * columns + i] = smoothstep(radius - edge / 2, radius + edge / 2, r);
+    }
+  }
+  return shade;
+}
+
 /** A separable Gaussian blur, for the light a lit ridge throws on its neighbours. */
 function blur(map, columns, rows, sigma) {
   const radius = Math.ceil(sigma * 2.5);
@@ -286,12 +342,12 @@ function blur(map, columns, rows, sigma) {
 }
 
 /**
- * When the scan's light reaches each sample: it sets off from each of `sources` ([grid point, head start])
- * and runs along the ridges, as current runs along a wire, crossing a valley only where it has to, so it
- * races out along the curves and takes the forks. Dijkstra over the grid, with the cost of a step growing
- * as the ground under it stops touching the glass.
+ * When the scan's light reaches each sample: it sets off from `from` and runs along the ridges, as current
+ * runs along a wire, crossing a valley only where it has to, so it races out along the curves and takes
+ * the forks. Dijkstra over the grid, with the cost of a step growing as the ground under it stops touching
+ * the glass, by `valley` at each sample.
  */
-function arrival(touch, columns, rows, sources) {
+function arrival(touch, valley, columns, rows, from) {
   const size = columns * rows;
   const cost = new Float32Array(size).fill(Number.POSITIVE_INFINITY);
   const heap = new Int32Array(size * 4);
@@ -327,11 +383,9 @@ function arrival(touch, columns, rows, sources) {
     keys[n] = c;
     return top;
   };
-  for (const [[i, j], delay] of sources) {
-    const start = Math.round(j) * columns + Math.round(i);
-    cost[start] = delay;
-    push(start, delay);
-  }
+  const start = Math.round(from[1]) * columns + Math.round(from[0]);
+  cost[start] = 0;
+  push(start, 0);
   const steps = [
     [1, 0, 1],
     [-1, 0, 1],
@@ -353,7 +407,7 @@ function arrival(touch, columns, rows, sources) {
       const b = j + dj;
       if (a < 0 || b < 0 || a >= columns || b >= rows) continue;
       const m = b * columns + a;
-      const c = at + d * (1 + 100 * (1 - touch[m]) ** 2);
+      const c = at + d * (1 + valley[m] * (1 - touch[m]) ** 2);
       if (c < cost[m] && length < heap.length) {
         cost[m] = c;
         push(m, c);
@@ -366,7 +420,8 @@ function arrival(touch, columns, rows, sources) {
 /**
  * The print as terrain, in print units (world px, centred, y down the finger): for each sample of the grid
  * the ridge field, where a ridge starts to touch, what of it is left after pores, creases and dry patches,
- * and the light a ridge throws on its neighbours; and when the scan's light reaches it.
+ * and the light a ridge throws on its neighbours; and when the scan's light reaches it, and how much sun
+ * it has before then.
  */
 export function fingerprint(format) {
   const { print, key } = format;
@@ -375,28 +430,17 @@ export function fingerprint(format) {
   const columns = Math.round(print.extent / SPACING);
   const rows = columns;
   const grid = { columns, rows, half, ...pattern };
-  const guide = rings(core, key.unit, whorl, grid);
+  const ringed = rings(core, key.unit, whorl, grid);
+  const valley = ringed.weight.map((w) => 40 + (4 - 40) * w);
+  const guide = lanes(core, print.lanes, ringed, grid);
   const { field, angle } = growField(grid, guide);
   const { level, keep } = press(field, angle, guide.weight, grid);
   const touch = field.map((f, k) => smoothstep(level[k] - 0.2, level[k] + 0.2, f) * keep[k]);
   const glow = blur(touch, columns, rows, (0.3 * pattern.period) / SPACING);
   const toGrid = ([u, v]) => [u / SPACING + columns / 2 - 0.5, v / SPACING + rows / 2 - 0.5];
-  // The light sets off on every ring where it crosses the camera's line on the far side of the core, in
-  // sight from the first frame, the outer ones first, and races round each both ways towards the camera; the key's own lines last, from where the shaft leaves the bow, so it runs round
-  // the bow and out along the shaft into the teeth as the light arrives.
-  const toSeconds = SPACING / scan.speed;
-  const count = Math.floor(whorl[0] / pattern.period);
-  const sources = [];
-  for (let ring = 1, s = 0; ring <= count; s += 0.25) {
-    const v = core[1] - s;
-    if (ringDistance(core, key.unit, pattern.period, core[0], v) < ring * pattern.period) continue;
-    sources.push([toGrid([core[0], v]), ((count - ring) * scan.stagger) / toSeconds]);
-    ring++;
-  }
-  const [fx, fy] = toFace(SKELETON[1].from);
-  const junction = [core[0] + (fx - KEY_AIM[0]) * key.unit, core[1] - (fy - KEY_AIM[1]) * key.unit];
-  sources.push([toGrid(junction), (count * scan.stagger) / toSeconds]);
-  const raw = arrival(touch, columns, rows, sources);
+  // The light sets off ahead of the camera, in sight from the first frame, races along the lanes and
+  // round the print, and crosses the rings into the core more easily, so it is at the key as the scan ends.
+  const raw = arrival(touch, valley, columns, rows, toGrid(scan.from));
   // Smoothed with each sample weighted by how much it touches, so a valley and a flank take the time of
   // the ridge beside them and the light's front runs clean along each ridge.
   const weight = touch.map((w) => w * w + 1e-4);
@@ -408,11 +452,15 @@ export function fingerprint(format) {
     sigma,
   );
   const total = blur(weight, columns, rows, sigma);
+  const [ci, cj] = toGrid(core).map(Math.round);
+  const atCore = weighted[cj * columns + ci] / total[cj * columns + ci];
+  const shade = shadow(core, print.shadow, grid);
   const surface = new Float32Array(columns * rows * 4);
   const lit = new Float32Array(columns * rows * 4);
   for (let k = 0; k < columns * rows; k++) {
     surface.set([field[k], level[k], keep[k], glow[k]], k * 4);
-    lit[k * 4] = T.scan[0] + (weighted[k] / total[k]) * toSeconds;
+    lit[k * 4] = T.scan[0] + (T.scan[1] - T.scan[0]) * (weighted[k] / total[k] / atCore);
+    lit[k * 4 + 1] = shade[k];
   }
   return { columns, rows, spacing: SPACING, surface, lit };
 }

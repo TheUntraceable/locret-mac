@@ -5,6 +5,7 @@ import {
   FIGURE,
   grainSeed,
   keyPlacement,
+  keyTiles,
   keyTime,
   PAGE_LINES,
   PRINT_LIGHT,
@@ -23,8 +24,8 @@ import { KEY_AIM, keyCloud, SKELETON_GLSL } from './keycloud.js';
 import { RISE, T } from './shots.js';
 
 const INK = [252 / 255, 252 / 255, 252 / 255];
-// Half a frame: the streaks of a 180° shutter; through the key and back out, an eighth, so its characters
-// stay characters at the speed they pass.
+// Half a frame: the streaks of a 180° shutter; through the key and back out, a sixteenth, so its
+// characters stay characters at the speed they pass.
 const SHUTTER = 0.5 / 60;
 const MAX_PARTICLES = 400_000;
 const TILE = 8;
@@ -160,7 +161,7 @@ void main() {
   vec3 color;
   vec2 dx = dFdx(vUv);
   vec2 dy = dFdy(vUv);
-  float cells = max(1.0, floor(vSize.x / (vSize.y * CELL_ASPECT * 0.92)));
+  float cells = max(1.0, floor(vSize.x / (vSize.y * CELL_ASPECT * 0.72)));
   float aspect = (vSize.x / cells) / vSize.y;
   float h = 0.78;
   vec2 row = vec2(cells * aspect / (CELL_ASPECT * h), 1.0 / h);
@@ -226,11 +227,12 @@ uniform float uPeriod;
 uniform vec2 uFigure;
 uniform float uGlow;
 uniform float uHandover;
+uniform vec4 uCaption;
 uniform float uWeight;
 uniform vec3 uInk;
 out vec4 outColor;
 
-const float FAR = 900.0;
+const float FAR = 2000.0;
 ${SKELETON_GLSL}
 
 uint mixBits(uint h) {
@@ -256,9 +258,15 @@ vec4 cubic(float v) {
   return vec4(x, y, z, 6.0 - x - y - z) / 6.0;
 }
 
+// Beyond the grown square the print goes on in its mirror image, far enough off that no seam is made out.
+vec2 fold(vec2 q) {
+  float h = 0.5 * uGrid.x * uSpacing - 2.0;
+  return h - abs(mod(q + h, 4.0 * h) - 2.0 * h);
+}
+
 // The surface maps at a print point, through a cubic B-spline in four bilinear taps.
 vec4 surfaceAt(vec2 q) {
-  vec2 texel = q / uSpacing + uGrid * 0.5 - 0.5;
+  vec2 texel = fold(q) / uSpacing + uGrid * 0.5 - 0.5;
   vec2 f = fract(texel);
   texel -= f;
   vec4 xc = cubic(f.x);
@@ -318,8 +326,10 @@ float tone(vec2 q) {
   vec3 n = normalize(vec3(-(uPlace.x * hu - uPlace.y * hv), -1.0, -(uPlace.y * hu + uPlace.x * hv)));
   float crest = smoothstep(0.2, 0.95, f);
   float sun = sunAt(q, uRelief * (0.5 + 0.5 * shape(f)));
-  float value = ink * (0.03 + (0.6 * max(dot(n, uLight), 0.0) + 0.1 * crest) * sun);
-  float reached = texture(uLit, (q / uSpacing + uGrid * 0.5) / uGrid).r;
+  float value = ink * (0.03 + (1.0 * max(dot(n, uLight), 0.0) + 0.15 * crest) * sun);
+  vec2 scan = texture(uLit, (fold(q) / uSpacing + uGrid * 0.5) / uGrid).rg;
+  float reached = scan.x;
+  value *= mix(scan.y, 1.0, smoothstep(reached - 0.04, reached + 0.12, uTime));
   value *= 1.0 + 0.2 * smoothstep(reached, reached + 0.3, uTime);
   float since = uTime - reached;
   float current = 2.2 * exp(-pow(since / 0.03, 2.0)) + (since > 0.0 ? 0.6 * exp(-since / 0.22) : 0.0);
@@ -332,8 +342,7 @@ void main() {
   vec3 dir = normalize(uRot * vec3((css - uFrame * 0.5) / uFocal, -1.0));
   outColor = vec4(0.0, 0.0, 0.0, 1.0);
   if (dir.y <= 1e-4) return;
-  float top = uGround - uRelief;
-  float t = max(0.0, (top - uEye.y) / dir.y);
+  float t = 0.0;
   float floor_ = (uGround - uEye.y) / dir.y;
   if (t > FAR) return;
   float across = length(dir.xz);
@@ -345,7 +354,7 @@ void main() {
     float gap = (uGround - heightAt(p.xz)) - p.y;
     if (gap < 0.0) { landed = true; break; }
     before = t;
-    t += max(gap / (dir.y + 2.6 * across), 0.08);
+    t += max(gap / (dir.y + 3.6 * across), 0.08);
     if (t > FAR) return;
   }
   if (!landed) return;
@@ -371,12 +380,10 @@ void main() {
   float key = skeleton(glyphOf(uAim + vec2(centre.x - uCore.x, uCore.y - centre.y) / uUnit)) * uUnit;
   bool line = key < uFigure.x * uPeriod;
   if (line && uTime >= uHandover) return;
-  float edge = max(abs(q.x), abs(q.y));
-  float half_ = 0.5 * uGrid.x * uSpacing;
-  // The light does not reach the ground nearest the camera while the caption stands over it.
-  float pool = mix(1.0, 0.04, uPool * smoothstep(0.36, 0.48, dir.y));
-  float dark = 1.0 - smoothstep(0.0, 0.25, uTime - uDarkAt - length(centre - uCore) / uDark);
-  float shade = tone(centre) * smoothstep(FAR, 450.0, distance) * pool * smoothstep(half_, half_ - 50.0, edge) * dark;
+  // The ground behind the caption is dimmed while it stands there.
+  float pool = mix(1.0, 0.04, uPool * (1.0 - smoothstep(0.55, 1.0, length((css - uCaption.xy) / uCaption.zw))));
+  float dark = 1.0 - smoothstep(0.0, 0.25, uTime - uDarkAt - min(length(centre - uCore), 600.0) / uDark);
+  float shade = tone(centre) * (1.0 - smoothstep(900.0, FAR, distance)) * pool * dark;
   if (line) {
     float reached = texture(uLit, (centre / uSpacing + uGrid * 0.5) / uGrid).r;
     float glow = uGlow * smoothstep(uFigure.x * uPeriod, uFigure.y * uPeriod, key);
@@ -491,6 +498,7 @@ export class Grain {
     this.lit = this.floatTexture(this.print.columns, this.print.rows, this.print.lit);
     this.cloud = keyCloud(format);
     this.rise = buildRise(format, this.cloud);
+    this.tiles = keyTiles(this.cloud);
     this.field = buildField(format, pages.rows);
     console.log(
       `film: ${this.rise.pairs.length} grains stand up out of the print, ${this.cloud.grains.length} key grains, ${this.field.length} lines in the field`,
@@ -691,7 +699,7 @@ export class Grain {
     gl.clearColor(0, 0, 0, 1);
     gl.clear(gl.COLOR_BUFFER_BIT);
     const samples = samplesAt(phase);
-    const step = (phase.name === 'dive' || phase.name === 'implode' ? SHUTTER / 4 : SHUTTER) / samples;
+    const step = (phase.name === 'dive' || phase.name === 'implode' ? SHUTTER / 8 : SHUTTER) / samples;
     for (let i = 0; i < samples; i++) this.drawAt(t - step * i, 1 / samples, t, t - step * (i + 1));
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
@@ -774,7 +782,7 @@ export class Grain {
     }
     const ending = t >= T.drop;
     const center = ending ? line.endKey : line.diveKey;
-    this.drawParticles(writeKey(format, camera, center, this.cloud, this.instances, 0), particles);
+    this.drawParticles(writeKey(format, camera, center, this.cloud, this.tiles, this.instances, 0), particles);
     this.drawParticles(writeField(format, t, this.field, this.instances), { ...particles, uDiff: this.pageTexture });
     const scene = this.apps.get(ending ? 'depart' : 'arrive');
     if (scene) {
@@ -814,6 +822,7 @@ export class Grain {
       uFigure: [FIGURE.outer, FIGURE.inner],
       uGlow: FIGURE.glow,
       uHandover: RISE[0],
+      uCaption: format.print.quiet,
     });
     this.gl.drawArrays(this.gl.TRIANGLES, 0, 3);
   }

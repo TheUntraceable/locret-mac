@@ -15,11 +15,14 @@ export function lineOf(format) {
   return cache.get(format);
 }
 
-/** ∫ of a velocity that eases up from rest over `rise` seconds and back down to rest over the last `fall`. */
-function glide(from, to, rise, fall) {
+/**
+ * ∫ of a velocity that eases up from rest over `rise` seconds and back down over the last `fall`, to `rest`
+ * of its top speed.
+ */
+function glide(from, to, rise, fall, rest) {
   const steps = 4000;
   const table = new Float64Array(steps + 1);
-  const speed = (t) => smooth(span(t, from, from + rise)) * (1 - smooth(span(t, to - fall, to)));
+  const speed = (t) => smooth(span(t, from, from + rise)) * (1 - (1 - rest) * smooth(span(t, to - fall, to)));
   for (let i = 1; i <= steps; i++) {
     const [a, b] = [from + ((i - 1) * (to - from)) / steps, from + (i * (to - from)) / steps];
     table[i] = table[i - 1] + ((speed(a) + speed(b)) / 2) * (b - a);
@@ -45,17 +48,23 @@ function buildLine(format) {
     const tail = settle * (0.5 - u + u ** 3 - u ** 4 / 2);
     return line.speed * (tail + Math.max(slowing[0] - t, 0));
   };
-  // Through the key's face as the ciphertext is seen, on through the field, to rest square on the window.
-  const push = glide(T.dive[0], T.drop, 1.25, 0.75);
+  // Through the key's face as the ciphertext is seen, on through the field, slowing to the first app
+  // shot's push, square on the window and as far short of filling the frame with it as that push starts.
+  // The slowing comes after the ciphertext, so the speed does not depend on where it ends.
+  const flight = (rest) => glide(T.dive[0], T.drop, 1.25, 0.75, rest);
   const face = HALF_DEPTH * unit;
-  const speed = (landing - face) / push(T.ciphertext);
+  const speed = (landing - face) / flight(0)(T.ciphertext);
+  const fillDistance = focal * dive.window;
+  const push = flight((fillDistance * format.push) / (T.type[0] - T.drop) / speed);
   const arrival = landing - speed * push(T.drop);
+  const window = arrival - fillDistance * (1 + format.push);
+  const fill = window + fillDistance;
   const departure = (focal * unit) / end.keyUnit;
   const z = (t) => {
     if (t <= T.dive[0]) return landing + ahead(t);
-    if (t <= T.implode[0]) return landing - speed * push(Math.min(t, T.drop));
+    if (t < T.implode[0]) return landing - speed * push(Math.min(t, T.drop));
     const v = span(t, T.implode[0], T.implode[1]);
-    return mix(arrival, departure, v ** 3 * (10 - 15 * v + 6 * v * v));
+    return mix(fill, departure, v ** 3 * (10 - 15 * v + 6 * v * v));
   };
   const ground = line.stand * unit;
   return {
@@ -73,7 +82,7 @@ function buildLine(format) {
     diveKey: [-KEY_AIM[0] * unit, KEY_AIM[1] * unit, 0],
     endKey: [(end.key[0] * departure) / focal, (end.key[1] * departure) / focal, 0],
     arrival,
-    window: arrival - focal * dive.window,
+    window,
     face,
   };
 }

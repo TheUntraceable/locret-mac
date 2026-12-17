@@ -1,7 +1,17 @@
 import dinner from '../replies/dinner.json';
 import { mix, project, smooth, span } from './camera.js';
 import { grainCamera, lineOf, riseFrame } from './flight.js';
-import { fromFace, KEY_AIM, keyFrame, onSkeleton, SKELETON, shadeGrain, skeletonDistance, toFace } from './keycloud.js';
+import {
+  fromFace,
+  HALF_DEPTH,
+  KEY_AIM,
+  keyFrame,
+  onSkeleton,
+  SKELETON,
+  shadeGrain,
+  skeletonDistance,
+  toFace,
+} from './keycloud.js';
 import { seeded } from './random.js';
 import { RISE, T } from './shots.js';
 
@@ -236,31 +246,75 @@ export function writeRise(format, t, rise, out) {
 }
 
 /**
- * The key's grains, square on to the camera with its face's origin at `center`. Close to, each is big
- * enough to be seen for what it is, a character of the ciphertext, and they draw apart so what lies behind
- * the face shows between them; right at the lens they go before they can glare.
+ * The key's face cut into tiles of TILE × TILE grains, each to be one character of the ciphertext: only
+ * whole tiles, so the key's outline keeps its fine grain. `blockOf` gives each grain's tile, or -1.
  */
-export function writeKey(format, camera, center, cloud, out, index) {
+const TILE = 3;
+export function keyTiles(cloud) {
+  const tiles = new Map();
+  const blockOf = new Int32Array(cloud.grains.length).fill(-1);
+  cloud.grains.forEach((grain, id) => {
+    if (!grain.at) return;
+    const key = `${Math.floor(grain.at[0] / TILE)} ${Math.floor(grain.at[1] / TILE)}`;
+    if (!tiles.has(key)) tiles.set(key, []);
+    tiles.get(key).push(id);
+  });
+  const list = [];
+  for (const [key, members] of tiles) {
+    if (members.length < TILE * TILE) continue;
+    const [bx, by] = key.split(' ').map(Number);
+    const [x, y] = cloud.toGlyph((bx * TILE + TILE / 2) * cloud.cell, (by * TILE + TILE / 2) * cloud.cell);
+    const { u, v } = cloud.grains[members[0]];
+    for (const id of members) blockOf[id] = list.length;
+    list.push({
+      q: [x, y, cloud.grains[members[0]].q[2]],
+      u,
+      v,
+      count: members.length,
+      glyph: Math.floor(cellHash(bx, by, 9) * 64),
+    });
+  }
+  return { list, blockOf, sums: new Float32Array(list.length) };
+}
+
+/**
+ * The key's grains, square on to the camera with its face's origin at `center`. As the camera closes on
+ * the face, each whole tile of grains is replaced in place by one character of the ciphertext, as bright on
+ * average as the grains it replaces and brighter still nearer, so the face becomes a wall of lit characters
+ * to go through; its sides go with it, as edge on they would streak past.
+ */
+export function writeKey(format, camera, center, cloud, tiles, out, index) {
+  const { unit } = format.key;
   const frame = keyFrame(format, center);
-  const across = 2 * cloud.half * format.key.unit;
+  const face = camera.pos[2] - (center[2] + HALF_DEPTH * unit);
+  const swap = smoothstep(170, 115, face);
+  const level = 1 + 0.7 * smoothstep(110, 10, face);
+  const k = cloud.half * unit;
+  tiles.sums.fill(0);
   let next = index;
   cloud.grains.forEach((grain, id) => {
     const p = frame.point(grain.q);
-    const n = frame.direction(grain.n).map((x) => x / format.key.unit);
+    if (camera.pos[2] - p[2] < 1) return;
+    const n = frame.direction(grain.n).map((x) => x / unit);
     const value = shadeGrain(n, p, camera.pos, id, KEY_SEED);
-    if (value === 0) return;
-    const depth = camera.pos[2] - p[2];
-    if (depth < 1) return;
-    const size = (across * camera.focal) / depth;
-    const glyphMix = smoothstep(6, 16, size);
-    // Close to, only the face is characters; its sides, edge on, would streak past like a tunnel's walls.
-    const facing = mix(1, smoothstep(0.6, 0.95, n[2] / Math.hypot(...n)), glyphMix);
-    const shown = mix(value, 0.75 + 0.25 * value, glyphMix) * facing * (1 - smoothstep(70, 260, size));
-    if (shown <= 0.001) return;
-    const k = cloud.half * format.key.unit * mix(1, 0.85, glyphMix);
-    const u = frame.direction(grain.u).map((x) => (x / format.key.unit) * k);
-    const v = frame.direction(grain.v).map((x) => (x / format.key.unit) * k);
-    next = put(out, next, p, u, v, shown, MODE.grain, Math.floor(cellHash(id, 0, 7) * 64), 0, glyphMix, null);
+    const block = tiles.blockOf[id];
+    if (block >= 0) tiles.sums[block] += value;
+    const kept = grain.at && block < 0 ? 1 : 1 - swap;
+    if (value * kept <= 0.001) return;
+    const u = frame.direction(grain.u).map((x) => (x / unit) * k);
+    const v = frame.direction(grain.v).map((x) => (x / unit) * k);
+    next = put(out, next, p, u, v, value * kept, MODE.grain, 0, 0, 0, null);
+  });
+  if (swap === 0) return next;
+  tiles.list.forEach((tile, i) => {
+    const p = frame.point(tile.q);
+    if (camera.pos[2] - p[2] < 1) return;
+    // A character lights under half its cell; this much over the grains' tone keeps the average.
+    const value = 2.4 * (tiles.sums[i] / tile.count) * level * swap;
+    if (value <= 0.001) return;
+    const u = frame.direction(tile.u).map((x) => (x / unit) * k * TILE);
+    const v = frame.direction(tile.v).map((x) => (x / unit) * k * TILE);
+    next = put(out, next, p, u, v, value, MODE.grain, tile.glyph, 0, 0.9, null);
   });
   return next;
 }
@@ -275,35 +329,82 @@ function waveAt(format, z) {
   return mix(T.decrypt[0], waveEnd(), (from - z) / (from - line.window));
 }
 
-const waveEnd = () => mix(T.decrypt[0], T.decrypt[1], 0.6);
+const waveEnd = () => mix(T.decrypt[0], T.decrypt[1], 0.35);
 
 /**
- * The field behind the key: lines of the owner's chats, encrypted, hung at every depth from the key's back
- * to just short of where the camera stops, upright and square on, none on the camera's own line. Each
- * turns to plaintext as the wave passes it.
+ * The field behind the key: lines of the owner's chats, encrypted, hung upright and square on in layers
+ * from the key's back to just short of where the camera stops, so a few layers are in sight at a time with
+ * dark between them, the nearest passing close on every side. A line is kept only if, from everywhere on
+ * the camera's way through, it never covers another line while both are bright, or the window (with a
+ * margin of dark round each), so the window shows through them.
+ * Each turns to plaintext as the wave passes it.
  */
 export function buildField(format, rows) {
   const random = seeded(4242);
   const line = lineOf(format);
-  const { count, reach } = format.dive.field;
-  const [near, far] = [-line.face - 4, line.arrival + 20];
+  const { focal, width, height } = format;
+  const { layer, lines, tries, height: tall, hole, reach, bright } = format.dive.field;
+  const view = [width / 2 / focal, height / 2 / focal];
+  // The window as it lies at the end of the line: the app's frame, fitted to the film's.
+  const fit = Math.min(width / format.window.width, height / format.window.height);
+  const windowSize = [
+    (fit * format.window.width * format.dive.window) / 2,
+    (fit * format.window.height * format.dive.window) / 2,
+  ];
+  const kept = [{ p: [0, 0, line.window], half: windowSize, reach: 700 }];
+  // Where it is on screen from z (half sizes and middle, over the focal length), with its margin; null
+  // where it is too faint, too near to be sharp, or out of the frame.
+  const seen = (item, z) => {
+    const d = z - item.p[2];
+    if (d < 30 || d > item.reach) return null;
+    const [w, h] = item.half;
+    // A line passing close is large and out of focus by then; it may sweep over the rest.
+    if (item.passes && h / d > 0.0625) return null;
+    const box = [item.p[0] / d, item.p[1] / d, (w + 0.25 * h) / d, (1.15 * h) / d];
+    if (Math.abs(box[0]) - box[2] > view[0] || Math.abs(box[1]) - box[3] > view[1]) return null;
+    return box;
+  };
+  const clear = (item) => {
+    for (const other of kept) {
+      if (Math.abs(other.p[2] - item.p[2]) > Math.max(item.reach, other.reach)) continue;
+      const from = Math.max(item.p[2], other.p[2]) + 30;
+      for (let z = from; z <= Math.min(line.face, from + item.reach); z += 3) {
+        const a = seen(item, z);
+        const b = a && seen(other, z);
+        if (b && Math.abs(a[0] - b[0]) < a[2] + b[2] && Math.abs(a[1] - b[1]) < a[3] + b[3]) return false;
+      }
+    }
+    return true;
+  };
   const items = [];
-  while (items.length < count) {
-    const z = mix(near, far, random());
-    const x = (random() * 2 - 1) * reach[0];
-    const y = (random() * 2 - 1) * reach[1];
-    if (Math.hypot(x / 1.6, y) < 18) continue;
-    const row = rows[Math.floor(random() * rows.length)];
-    const height = 3 + 5 * random() ** 2;
-    items.push({
-      p: [x, y, z],
-      width: row.aspect * height,
-      height,
-      rect: row.rect,
-      flip: waveAt(format, z),
-      bright: 0.6 + 0.4 * random(),
-      seed: items.length,
-    });
+  // In the order the camera meets them, to between where it stops and the window, so lines are still
+  // round the window as it comes.
+  for (let z = -line.face - 6; z > line.arrival - 110; z -= layer) {
+    let placed = 0;
+    for (let n = 0; n < tries && placed < lines; n++) {
+      // Each layer first places one close above or below the line, to pass the camera large, clear of the
+      // window ahead.
+      const close = placed === 0 && n < tries / 4;
+      const r = close ? mix(2.5 * hole, 6 * hole, random()) : hole * (reach / hole) ** random();
+      const angle = close ? (random() < 0.5 ? 0.5 : 1.5) * Math.PI + (random() - 0.5) * 1.2 : random() * 2 * Math.PI;
+      const row = rows[Math.floor(random() * rows.length)];
+      const h = mix(tall[0], tall[1], random());
+      const p = [1.6 * r * Math.cos(angle), r * Math.sin(angle), z + (random() - 0.5) * 0.3 * layer];
+      // Only where it is bright: further off, dim and small, lines may cross.
+      const item = { p, half: [(row.aspect * h) / 2, h / 2], reach: bright, passes: true };
+      if (!clear(item)) continue;
+      kept.push(item);
+      placed++;
+      items.push({
+        p,
+        width: row.aspect * h,
+        height: h,
+        rect: row.rect,
+        flip: waveAt(format, p[2]),
+        bright: 0.75 + 0.25 * random(),
+        seed: items.length,
+      });
+    }
   }
   return items;
 }
@@ -312,18 +413,27 @@ export function buildField(format, rows) {
 const blurOf = (pixels) => Math.min(Math.max(Math.log2(pixels / 34), 0), 3.5);
 
 /**
- * How much of the field and the window show: from going through the key's face (the key hides nothing,
- * as light adds up, so nothing behind it may show before), to the end card.
+ * How much of the field and the window show: only while the camera is inside the key, as light adds up
+ * and the key hides nothing behind it. Going in, from crossing its face; coming back out, gone as the face
+ * closes over them.
  */
-function presence(t) {
-  if (t < T.drop) return smooth(span(t, T.ciphertext - 0.05, T.ciphertext + 0.15));
-  return 1 - smooth(span(t, T.implode[1] - 0.7, T.implode[1] - 0.15));
+function presence(format, t, camera) {
+  // Full as the face is crossed, so the last of the key's light gives straight onto the field.
+  if (t < T.drop) return smooth(span(t, T.ciphertext - 0.1, T.ciphertext + 0.03));
+  const { face } = lineOf(format);
+  // Still full as the face is crossed, so the frame never empties between the field and the key.
+  return 1 - smoothstep(face - 5, face + 45, camera.pos[2]);
 }
 
 export function writeField(format, t, field, out) {
   const camera = grainCamera(format, t);
-  const shown = presence(t);
+  // The last lines, still round the window as the camera comes to rest, go as the name comes up, and
+  // come back as the window breaks up after the lock.
+  const shown =
+    presence(format, t, camera) *
+    (t < T.drop ? 1 - smooth(span(t, T.drop - 0.15, T.drop)) : smooth(span(t, T.implode[0], T.implode[0] + 0.3)));
   if (shown === 0) return 0;
+  const { far } = format.dive.field;
   let index = 0;
   for (const item of field) {
     const depth = camera.pos[2] - item.p[2];
@@ -331,7 +441,7 @@ export function writeField(format, t, field, out) {
     const pixels = (item.height * camera.focal) / depth;
     const blur = blurOf(pixels);
     const value =
-      1.7 * item.bright * shown * smoothstep(3, 22, depth) * smoothstep(1000, 450, depth) * (1 / (1 + 0.3 * blur));
+      2.6 * item.bright * shown * smoothstep(3, 22, depth) * smoothstep(far, 0.6 * far, depth) * (1 / (1 + 0.3 * blur));
     if (value < 0.003) continue;
     // Locking, the chats are ciphertext again.
     const flip = t < T.drop ? span(t, item.flip, item.flip + 0.22) : 0;
@@ -357,7 +467,7 @@ export function prepareAppParticles(format, pieces) {
     return {
       ...piece,
       home: [cx * scale, cy * scale, line.window],
-      flip: waveEnd() + (T.decrypt[1] - 0.2 - waveEnd()) * out,
+      flip: mix(waveEnd(), T.decrypt[1] - 0.35, out),
       lock: T.implode[0] + 0.05 + 0.3 * (1 - out),
       seed: Math.floor(random() * 1000),
     };
@@ -368,14 +478,18 @@ export function writeApp(format, t, pieces, out) {
   const camera = grainCamera(format, t);
   const scale = format.dive.window;
   const depth = camera.pos[2] - lineOf(format).window;
-  const shown = presence(t) * smoothstep(1500, 900, depth);
+  // Its words come into the field once the window is large enough to be made out as one.
+  const shown = presence(format, t, camera) * smoothstep(700, 420, depth);
   if (shown === 0) return 0;
   let index = 0;
   for (const piece of pieces) {
     const flip = t < T.drop ? span(t, piece.flip, piece.flip + 0.2) : 1 - span(t, piece.lock, piece.lock + 0.2);
     const mode = piece.kind === 'word' ? MODE.word : MODE.tile;
     // The window's surfaces come with the wave: till then its words are only more lines in the field.
-    const value = mode === MODE.tile ? shown * flip : shown;
+    // Lit a little over its own look as it comes, for the dark between the field and the name; the name's
+    // dimming hides the step back.
+    const lift = t < T.drop ? 2 : 1;
+    const value = (mode === MODE.tile ? shown * flip : shown) * lift;
     const [w, h] = [(piece.width / 2) * scale, (piece.height / 2) * scale];
     index = put(
       out,
@@ -400,7 +514,7 @@ const reply = dinner.events
   .map(([, content]) => content)
   .join('')
   .replaceAll('**', '');
-// Cut into runs of one to five words, so the field holds lines of every length.
+// Cut into runs of 12 to 30 characters, so each reads as a line of text.
 export const PAGE_LINES = phrases(
   [
     reply,
@@ -419,10 +533,14 @@ function phrases(text) {
   const out = [];
   for (const paragraph of text.split(/\n+/)) {
     const words = paragraph.split(' ').filter(Boolean);
-    for (let i = 0; i < words.length; ) {
-      const count = 1 + ((i * 7 + words.length) % 5);
-      out.push(words.slice(i, i + count).join(' '));
-      i += count;
+    let run = [];
+    for (const [i, word] of words.entries()) {
+      run.push(word);
+      const length = run.join(' ').length;
+      if (length >= 12 + ((i * 7 + words.length) % 19) || (i === words.length - 1 && length >= 12)) {
+        out.push(run.join(' '));
+        run = [];
+      }
     }
   }
   return out;

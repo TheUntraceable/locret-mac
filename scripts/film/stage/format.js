@@ -11,8 +11,11 @@ const whole = { rect: [0, 0, 960, 600] };
 // shot's time).
 const block = (rect) => ({ rect, clip: [rect] });
 const composer = block([100, 207, 860, 376]);
+// The message column alone, question and reply, as large as the frame holds its width; set lower down it
+// as the reply grows. Its edges fade, so a line passing under one is never seen cut.
+const column = (top) => ({ ...block([104, top, 856, top + 380]), fade: [36, 36] });
 const letter = block([104, 98, 856, 462]);
-const recalled = block([104, 141, 856, 343]);
+const recalled = { ...block([104, 141, 856, 343]), fade: [0, 60] };
 const ending = { ...block([104, 212, 856, 462]), below: 140 };
 // The sealed header over a block below it, leaving out what lies between, half under the header.
 const underHeader = (rect) => ({
@@ -22,7 +25,7 @@ const underHeader = (rect) => ({
 const sealedClosed = underHeader([270, 150, 690, 435]);
 const sealedLetter = underHeader([104, 128, 856, 462]);
 // The card whole round its edge where it has one; cut between two steps where it does not.
-const chainTop = block([496, 140, 944, 431]);
+const chainTop = { ...block([496, 140, 944, 431]), fade: [0, 70] };
 const chainEnd = block([496, 347, 944, 596]);
 export const FORMATS = {
   landscape: {
@@ -55,10 +58,16 @@ export const FORMATS = {
       // The ridges' height.
       relief: 6,
       // Out to whorl[0] from the core every ridge is a ring round the key, giving way to the print's own by
-      // whorl[1]: all the camera sees close up.
-      whorl: [230, 300],
-      // How fast the scan's light runs along a ridge, and how far apart in time it sets off on each ring.
-      scan: { speed: 600, stagger: 0.085 },
+      // whorl[1].
+      whorl: [80, 150],
+      // The lanes under the camera's way in (see lanes in fingerprint.js), in print units.
+      lanes: { sweep: [900, 120], fan: 1.7, wedge: [150, 0.95] },
+      // The core's shadow, which the scan's light lifts as it comes.
+      shadow: { radius: 175, wander: 220, edge: 190 },
+      // Where the scan's light sets off, in print units.
+      scan: { from: [-8, 190] },
+      // The ground kept dark behind the first caption: its middle and half sizes in frame px.
+      quiet: [960, 940, 780, 175],
       // How fast, world px a second, the dark spreads out from the key once the light has reached it.
       dark: 2000,
       // Grains are drawn this many CSS px across wherever they are.
@@ -67,19 +76,26 @@ export const FORMATS = {
     // The one line the camera travels, from the print to the window and back. tilt: how far it dips below
     // the print's level; speed: world px a second over the print; stand: how far above the print the key
     // stands, and landing: how far from the camera, both in key units.
-    line: { tilt: 0.28, speed: 60, stand: 0.5, landing: 4.6 },
+    line: { tilt: 0.16, speed: 190, stand: 0.5, landing: 4.6 },
     // unit: the key's size in world px (print units); lockScreen: its size in CSS px on the lock screen,
     // which its grain is cut to. The lattice behind it at the end, in key units.
     key: { unit: 43, lockScreen: 228 },
     lattice: { cell: 0.079, depth: -0.39, radius: 3.6 },
-    // The window at the end of the line, this scale to the frame, and the field of ciphertext before it.
-    // field: how many lines hang in it, and how far round the line they reach (world px).
-    dive: { window: 0.15, field: { count: 6000, reach: [380, 260] } },
+    // The window at the end of the line, this scale to the frame, and the field of ciphertext before it:
+    // a layer of up to `lines` lines (out of `tries`) every `layer` world px, each `height` tall, from `hole`
+    // to `reach` off the line, kept from crossing while nearer than `bright`, faded to black by `far`.
+    dive: {
+      window: 0.15,
+      field: { layer: 50, lines: 50, tries: 2000, height: [8, 13], hole: 10, reach: 380, far: 420, bright: 240 },
+    },
     // baseline: where the line ends when no app shot places it; band: the frame rows over which the dive's
     // grain dims above it; gap: between an app shot's block and it.
+    // How much every app shot grows over its length, as the camera pushes in.
+    push: 0.02,
     caption: { size: 76, line: 1.1, baseline: 0.9, x: 0.5, maxWidth: 1600, band: [760, 840], gap: 40 },
-    // dim: how much of the window still shows under the name.
-    title: { y: 0.5, size: 280, tagline: 52, dim: 0.16 },
+    // dim: how much of the window still shows under the name; hide: the frame px (at the drop) of the
+    // window's heading and composer, kept dark behind the name so nothing shows through its letters.
+    title: { y: 0.5, size: 280, tagline: 52, dim: 0.16, hide: [560, 360, 1820, 700] },
     // speed: CSS px a second the sound travels out from the middle.
     voice: { gap: 8, width: 1240, height: 132, cell: 6, speed: 1500 },
     end: { key: [0, -150], keyUnit: 136, title: 0.64, size: 150, tagline: 40 },
@@ -94,8 +110,10 @@ export const FORMATS = {
         [T.type[0], full],
         [T.type[0], { ...composer, drift: 0.96 }],
         [T.send, composer],
-        [T.send, { ...whole, drift: 0.97 }],
-        [T.works + 2, whole],
+        // The reply being written, read at its own size, the camera going down the column with it.
+        [T.send, column(56)],
+        [T.works + 1.4, column(106)],
+        [T.works + 2, column(106)],
         // In on the reply as a whole letter, from its greeting to its buttons.
         [T.works + 2, { ...letter, drift: 0.92 }],
         [T.recall, letter],

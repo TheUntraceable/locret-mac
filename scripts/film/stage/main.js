@@ -37,10 +37,32 @@ function createView(host) {
   const depth = document.createElement('div');
   depth.className = 'depth';
   shift.append(depth);
+  // Black over the app rather than a mask on it: a mask puts the app in a surface of its own, drawn at
+  // whatever fraction of a pixel the camera leaves it on, which softens its text on some frames and not others.
+  const fade = document.createElement('div');
+  fade.className = 'fade';
+  frame.append(fade);
   host.append(frame);
   const cameras = new Map();
   return {
     host: depth,
+    /** Fades the top and bottom of `rect` (app CSS px) into the black over `top` and `bottom` px of it. */
+    fade(scene, rect, edges) {
+      fade.style.display = edges ? '' : 'none';
+      if (!edges) return;
+      const [x0, y0, x1, y1] = rect;
+      const [left, upper] = this.toScreen(scene, x0, y0);
+      const [right, lower] = this.toScreen(scene, x1, y1);
+      const k = (lower - upper) / (y1 - y0);
+      const [top, bottom] = edges;
+      Object.assign(fade.style, {
+        left: `${left}px`,
+        top: `${upper}px`,
+        width: `${right - left}px`,
+        height: `${lower - upper}px`,
+        background: `linear-gradient(#000, transparent ${top * k}px, transparent calc(100% - ${bottom * k}px), #000)`,
+      });
+    },
     place(scene, camera) {
       const used = camera ?? fillCamera(format);
       cameras.set(scene, used);
@@ -92,6 +114,7 @@ async function* prepare(t) {
 async function* captureApp(scene, { name }) {
   for (const other of scenes) if (other.iframe) other.iframe.style.visibility = other === scene ? 'visible' : 'hidden';
   view.place(scene, fillCamera(format));
+  view.fade();
   scene.iframe.style.clipPath = '';
   scene.iframe.style.opacity = '1';
   overlay.hide();
@@ -116,6 +139,7 @@ function wordsOf(scene) {
   const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
   const plane = planeOf();
   const words = [];
+  const seen = new Set();
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const style = node.parentElement && scene.win.getComputedStyle(node.parentElement);
     if (style?.visibility !== 'visible') continue;
@@ -125,6 +149,10 @@ function wordsOf(scene) {
       range.setEnd(node, match.index + match[0].length);
       for (const rect of range.getClientRects()) {
         if (rect.width < 1 || rect.height < 1) continue;
+        // A truncated label reports each of its words twice; once is what is on screen.
+        const key = `${rect.left},${rect.top},${rect.width},${rect.height}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
         words.push({
           text: match[0],
           x: plane.offset[0] + rect.left * plane.scale + format.width / 2,
@@ -193,6 +221,7 @@ window.stage = {
     const phase = phaseAt(t);
     const shown = phase.app ? sceneAt(t) : null;
     let caption = format.caption.baseline * format.height;
+    view.fade();
     for (const scene of scenes) {
       if (!scene.iframe) continue;
       const visible = scene === shown;
@@ -207,6 +236,7 @@ window.stage = {
         const whole = more.length === 0 && x0 <= 0 && y0 <= 0 && x1 >= width && y1 >= height;
         // Unclipped when whole, which keeps the window's hairline edge.
         scene.iframe.style.clipPath = whole ? '' : `path('${framing.clip.map(roundedRect).join(' ')}')`;
+        view.fade(scene, framing.clip[0], framing.fade);
       } else scene.iframe.style.pointerEvents = 'none';
     }
     const band = overlay.band(t);
@@ -224,6 +254,7 @@ body { position: relative; -webkit-font-smoothing: antialiased; }
 canvas.grain { position: absolute; inset: 0; width: var(--width); height: var(--height); }
 .frame, .shift, .depth { position: absolute; left: 0; top: 0; width: var(--width); height: var(--height); transform-style: flat; }
 .depth { perspective-origin: 50% 50%; }
+.fade { position: absolute; pointer-events: none; }
 iframe.app { position: absolute; left: 0; top: 0; border: 0; width: var(--window-width); height: var(--window-height); transform-origin: 0 0; background: #000;
   border-radius: 10px; pointer-events: none; visibility: hidden; box-shadow: 0 0 0 1px rgb(255 255 255 / 0.13); }
 `;
