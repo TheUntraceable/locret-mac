@@ -26,6 +26,7 @@ import {
   type ModelFit,
   type ModelRuntimeState,
   type Project,
+  type RecallSource,
   type RecoveryDraft,
   type RecoveryInfo,
   type SearchIndexStatus,
@@ -66,11 +67,21 @@ class MockError extends Error {
 
 type Handlers = { [C in RequestChannel]: (request: RequestOf<C>) => ResponseOf<C> | Promise<ResponseOf<C>> };
 
+/** A reply as a real model streamed it (scripts/film/replies): when each piece arrived, and llama-server's timings. */
+export interface RecordedReply {
+  /** [ms since the request, content, reasoning] */
+  events: [number, string, string][];
+  timings: { prompt_n: number; cache_n: number; predicted_n: number; predicted_per_second: number };
+  recall: RecallSource[];
+}
+
 export interface MockControls {
   pauseStreams(): void;
   resumeStreams(): void;
   emit<E extends EventChannel>(event: E, payload: EventMap[E]): void;
   failNext(channel: RequestChannel, code: IpcErrorCode, message: string): void;
+  /** The next reply is this recording, at the pace it was recorded, in place of the canned text. */
+  playReply(reply: RecordedReply): void;
 }
 
 declare global {
@@ -316,6 +327,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
   let paused = false;
   const waiting: (() => void)[] = [];
   let recallTurn = 0;
+  let recorded: RecordedReply | null = null;
   const untilResumed = () => (paused ? new Promise<void>((resolve) => waiting.push(resolve)) : Promise.resolve());
 
   // As main chooses: the retry's model, the chat's, the default, then whichever is loaded.
@@ -372,6 +384,13 @@ export async function installMock(params: URLSearchParams): Promise<void> {
 
     await ensureLoaded(model, chat.settings.contextLength);
     const started = performance.now();
+
+    const recording = recorded;
+    recorded = null;
+    if (recording) {
+      await replay(run, model, chat, message, recording, started);
+      return;
+    }
 
     const recalls = !chat.incognito && !chat.sealed && chat.settings.recallEnabled && settings.recallEnabled;
     if (recalls && recallTurn++ % 2 === 0) {
@@ -443,6 +462,43 @@ export async function installMock(params: URLSearchParams): Promise<void> {
       reasoningMs,
       stopReason: run.stop ? 'stopped' : fails ? 'error' : spent >= budget ? 'max-tokens' : 'end',
       omittedMessages: 0,
+    });
+    running.delete(run.generationId);
+    emit('generation:finished', { generationId: run.generationId, chatId: run.chatId, message: withSiblings(message) });
+    touch(requireChat(chat.id));
+  }
+
+  async function replay(
+    run: Running,
+    model: InstalledModel,
+    chat: Chat,
+    message: SeedMessage,
+    recording: RecordedReply,
+    started: number,
+  ) {
+    if (recording.recall.length > 0) {
+      message.recall = recording.recall;
+      emit('generation:recall', { ...run, sources: recording.recall });
+    }
+    let reasoningMs: number | null = null;
+    for (const [at, content, reasoning] of recording.events) {
+      await sleep(started + at - performance.now());
+      if (run.stop) break;
+      if (content && message.reasoning && reasoningMs === null) reasoningMs = at;
+      message.content += content;
+      if (reasoning) message.reasoning = (message.reasoning ?? '') + reasoning;
+      emit('generation:delta', { ...run, content, reasoning });
+    }
+    const { timings } = recording;
+    message.status = run.stop ? 'stopped' : 'complete';
+    message.stats = stats(model, timings.predicted_n, {
+      promptTokens: timings.prompt_n + timings.cache_n,
+      reasoningTokens: recording.events.filter(([, , reasoning]) => reasoning).length,
+      tokensPerSecond: Math.round(timings.predicted_per_second * 10) / 10,
+      timeToFirstTokenMs: recording.events[0]?.[0] ?? 0,
+      durationMs: Math.round(performance.now() - started),
+      reasoningMs,
+      stopReason: run.stop ? 'stopped' : 'end',
     });
     running.delete(run.generationId);
     emit('generation:finished', { generationId: run.generationId, chatId: run.chatId, message: withSiblings(message) });
@@ -694,6 +750,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
     code: ['typescript', 'sql', 'git', 'python', 'css'],
     food: ['pasta', 'risotto', 'curry', 'pancakes', 'bread'],
     trip: ['lisbon', 'edinburgh', 'camping'],
+    pay: ['salary', 'offer'],
   };
 
   function snippetAround(text: string, at: number, words: string[]) {
@@ -1520,6 +1577,9 @@ export async function installMock(params: URLSearchParams): Promise<void> {
     resumeStreams: resumeAll,
     emit,
     failNext: (channel, code, message) => failOnce.set(channel, { code, message }),
+    playReply: (reply) => {
+      recorded = reply;
+    },
   };
   console.info(`${MOCK_MARKER}: window.locret is an in-memory mock`);
 }

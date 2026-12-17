@@ -1,0 +1,598 @@
+import { span } from './camera.js';
+import {
+  buildPages,
+  buildVolume,
+  grainCamera,
+  grainSeed,
+  grainsFromKey,
+  keyPlacement,
+  keyPose,
+  keyTime,
+  PAGE_LINES,
+  pairGather,
+  prepareAppParticles,
+  prepareDiveGrains,
+  STRIDE,
+  writeDive,
+  writeGather,
+  writePages,
+  writePrint,
+} from './choreo.js';
+import { fingerprint } from './fingerprint.js';
+import { ATLAS, glyphAtlas, pageAtlas } from './glyphs.js';
+import { KEY_FRAGMENT } from './key.js';
+import { T } from './shots.js';
+
+const INK = [252 / 255, 252 / 255, 252 / 255];
+// Half a frame: the streaks of a 180° shutter.
+const SHUTTER = 0.5 / 60;
+const MAX_PARTICLES = 160_000;
+const TILE = 8;
+
+const FULLSCREEN = `#version 300 es
+void main() {
+  vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}`;
+
+const BLIT = `#version 300 es
+precision highp float;
+uniform sampler2D uCells;
+uniform float uCell;
+uniform float uRows;
+uniform float uScale;
+uniform float uHeight;
+uniform vec3 uInk;
+uniform float uWeight;
+out vec4 outColor;
+void main() {
+  vec2 css = vec2(gl_FragCoord.x, uHeight - gl_FragCoord.y) / uScale;
+  ivec2 cell = ivec2(floor(css / uCell));
+  float value = texelFetch(uCells, ivec2(cell.x, int(uRows) - 1 - cell.y), 0).r;
+  outColor = vec4(uInk * value * uWeight, 1.0);
+}`;
+
+// The lock screen's dot lattice, on a plane behind the key so the camera's moves give it depth.
+const LATTICE = `#version 300 es
+precision highp float;
+uniform vec3 uEye;
+uniform mat3 uRot;
+uniform float uFocal;
+uniform vec2 uFrame;
+uniform vec2 uShift;
+uniform float uScale;
+uniform float uPlane;
+uniform float uSpacing;
+uniform float uRadius;
+uniform vec2 uFocus;
+uniform float uStrength;
+uniform float uWeight;
+uniform vec3 uInk;
+out vec4 outColor;
+void main() {
+  vec2 css = vec2(gl_FragCoord.x, uFrame.y * uScale - gl_FragCoord.y) / uScale - uShift;
+  vec3 dir = uRot * vec3((css - uFrame * 0.5) / uFocal, -1.0);
+  float t = (uPlane - uEye.z) / dir.z;
+  if (t <= 0.0) { outColor = vec4(0.0); return; }
+  vec3 hit = uEye + dir * t;
+  vec2 local = (fract(hit.xy / uSpacing) - 0.5) * uSpacing;
+  float pixel = t / (uFocal * uScale);
+  float speck = 1.0 - smoothstep(1.1 - pixel, 1.1 + pixel, length(local));
+  float from = length(hit.xy - uFocus) / uRadius;
+  float mask = 1.0 - smoothstep(0.3, 1.0, from);
+  float near = 1.0 - smoothstep(0.15, 0.55, from);
+  outColor = vec4(uInk * speck * mask * (0.07 + 0.06 * near) * uStrength * uWeight, 1.0);
+}`;
+
+const PARTICLE_VERTEX = `#version 300 es
+layout(location = 0) in vec3 aCenter;
+layout(location = 1) in vec3 aAxisU;
+layout(location = 2) in vec3 aAxisV;
+layout(location = 3) in vec4 aParams;
+layout(location = 4) in float aMix;
+layout(location = 5) in vec4 aRect;
+layout(location = 6) in float aChars;
+uniform vec3 uEye;
+uniform mat3 uView;
+uniform float uFocal;
+uniform vec2 uFrame;
+uniform vec2 uShift;
+out vec2 vUv;
+flat out vec4 vParams;
+flat out float vMix;
+flat out vec4 vRect;
+flat out float vChars;
+flat out vec2 vSize;
+void main() {
+  vec2 corner = vec2((gl_VertexID & 1) == 0 ? -1.0 : 1.0, (gl_VertexID & 2) == 0 ? -1.0 : 1.0);
+  vec3 world = aCenter + corner.x * aAxisU + corner.y * aAxisV;
+  vec3 view = uView * (world - uEye);
+  float depth = -view.z;
+  vec2 screen = uFrame * 0.5 + view.xy * uFocal / depth + uShift;
+  vec2 ndc = vec2(screen.x / uFrame.x * 2.0 - 1.0, 1.0 - screen.y / uFrame.y * 2.0);
+  gl_Position = vec4(ndc * depth, 0.0, depth);
+  vUv = corner * 0.5 + 0.5;
+  vParams = aParams;
+  vMix = aMix;
+  vRect = aRect;
+  vChars = aChars;
+  vSize = vec2(length(aAxisU), length(aAxisV)) * 2.0;
+}`;
+
+const PARTICLE_FRAGMENT = `#version 300 es
+precision highp float;
+in vec2 vUv;
+flat in vec4 vParams;
+flat in float vMix;
+flat in vec4 vRect;
+flat in float vChars;
+flat in vec2 vSize;
+uniform sampler2D uAtlas;
+uniform sampler2D uDiff;
+uniform sampler2D uUnder;
+uniform vec3 uInk;
+uniform float uWeight;
+uniform float uTime;
+out vec4 outColor;
+
+const float CELL_ASPECT = ${(ATLAS.cellWidth / ATLAS.cellHeight).toFixed(4)};
+
+float hash(float a, float b) {
+  return fract(sin(a * 12.9898 + b * 78.233) * 43758.5453);
+}
+
+float glyphAt(float index, vec2 uv) {
+  if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) return 0.0;
+  vec2 cell = vec2(mod(index, 8.0), floor(index / 8.0));
+  return texture(uAtlas, (cell + uv) / 8.0).a;
+}
+
+void main() {
+  float value = vParams.x;
+  float mode = vParams.y;
+  float glyph = vParams.z;
+  float flip = vParams.w;
+  vec3 color;
+  if (mode < 0.5) {
+    float g = glyphAt(glyph, vec2((vUv.x - 0.5) / CELL_ASPECT + 0.5, vUv.y));
+    color = uInk * value * mix(1.0, g, vMix);
+  } else if (mode < 1.5) {
+    color = uInk * value * glyphAt(glyph, vUv);
+  } else if (mode < 2.5) {
+    float k = floor(vUv.x * vChars);
+    float front = flip * (vChars + 2.0) - 1.0;
+    if (k < front - 0.5) {
+      color = texture(uDiff, mix(vRect.xy, vRect.zw, vUv)).rgb * value;
+    } else {
+      float aspect = (vSize.x / vChars) / vSize.y;
+      float h = min(0.82, aspect / CELL_ASPECT);
+      vec2 local = vec2((fract(vUv.x * vChars) - 0.5) * aspect / (CELL_ASPECT * h) + 0.5, (vUv.y - 0.5) / h + 0.5);
+      float churn = k < front + 1.5 && flip > 0.0 ? floor(uTime * 30.0) : 0.0;
+      float index = floor(hash(glyph + k * 7.0, churn) * 64.0);
+      color = uInk * 0.85 * value * glyphAt(index, local);
+    }
+  } else {
+    vec3 plain = texture(uUnder, mix(vRect.xy, vRect.zw, vUv)).rgb;
+    float lit = hash(glyph, floor(uTime * 12.0)) < clamp(vMix * 6.0, 0.0, 1.0) ? 0.5 : 0.02;
+    color = mix(uInk * lit, plain, flip) * value;
+  }
+  outColor = vec4(color * uWeight, 1.0);
+}`;
+
+const RESOLVE = `#version 300 es
+precision highp float;
+uniform sampler2D uAccum;
+uniform float uFade;
+out vec4 outColor;
+void main() {
+  outColor = vec4(clamp(texelFetch(uAccum, ivec2(gl_FragCoord.xy), 0).rgb, 0.0, 1.0) * uFade, 1.0);
+}`;
+
+export class Grain {
+  constructor(host, format, scale) {
+    this.format = format;
+    this.scale = scale;
+    this.canvas = document.createElement('canvas');
+    this.canvas.className = 'grain';
+    this.canvas.width = Math.round(format.width * scale);
+    this.canvas.height = Math.round(format.height * scale);
+    host.append(this.canvas);
+    const gl = this.canvas.getContext('webgl2', {
+      alpha: false,
+      antialias: false,
+      depth: false,
+      stencil: false,
+      premultipliedAlpha: false,
+      preserveDrawingBuffer: true,
+    });
+    if (!gl) throw new Error('film: no WebGL2');
+    if (!gl.getExtension('EXT_color_buffer_float') || !gl.getExtension('OES_texture_float_linear')) {
+      throw new Error('film: float render targets are needed');
+    }
+    this.gl = gl;
+    this.apps = new Map();
+    this.instances = new Float32Array(MAX_PARTICLES * STRIDE);
+    this.ready = this.setup();
+  }
+
+  async setup() {
+    const { gl, format } = this;
+    this.programs = {
+      key: this.program(FULLSCREEN, KEY_FRAGMENT),
+      blit: this.program(FULLSCREEN, BLIT),
+      lattice: this.program(FULLSCREEN, LATTICE),
+      particle: this.program(PARTICLE_VERTEX, PARTICLE_FRAGMENT),
+      resolve: this.program(FULLSCREEN, RESOLVE),
+    };
+    this.columns = Math.round(format.width / format.grain);
+    this.rows = Math.round(format.height / format.grain);
+    this.cells = this.target(this.columns, this.rows, gl.RGBA32F, gl.NEAREST);
+    this.accum = this.target(this.canvas.width, this.canvas.height, gl.RGBA16F, gl.NEAREST);
+
+    this.buffer = gl.createBuffer();
+    this.vao = gl.createVertexArray();
+    gl.bindVertexArray(this.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, this.instances.byteLength, gl.DYNAMIC_DRAW);
+    const layout = [
+      [0, 3, 0],
+      [1, 3, 3],
+      [2, 3, 6],
+      [3, 4, 9],
+      [4, 1, 13],
+      [5, 4, 14],
+      [6, 1, 18],
+    ];
+    for (const [location, size, offset] of layout) {
+      gl.enableVertexAttribArray(location);
+      gl.vertexAttribPointer(location, size, gl.FLOAT, false, STRIDE * 4, offset * 4);
+      gl.vertexAttribDivisor(location, 1);
+    }
+    gl.bindVertexArray(null);
+
+    gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    this.atlas = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.atlas);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, await glyphAtlas());
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    this.empty = this.floatTexture(1, 1, new Float32Array(4));
+    const pages = await pageAtlas(PAGE_LINES);
+    this.pageTexture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.pageTexture);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, pages.canvas);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    this.pages = buildPages(format, pages.rows);
+
+    this.print = fingerprint(format);
+    const gatherAt = T.regroup[1];
+    const keyGrains = grainsFromKey(format, grainCamera(format, gatherAt), this.readKey(gatherAt));
+    this.pairs = pairGather(format, this.print, keyGrains);
+    this.diveGrains = prepareDiveGrains(grainsFromKey(format, grainCamera(format, T.dive[0]), this.readKey(T.dive[0])));
+    this.volume = buildVolume();
+  }
+
+  program(vertexSource, fragmentSource) {
+    const { gl } = this;
+    const compile = (type, source) => {
+      const shader = gl.createShader(type);
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader));
+      return shader;
+    };
+    const program = gl.createProgram();
+    gl.attachShader(program, compile(gl.VERTEX_SHADER, vertexSource));
+    gl.attachShader(program, compile(gl.FRAGMENT_SHADER, fragmentSource));
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
+    const uniforms = new Map();
+    const count = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS);
+    for (let i = 0; i < count; i++) {
+      const { name } = gl.getActiveUniform(program, i);
+      uniforms.set(name, gl.getUniformLocation(program, name));
+    }
+    return { program, uniforms };
+  }
+
+  bind(name, values) {
+    const { gl } = this;
+    const { program, uniforms } = this.programs[name];
+    // biome-ignore lint/correctness/useHookAtTopLevel: WebGL's useProgram, not a React hook.
+    gl.useProgram(program);
+    let unit = 0;
+    for (const [key, value] of Object.entries(values)) {
+      const location = uniforms.get(key);
+      if (location === undefined) continue;
+      if (value instanceof WebGLTexture) {
+        gl.activeTexture(gl.TEXTURE0 + unit);
+        gl.bindTexture(gl.TEXTURE_2D, value);
+        gl.uniform1i(location, unit++);
+      } else if (typeof value === 'number') gl.uniform1f(location, value);
+      else if (value.length === 9) gl.uniformMatrix3fv(location, false, value);
+      else if (value.length === 3) gl.uniform3fv(location, value);
+      else gl.uniform2fv(location, value);
+    }
+  }
+
+  target(width, height, format, filter) {
+    const { gl } = this;
+    const texture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, format, width, height);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+    const framebuffer = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return { texture, framebuffer, width, height };
+  }
+
+  floatTexture(width, height, data) {
+    const { gl } = this;
+    const texture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, width, height, 0, gl.RGBA, gl.FLOAT, data);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return texture;
+  }
+
+  /** Renders the key's cells for film time t into this.cells. */
+  renderKey(t, frame = t) {
+    const { gl, format } = this;
+    const placement = keyPlacement(format, grainCamera(format, t));
+    const k = keyTime(t);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.cells.framebuffer);
+    gl.viewport(0, 0, this.columns, this.rows);
+    gl.disable(gl.BLEND);
+    this.bind('key', {
+      uFrame: [format.width, format.height],
+      uCell: format.grain,
+      uRows: this.rows,
+      uCenter: placement.center,
+      uScale: placement.scale,
+      uTime: k,
+      uGrain: grainSeed(frame),
+      uPose: keyPose(t),
+      uLight: 1,
+    });
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  readKey(t) {
+    const { gl } = this;
+    this.renderKey(t);
+    const cells = new Float32Array(this.columns * this.rows * 4);
+    gl.readPixels(0, 0, this.columns, this.rows, gl.RGBA, gl.FLOAT, cells);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return { cells, columns: this.columns, rows: this.rows };
+  }
+
+  hasApp(name) {
+    return this.apps.has(name);
+  }
+
+  /**
+   * Builds the app's particles from two captures of the same frame, with and without its text. Words
+   * carry what the text adds; tiles carry the rest, minus anything the words already add, so when every
+   * piece is home the sum is the capture to the last bit, and the live app can take over unseen.
+   */
+  async loadApp(name, words) {
+    const { gl, format, scale } = this;
+    const [full, bare] = await Promise.all([`${name}-full`, `${name}-bare`].map(pixelsOf));
+    const width = full.width;
+    const height = full.height;
+    const size = width * height * 4;
+    const diff = new Float32Array(size);
+    const under = new Float32Array(size);
+    for (let i = 0; i < size; i++) {
+      diff[i] = (full.data[i] - bare.data[i]) / 255;
+      under[i] = full.data[i] / 255;
+    }
+    const pieces = [];
+    for (const word of words) {
+      const x0 = Math.max(0, Math.floor(word.x * scale));
+      const y0 = Math.max(0, Math.floor(word.y * scale));
+      const x1 = Math.min(width, Math.ceil((word.x + word.width) * scale));
+      const y1 = Math.min(height, Math.ceil((word.y + word.height) * scale));
+      if (x1 - x0 < 2 || y1 - y0 < 2) continue;
+      let ink = 0;
+      for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) {
+          const at = (y * width + x) * 4;
+          for (let c = 0; c < 3; c++) {
+            under[at + c] -= diff[at + c];
+            ink += Math.abs(diff[at + c]);
+          }
+        }
+      }
+      if (ink === 0) {
+        for (let y = y0; y < y1; y++)
+          for (let x = x0; x < x1; x++)
+            for (let c = 0; c < 3; c++) under[(y * width + x) * 4 + c] += diff[(y * width + x) * 4 + c];
+        continue;
+      }
+      pieces.push(piece('word', x0, y0, x1, y1, { chars: [...word.text].length }));
+    }
+    const tile = Math.round(TILE * scale);
+    for (let y0 = 0; y0 < height; y0 += tile) {
+      for (let x0 = 0; x0 < width; x0 += tile) {
+        const x1 = Math.min(width, x0 + tile);
+        const y1 = Math.min(height, y0 + tile);
+        let sum = 0;
+        let lit = false;
+        for (let y = y0; y < y1; y++) {
+          for (let x = x0; x < x1; x++) {
+            const at = (y * width + x) * 4;
+            const level = (under[at] + under[at + 1] + under[at + 2]) / 3;
+            sum += level;
+            if (Math.abs(under[at]) + Math.abs(under[at + 1]) + Math.abs(under[at + 2]) > 0.5 / 255) lit = true;
+          }
+        }
+        if (lit) pieces.push(piece('tile', x0, y0, x1, y1, { mean: sum / ((x1 - x0) * (y1 - y0)) }));
+      }
+    }
+    function piece(kind, x0, y0, x1, y1, extra) {
+      return {
+        kind,
+        x: x0 / scale,
+        y: y0 / scale,
+        width: (x1 - x0) / scale,
+        height: (y1 - y0) / scale,
+        rect: [x0 / width, y0 / height, x1 / width, y1 / height],
+        ...extra,
+      };
+    }
+    this.apps.set(name, {
+      diff: this.floatTexture(width, height, diff),
+      under: this.floatTexture(width, height, under),
+      app: prepareAppParticles(format, pieces),
+      grains: this.diveGrains,
+      volume: this.volume,
+    });
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    console.log(`film: ${name}: ${pieces.length} pieces from ${words.length} words`);
+  }
+
+  hide() {
+    this.canvas.style.visibility = 'hidden';
+  }
+
+  draw(t, phase) {
+    if (phase.app) {
+      this.hide();
+      return;
+    }
+    this.canvas.style.visibility = 'visible';
+    const { gl } = this;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.accum.framebuffer);
+    gl.viewport(0, 0, this.accum.width, this.accum.height);
+    gl.clearColor(0, 0, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    const samples = this.samplesAt(t);
+    for (let i = 0; i < samples; i++) this.drawAt(t - (SHUTTER * i) / samples, 1 / samples, t);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+    gl.disable(gl.BLEND);
+    this.bind('resolve', { uAccum: this.accum.texture, uFade: 1 });
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  samplesAt(t) {
+    if ((t > T.dive[0] && t < T.drop) || (t > T.implode[0] && t < T.implode[1])) return 10;
+    if (t > T.regroup[0] && t < T.regroup[1] + 0.05) return 6;
+    return 1;
+  }
+
+  /** One shutter sample at t; the grain's dither follows the frame, or blur would average it to grey. */
+  drawAt(t, weight, frame) {
+    const { gl, format, scale } = this;
+    const camera = grainCamera(format, t);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.accum.framebuffer);
+    gl.viewport(0, 0, this.accum.width, this.accum.height);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE);
+    const view = {
+      uEye: camera.pos,
+      uFocal: camera.focal,
+      uFrame: [format.width, format.height],
+      uShift: camera.shift,
+      uScale: scale,
+      uInk: INK,
+      uWeight: weight,
+    };
+    const lattice = latticeStrength(t);
+    if (lattice > 0) {
+      this.bind('lattice', {
+        ...view,
+        uRot: transpose(camera.rot),
+        uPlane: format.lattice.depth,
+        uSpacing: format.lattice.cell,
+        uRadius: format.lattice.radius,
+        uFocus: format.key.center,
+        uStrength: lattice,
+      });
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+    const shaderKey = (t >= T.regroup[1] && t < T.dive[0]) || t >= T.implode[1];
+    if (shaderKey) {
+      gl.disable(gl.BLEND);
+      this.renderKey(t, frame);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.accum.framebuffer);
+      gl.viewport(0, 0, this.accum.width, this.accum.height);
+      gl.enable(gl.BLEND);
+      this.bind('blit', {
+        uCells: this.cells.texture,
+        uCell: format.grain,
+        uRows: this.rows,
+        uScale: scale,
+        uHeight: this.accum.height,
+        uInk: INK,
+        uWeight: weight,
+      });
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      return;
+    }
+    let count;
+    let textures = { uDiff: this.empty, uUnder: this.empty };
+    if (t < T.regroup[0]) count = writePrint(format, t, this.print, this.instances);
+    else if (t < T.regroup[1]) count = writeGather(format, t, this.pairs, this.instances);
+    else {
+      const scene = this.apps.get(t < T.drop ? 'arrive' : 'depart');
+      if (!scene) return;
+      count = writeDive(format, t, scene, this.instances);
+      textures = { uDiff: scene.diff, uUnder: scene.under };
+    }
+    this.drawParticles(count, { ...view, uView: camera.rot, uAtlas: this.atlas, ...textures, uTime: t });
+    if (t >= T.regroup[1]) {
+      const lines = writePages(format, t, this.pages, this.instances);
+      this.drawParticles(lines, { ...view, uView: camera.rot, uAtlas: this.atlas, uDiff: this.pageTexture, uTime: t });
+    }
+  }
+
+  drawParticles(count, uniforms) {
+    const { gl } = this;
+    if (count === 0) return;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.instances, 0, count * STRIDE);
+    this.bind('particle', uniforms);
+    gl.bindVertexArray(this.vao);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
+    gl.bindVertexArray(null);
+  }
+}
+
+function latticeStrength(t) {
+  if (t < T.dive[0]) return 1;
+  if (t < T.drop) return 1 - span(t, T.dive[0] + 0.1, 6.3);
+  return span(t, T.implode[1] - 0.5, T.implode[1]) * (1 - span(t, 35.9, 36.9));
+}
+
+function transpose(r) {
+  return [r[0], r[3], r[6], r[1], r[4], r[7], r[2], r[5], r[8]];
+}
+
+async function pixelsOf(name) {
+  const image = new Image();
+  image.src = `/__film/work/${name}.png?${Date.now()}`;
+  await image.decode();
+  const canvas = document.createElement('canvas');
+  canvas.width = image.naturalWidth;
+  canvas.height = image.naturalHeight;
+  const context = canvas.getContext('2d', { willReadFrequently: true, colorSpace: 'srgb' });
+  context.drawImage(image, 0, 0);
+  return context.getImageData(0, 0, canvas.width, canvas.height, { colorSpace: 'srgb' });
+}

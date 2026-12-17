@@ -615,6 +615,13 @@ const SHORT_CHATS: [Id, string, string, string][] = [
     'When do I use ser and when estar?',
     'Ser for what something is (identity, origin, time); estar for how or where it is (states, location).',
   ],
+  [
+    // Its question is word for word what the film's dinner reply (scripts/film/replies) was recalled from.
+    'chat-coriander',
+    'Herbs instead of coriander',
+    "I'm vegetarian on weekdays and I can't stand coriander.",
+    'Use flat-leaf parsley with a little lime zest, or mint and Thai basil where a recipe wants coriander.',
+  ],
 ];
 
 /** Projects for `?projects=some` (the first three) or `?projects=many`, with the chats filed in each. */
