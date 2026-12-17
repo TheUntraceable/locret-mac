@@ -1,4 +1,6 @@
+import { fromFace, KEY_AIM, SKELETON, skeletonDistance, toFace } from './keycloud.js';
 import { fbm, seeded } from './random.js';
+import { T } from './shots.js';
 
 // A fingertip's print grown the way synthetic-fingerprint generators (SFinGe) grow one: an orientation field
 // from cores and deltas (Sherlock and Monro's model, corrected so the ridges arch over the tip), a ridge
@@ -6,6 +8,11 @@ import { fbm, seeded } from './random.js';
 // form. Endings, forks, islands and waviness come out of that by themselves. Then the contact: pressure
 // that thickens and merges ridges, pores, creases and dry patches. Everything comes from seeded noise; no
 // real print is used. The camera flies over it as terrain, so it is grown far wider than a fingertip.
+//
+// The key is in it: its core is the key's bow, a ring of ridge, with one ridge running out of it for the
+// shaft and two short ones off that for the teeth. Every ridge round them is a ring at a ridge's spacing
+// from the one inside, so all the camera sees close up is long unbroken rings; the print's own endings,
+// forks and deltas are out beyond them, where it only sees them small.
 
 const smoothstep = (a, b, x) => {
   const t = Math.min(Math.max((x - a) / (b - a), 0), 1);
@@ -22,7 +29,7 @@ const blend = (a, b, w) => {
 const SPACING = 1.6;
 const ANGLES = 48;
 
-function growField({ columns, rows, half, seed, cores, deltas, arch, lean, period, passes }) {
+function growField({ columns, rows, half, seed, cores, deltas, arch, lean, period, passes }, guide) {
   const random = seeded(seed);
   const size = columns * rows;
   const angle = new Uint8Array(size);
@@ -53,10 +60,11 @@ function growField({ columns, rows, half, seed, cores, deltas, arch, lean, perio
       const far = blend(over, 0, smoothstep(ay - 0.15, ay + 0.35, y));
       theta = blend(theta, far, smoothstep(0.22, 0.75, near));
       theta += 0.3 * (fbm(x0 * 1.3 + seed, y0 * 1.3, seed + 3) - 0.5) + lean;
+      theta = blend(theta, guide.angle[k], guide.weight[k]);
       const a = (((theta % Math.PI) + Math.PI) % Math.PI) / Math.PI;
       angle[k] = Math.round(a * ANGLES) % ANGLES;
       const spacing = 0.88 + 0.24 * fbm(x0 * 0.9, y0 * 0.9 + seed, seed + 7);
-      step[k] = spacing < 0.95 ? 0 : spacing < 1.05 ? 1 : 2;
+      step[k] = guide.weight[k] > 0.5 || (spacing >= 0.95 && spacing < 1.05) ? 1 : spacing < 0.95 ? 0 : 2;
     }
   }
   // A Gabor filter for each direction and spacing: a cosine across the ridge in a Gaussian that runs further
@@ -84,8 +92,12 @@ function growField({ columns, rows, half, seed, cores, deltas, arch, lean, perio
       kernels.push(kernel);
     }
   }
+  // The rings are already ridges at the filter's own spacing, so it keeps them; around them it grows the
+  // print's ridges to meet them, and makes the endings and forks that takes where they meet.
+  const hold = guide.weight.map((w) => smoothstep(0.6, 1, w));
   let field = new Float32Array(size);
-  for (let k = 0; k < size; k++) field[k] = (random() - 0.5) * 0.2;
+  for (let k = 0; k < size; k++)
+    field[k] = (random() - 0.5) * 0.2 * (1 - guide.weight[k]) + guide.wave[k] * guide.weight[k];
   let next = new Float32Array(size);
   for (let pass = 0; pass < passes; pass++) {
     for (let j = 0; j < rows; j++) {
@@ -100,20 +112,22 @@ function growField({ columns, rows, half, seed, cores, deltas, arch, lean, perio
             sum += field[row + u] * kernel[base + u];
           }
         }
-        next[k] = Math.max(-1, Math.min(1, 1.7 * sum));
+        const grown = Math.max(-1, Math.min(1, 1.7 * sum));
+        next[k] = grown + (guide.wave[k] - grown) * hold[k];
       }
     }
     [field, next] = [next, field];
   }
-  return field;
+  return { field, angle };
 }
 
 /**
  * The print as it lies on the glass, as maps on the growing grid: where a ridge starts to touch (pressed
  * hard, more of each ridge touches, so they thicken and run together), and what is left of the touch after
- * creases, dry patches and pores. The finger is wider than anything the camera sees, so it has no edge.
+ * creases, dry patches and pores, with the skin's fine grain across each ridge. The finger is wider than
+ * anything the camera sees, so it has no edge. Where the drone is near (`near`), nothing cuts a ridge.
  */
-function press(field, { columns, rows, half, seed, period }) {
+function press(field, angle, near, { columns, rows, half, seed, period }) {
   const random = seeded(seed + 101);
   const size = columns * rows;
   const level = new Float32Array(size);
@@ -134,34 +148,119 @@ function press(field, { columns, rows, half, seed, period }) {
       const y = ((j + 0.5 - rows / 2) * SPACING) / half;
       const pressure = 0.7 + 0.6 * fbm(x * 1.6, y * 1.6, seed + 13);
       level[k] = 0.62 - 0.95 * pressure;
+      const open = 1 - near[k];
       const dry = smoothstep(0.66, 0.8, fbm(x * 3.4, y * 3.4, seed + 14));
-      let left = 1 - 0.8 * dry;
+      let left = 1 - 0.8 * dry * open;
       for (const c of creases) {
         const along = x - c.from;
         if (Math.abs(along) > c.reach) continue;
         const d = Math.abs(y - (c.y + c.tilt * along + c.bend * along * along));
         left *=
-          1 - 0.9 * smoothstep(c.width * 2, c.width * 0.5, d) * smoothstep(c.reach, c.reach * 0.5, Math.abs(along));
+          1 -
+          0.9 * open * smoothstep(c.width * 2, c.width * 0.5, d) * smoothstep(c.reach, c.reach * 0.5, Math.abs(along));
       }
       keep[k] = left;
     }
   }
-  // Pores: tiny dry dots here and there on the crests.
-  const radius = (0.11 * period) / SPACING;
-  const count = Math.round((size * SPACING ** 2) / (period * period * 2.2));
-  for (let n = 0; n < count; n++) {
-    const pi = random() * columns;
-    const pj = random() * rows;
-    const r = radius * (0.7 + 0.6 * random());
-    if (field[Math.floor(pj) * columns + Math.floor(pi)] < 0.8) continue;
-    for (let v = Math.max(0, Math.floor(pj - r)); v <= Math.min(rows - 1, Math.ceil(pj + r)); v++) {
-      for (let u = Math.max(0, Math.floor(pi - r)); u <= Math.min(columns - 1, Math.ceil(pi + r)); u++) {
-        const d = Math.hypot(u + 0.5 - pi, v + 0.5 - pj) / r;
-        keep[v * columns + u] *= 0.1 + 0.9 * smoothstep(0.5, 1.15, d);
+  // The skin's grain: noise filtered into short strokes across each ridge, a few to a ridge's width.
+  const stroke = 0.4 * period;
+  const radius = Math.ceil(stroke / SPACING);
+  const width = 2 * radius + 1;
+  const strokes = [];
+  for (let n = 0; n < ANGLES; n++) {
+    const theta = (n / ANGLES) * Math.PI;
+    const [tx, ty] = [Math.cos(theta), -Math.sin(theta)];
+    const kernel = new Float32Array(width * width);
+    for (let v = -radius; v <= radius; v++) {
+      for (let u = -radius; u <= radius; u++) {
+        const along = (u * tx + v * ty) * SPACING;
+        const across = (-u * ty + v * tx) * SPACING;
+        const g = Math.exp(-0.5 * ((along / (0.3 * stroke)) ** 2 + (across / (0.45 * stroke)) ** 2));
+        kernel[(v + radius) * width + u + radius] = g * Math.cos((2 * Math.PI * along) / stroke);
+      }
+    }
+    strokes.push(kernel);
+  }
+  const noise = Float32Array.from({ length: size }, () => random() - 0.5);
+  for (let j = radius; j < rows - radius; j++) {
+    for (let i = radius; i < columns - radius; i++) {
+      const k = j * columns + i;
+      const kernel = strokes[angle[k]];
+      let sum = 0;
+      for (let v = -radius; v <= radius; v++) {
+        for (let u = -radius; u <= radius; u++)
+          sum += noise[k + v * columns + u] * kernel[(v + radius) * width + u + radius];
+      }
+      keep[k] *= 1 - 0.16 * smoothstep(0.1, 0.6, sum);
+    }
+  }
+  // Pores: small dry dots spaced along the middle of each ridge, about one to a ridge's width.
+  const pore = (0.075 * period) / SPACING;
+  const pitch = (0.5 * period) / SPACING;
+  for (let pj = pitch / 2; pj < rows; pj += pitch) {
+    for (let pi = pitch / 2; pi < columns; pi += pitch) {
+      const ci = pi + (random() - 0.5) * 0.5 * pitch;
+      const cj = pj + (random() - 0.5) * 0.5 * pitch;
+      const r = pore * (0.8 + 0.4 * random());
+      if (field[Math.floor(cj) * columns + Math.floor(ci)] < 0.97) continue;
+      for (let v = Math.max(0, Math.floor(cj - 2 * r)); v <= Math.min(rows - 1, Math.ceil(cj + 2 * r)); v++) {
+        for (let u = Math.max(0, Math.floor(ci - 2 * r)); u <= Math.min(columns - 1, Math.ceil(ci + 2 * r)); u++) {
+          const d = Math.hypot(u + 0.5 - ci, v + 0.5 - cj) / r;
+          keep[v * columns + u] *= 0.35 + 0.65 * smoothstep(0.4, 1.3, d);
+        }
       }
     }
   }
   return { level, keep };
+}
+
+/** Where a print point lies on the key's face: key units from the face's origin, the core under its aim. */
+function faceAt(core, unit, u, v) {
+  return [KEY_AIM[0] + (u - core[0]) / unit, KEY_AIM[1] - (v - core[1]) / unit];
+}
+
+/** World px from a print point to the nearest of the key's lines. */
+function keyDistance(core, unit, u, v) {
+  return skeletonDistance(...fromFace(faceAt(core, unit, u, v))) * unit;
+}
+
+/**
+ * How far out a print point's ring is: hugging the key's lines close in, rounding out to plain circles
+ * round the core a few ridges further, so the print reads as a whorl and only the rings nearest its core
+ * carry the key's shape.
+ */
+function ringDistance(core, unit, period, u, v) {
+  const key = keyDistance(core, unit, u, v);
+  const round = Math.hypot(u - core[0], v - core[1]) - 2.5 * period;
+  return key + (round - key) * smoothstep(1.5 * period, 6 * period, key);
+}
+
+/**
+ * The rings the near ridges are grown from: a ridge along each of the key's lines, then one every ridge's
+ * spacing out from them, as the direction they run (the growing grid's angle) and as ridges; held out to
+ * `whorl[0]` from the core and let go by `whorl[1]`.
+ */
+function rings(core, unit, whorl, { columns, rows, period }) {
+  const distance = (u, v) => ringDistance(core, unit, period, u, v);
+  const angle = new Float32Array(columns * rows);
+  const wave = new Float32Array(columns * rows);
+  const weight = new Float32Array(columns * rows);
+  const e = 0.4;
+  for (let j = 0; j < rows; j++) {
+    for (let i = 0; i < columns; i++) {
+      const k = j * columns + i;
+      const u = (i + 0.5 - columns / 2) * SPACING;
+      const v = (j + 0.5 - rows / 2) * SPACING;
+      weight[k] = smoothstep(whorl[1], whorl[0], Math.hypot(u - core[0], v - core[1]));
+      if (weight[k] === 0) continue;
+      const d = distance(u, v);
+      const gu = distance(u + e, v) - distance(u - e, v);
+      const gv = distance(u, v + e) - distance(u, v - e);
+      angle[k] = Math.atan2(-gu, -gv);
+      wave[k] = Math.max(-1, Math.min(1, 1.7 * Math.cos((2 * Math.PI * d) / period)));
+    }
+  }
+  return { angle, wave, weight };
 }
 
 /** A separable Gaussian blur, for the light a lit ridge throws on its neighbours. */
@@ -187,11 +286,12 @@ function blur(map, columns, rows, sigma) {
 }
 
 /**
- * When the scan's light reaches each sample: it runs along the ridges from `from`, as current runs along a
- * wire, and crosses a valley only where it has to, so it races out along the curves and takes the forks. Dijkstra over the grid, with
- * the cost of a step growing as the ground under it stops touching the glass.
+ * When the scan's light reaches each sample: it sets off from each of `sources` ([grid point, head start])
+ * and runs along the ridges, as current runs along a wire, crossing a valley only where it has to, so it
+ * races out along the curves and takes the forks. Dijkstra over the grid, with the cost of a step growing
+ * as the ground under it stops touching the glass.
  */
-function arrival(touch, columns, rows, from) {
+function arrival(touch, columns, rows, sources) {
   const size = columns * rows;
   const cost = new Float32Array(size).fill(Number.POSITIVE_INFINITY);
   const heap = new Int32Array(size * 4);
@@ -227,9 +327,11 @@ function arrival(touch, columns, rows, from) {
     keys[n] = c;
     return top;
   };
-  const start = Math.round(from[1]) * columns + Math.round(from[0]);
-  cost[start] = 0;
-  push(start, 0);
+  for (const [[i, j], delay] of sources) {
+    const start = Math.round(j) * columns + Math.round(i);
+    cost[start] = delay;
+    push(start, delay);
+  }
   const steps = [
     [1, 0, 1],
     [-1, 0, 1],
@@ -251,7 +353,7 @@ function arrival(touch, columns, rows, from) {
       const b = j + dj;
       if (a < 0 || b < 0 || a >= columns || b >= rows) continue;
       const m = b * columns + a;
-      const c = at + d * (1 + 40 * (1 - touch[m]) ** 2);
+      const c = at + d * (1 + 100 * (1 - touch[m]) ** 2);
       if (c < cost[m] && length < heap.length) {
         cost[m] = c;
         push(m, c);
@@ -267,20 +369,36 @@ function arrival(touch, columns, rows, from) {
  * and the light a ridge throws on its neighbours; and when the scan's light reaches it.
  */
 export function fingerprint(format) {
-  const { print } = format;
-  const { pattern, scan } = print;
+  const { print, key } = format;
+  const { pattern, scan, core, whorl } = print;
   const half = print.height / 2;
   const columns = Math.round(print.extent / SPACING);
   const rows = columns;
   const grid = { columns, rows, half, ...pattern };
-  const field = growField(grid);
-  const { level, keep } = press(field, grid);
+  const guide = rings(core, key.unit, whorl, grid);
+  const { field, angle } = growField(grid, guide);
+  const { level, keep } = press(field, angle, guide.weight, grid);
   const touch = field.map((f, k) => smoothstep(level[k] - 0.2, level[k] + 0.2, f) * keep[k]);
   const glow = blur(touch, columns, rows, (0.3 * pattern.period) / SPACING);
   const toGrid = ([u, v]) => [u / SPACING + columns / 2 - 0.5, v / SPACING + rows / 2 - 0.5];
+  // The light sets off on every ring where it crosses the camera's line on the far side of the core, in
+  // sight from the first frame, the outer ones first, and races round each both ways towards the camera; the key's own lines last, from where the shaft leaves the bow, so it runs round
+  // the bow and out along the shaft into the teeth as the light arrives.
+  const toSeconds = SPACING / scan.speed;
+  const count = Math.floor(whorl[0] / pattern.period);
+  const sources = [];
+  for (let ring = 1, s = 0; ring <= count; s += 0.25) {
+    const v = core[1] - s;
+    if (ringDistance(core, key.unit, pattern.period, core[0], v) < ring * pattern.period) continue;
+    sources.push([toGrid([core[0], v]), ((count - ring) * scan.stagger) / toSeconds]);
+    ring++;
+  }
+  const [fx, fy] = toFace(SKELETON[1].from);
+  const junction = [core[0] + (fx - KEY_AIM[0]) * key.unit, core[1] - (fy - KEY_AIM[1]) * key.unit];
+  sources.push([toGrid(junction), (count * scan.stagger) / toSeconds]);
+  const raw = arrival(touch, columns, rows, sources);
   // Smoothed with each sample weighted by how much it touches, so a valley and a flank take the time of
   // the ridge beside them and the light's front runs clean along each ridge.
-  const raw = arrival(touch, columns, rows, toGrid(scan.from));
   const weight = touch.map((w) => w * w + 1e-4);
   const sigma = (0.25 * pattern.period) / SPACING;
   const weighted = blur(
@@ -290,14 +408,11 @@ export function fingerprint(format) {
     sigma,
   );
   const total = blur(weight, columns, rows, sigma);
-  const reach = weighted.map((w, k) => w / total[k]);
-  const [ci, cj] = toGrid(print.core).map(Math.round);
-  const core = reach[cj * columns + ci];
   const surface = new Float32Array(columns * rows * 4);
   const lit = new Float32Array(columns * rows * 4);
   for (let k = 0; k < columns * rows; k++) {
     surface.set([field[k], level[k], keep[k], glow[k]], k * 4);
-    lit[k * 4] = scan.at[0] + (scan.at[1] - scan.at[0]) * (reach[k] / core);
+    lit[k * 4] = T.scan[0] + (weighted[k] / total[k]) * toSeconds;
   }
   return { columns, rows, spacing: SPACING, surface, lit };
 }

@@ -4,22 +4,22 @@ import { T } from './shots.js';
 
 // [from, to, text, extra]: the wording is fixed; each is up for at least two seconds.
 const CAPTIONS = [
-  [0, 2.92, 'Scan your fingerprint.'],
-  [7, 9.45, 'Every chat, encrypted.'],
-  [14, 15.97, 'Turn off the Wi-Fi.'],
-  [16, 19.97, 'It still works.'],
-  [20, 21.98, 'It remembers.'],
-  [22, 23.98, 'Finds it by meaning.'],
-  [24, 25.98, 'Talks back. In your voice.'],
-  [26, 27.98, 'Seal a chat with its own key.'],
-  [28, 30.92, 'Post-quantum keys. In the Secure Enclave.'],
+  [0, T.turn - 0.08, 'Scan your fingerprint.'],
+  [T.ciphertext, T.decrypt[1] - 0.3, 'Every chat, encrypted.'],
+  [T.wifi, T.works - 0.03, 'Turn off the Wi-Fi.'],
+  [T.works, T.recall - 0.03, 'It still works.'],
+  [T.recall, T.search - 0.02, 'It remembers.'],
+  [T.search, T.voice - 0.02, 'Finds it by meaning.'],
+  [T.voice, T.sealed - 0.02, 'Talks back. In your voice.'],
+  [T.sealed, T.security - 0.02, 'Seal a chat with its own key.'],
+  [T.security, T.lock - 0.08, 'Post-quantum keys. In the Secure Enclave.'],
 ];
-// The name lands with the drop; its line follows on the next beat.
-const TITLE = { name: T.drop, tagline: T.drop + 0.5, gone: 11.9 };
+// The name and its line land whole with the drop, over the window dimmed, and go as the prompt is typed.
+const TITLE = { at: T.drop, gone: T.type[0] };
 // Read aloud is clicked at its start; the voice runs until the caption goes.
-const VOICE = [24.15, 25.98];
+const VOICE = [T.voice + 0.15, T.sealed - 0.02];
 // On a beat before its caption, so it is seen working before it goes off on the caption's beat.
-const WIFI = { on: 13.5, off: 14, gone: 19.97 };
+const WIFI = { on: T.wifi - 0.5, off: T.wifi, gone: T.recall - 0.03 };
 
 // macOS's arrow, drawn at the size it has in a window, in app CSS px.
 const ARROW =
@@ -76,7 +76,12 @@ export class Overlay {
       'wifi',
       `<svg viewBox="0 0 24 24">${WIFI_ARCS.map((d) => `<path d="${d}"/>`).join('')}<circle cx="12" cy="19.4" r="1.5"/><path class="slash" d="M4 3.5 20.5 20"/></svg>`,
     );
-    this.title = element(root, 'title', '<div class="name"></div><div class="tagline"></div>');
+    this.dim = element(root, 'dim');
+    this.title = element(
+      root,
+      'title',
+      '<div class="name">Locret</div><div class="tagline">Private AI that lives on your Mac.</div>',
+    );
     this.end = element(root, 'end', '<div class="name"></div><div class="tagline"></div>');
     this.voice = document.createElement('canvas');
     this.voice.className = 'voice';
@@ -126,18 +131,13 @@ export class Overlay {
   }
 
   /**
-   * The strip kept clear for the caption in the dive: how strongly, 0 to 1, and the frame rows (CSS px)
-   * its fade runs between, so the caption never sits on moving text. (App shots are framed above it.)
-   * While the name is up the window's left edge dissolves, so the name stands in front of it on black.
+   * The strip kept clear for the caption in the field of ciphertext: how strongly, 0 to 1, and the frame
+   * rows (CSS px) its fade runs between, so the caption never sits on moving text. (App shots are framed
+   * above it.)
    */
   band(t) {
-    const dive = span(t, 6.8, 7) * (1 - span(t, 9.45, 9.7));
-    const name = span(t, TITLE.name, TITLE.name + 0.12) * (1 - smooth(span(t, TITLE.gone - 0.1, TITLE.gone + 0.2)));
-    return {
-      strength: dive,
-      range: this.format.caption.band,
-      side: { strength: name, range: this.format.title.clear },
-    };
+    const [from, to] = CAPTIONS[1];
+    return { strength: span(t, from - 0.2, from) * (1 - span(t, to, to + 0.25)), range: this.format.caption.band };
   }
 
   place(bottom) {
@@ -196,16 +196,9 @@ export class Overlay {
   }
 
   drawTitle(t) {
-    const name = this.title.querySelector('.name');
-    const fall = clamp01((TITLE.gone - t) / 0.1);
-    // Full strength three frames after the drop, and a hair larger, settling as the window pulls back.
-    const settle = easeOut(span(t, TITLE.name, TITLE.name + 0.6));
-    name.textContent = 'Locret';
-    name.style.opacity = String(Math.min(span(t, TITLE.name, TITLE.name + 0.05), fall));
-    name.style.transform = `scale(${1.06 - 0.06 * settle})`;
-    const tagline = this.title.querySelector('.tagline');
-    riseWords(wordsOf(tagline, 'Private AI that lives on your Mac.'), t, TITLE.tagline);
-    tagline.style.opacity = String(fall);
+    const shown = t >= TITLE.at && t < TITLE.gone ? '1' : '0';
+    this.title.style.opacity = shown;
+    this.dim.style.opacity = shown;
   }
 
   /** The reply read aloud, drawn in the film's grain: mirrored columns of cells, the sound spreading out from the middle. */
@@ -277,13 +270,13 @@ function css(format) {
 .wifi svg { width: 100%; height: 100%; fill: none; stroke: #fcfcfc; stroke-width: 1.7; stroke-linecap: round; }
 .wifi circle { fill: #fcfcfc; stroke: none; }
 .wifi .slash { stroke-dasharray: 24; }
-.title { left: ${title.x * format.width}px; top: ${title.y * format.height}px; width: ${title.width}px; translate: 0 -50%; }
-.title .name { transform-origin: 0 50%; }
+.dim { inset: 0; background: rgb(0 0 0 / ${1 - title.dim}); }
+.title { left: 0; width: ${format.width}px; top: ${title.y * format.height}px; translate: 0 -50%; text-align: center; }
 .title, .end { white-space: nowrap; color: #fcfcfc; }
 .title .name, .end .name { font: 650 ${title.size}px/1 "Inter Variable", sans-serif; letter-spacing: -0.05em; }
 .end .name { font-size: ${end.size}px; }
 .title .tagline, .end .tagline { font: 500 ${title.tagline}px/1.25 "Inter Variable", sans-serif; letter-spacing: -0.025em; }
-.title .tagline { margin-top: 28px; }
+.title .tagline { margin-top: 24px; }
 .end { left: 0; width: ${format.width}px; top: ${end.title * format.height}px; text-align: center; }
 .end .tagline { margin-top: 20px; font-size: ${end.tagline}px; }
 .cursor { left: 0; top: 0; width: 17px; height: 25px; transform-origin: 0 0; }

@@ -82,6 +82,13 @@ function cueLookup(sheet) {
   return { at: (id) => get(id).at, until: (id) => get(id).until };
 }
 
+// The build starts on the first beat of the push into the key.
+function buildStart(sheet) {
+  const { at } = cueLookup(sheet);
+  const beat = 60 / sheet.bpm;
+  return at('drop') - Math.floor((at('drop') - at('dive')) / beat) * beat;
+}
+
 function bars(from, to, bar) {
   const out = [];
   for (let t = from, k = 0; t < to - 1e-6; t += bar, k++) out.push({ t, k, end: Math.min(t + bar, to) });
@@ -93,7 +100,7 @@ export function harmony(sheet) {
   const bar = (4 * 60) / sheet.bpm;
   const drop = at('drop');
   const segs = [
-    { from: drop - 2 * bar, to: drop - bar, chord: 'Dbmaj7' },
+    { from: buildStart(sheet), to: drop - bar, chord: 'Dbmaj7' },
     { from: drop - bar, to: until('decrypt'), chord: 'Ebadd9' },
   ];
   for (const b of bars(drop, at('wifi-off'), bar))
@@ -201,7 +208,7 @@ export function render(sheet) {
     const fp = seeded('fingerprint-grains');
     const clear = [at('scan-start'), at('accepted')];
     for (const t of scatter(fp, 0.05, turn, (t) => (t < at('regroup') ? 22 : 8))) {
-      if (clear.some((c) => Math.abs(t - c) < 0.04)) continue;
+      if (clear.some((c) => t > c - 0.06 && t < c + 0.02)) continue;
       add('intro', grainNoise(fp, between(fp, 2200, 7500), between(fp, 0.002, 0.006), 2), t, {
         gain: between(fp, -36, -27),
         pan: between(fp, -0.8, 0.8),
@@ -229,7 +236,7 @@ export function render(sheet) {
     const out = stereo(len);
     for (let i = 0; i < len; i++) {
       const t = i / SR;
-      const env = Math.sin((Math.PI / 2) * ramp(t, 0, 0.06)) ** 2 * (t < dur ? 1 : Math.exp(-(t - dur) / 0.07));
+      const env = Math.sin((Math.PI / 2) * ramp(t, 0, 0.06)) ** 2 * (t < dur ? 1 : Math.exp(-(t - dur) / 0.035));
       const pan = (Math.PI / 4) * (1 + 0.65 * (2 * Math.min(1, t / dur) - 1));
       const s = (body[i] + shimmer[i] * 0.45) * env;
       out.l[i] = s * Math.cos(pan) * Math.SQRT2;
@@ -252,36 +259,37 @@ export function render(sheet) {
     });
   }
 
+  // The ridges standing up out of the print: grains climb from the scatter of the scan to the confirm's C and F,
+  // and draw in from the sides to the centre, where the key stands.
   {
-    const rng = seeded('swirl');
+    const rng = seeded('rise');
     const from = at('regroup');
     const to = until('regroup');
     const span = to - from;
-    for (const t of scatter(rng, from, to, (t) => 40 * 12 ** ramp(t, from, to))) {
+    for (const t of scatter(rng, from, to, (t) => 30 * 6 ** ramp(t, from, to))) {
       const u = (t - from) / span;
-      const m = rng() < u * 0.85 ? pick(rng, [72, 77, 84, 89]) : pick(rng, PENTATONIC) + 12 * Math.floor(rng() * 3);
-      const turns = 1.2 * u + 2.6 * u * u;
-      const pan = Math.sin(TAU * turns * 2) * (1 - u) * 0.9;
+      const m = rng() < u * 0.85 ? pick(rng, [72, 77, 84, 89]) : pick(rng, PENTATONIC) + 12 * Math.floor(rng() * 2);
       add('intro', grainTone(rng, midiHz(m), between(rng, 0.012, 0.035) * (1 - 0.5 * u)), t, {
-        gain: -29 + 10 * u + between(rng, -4, 0),
-        pan,
+        gain: -29 + 8 * u + between(rng, -4, 0),
+        pan: between(rng, -0.8, 0.8) * (1 - u),
         send: 0.45,
       });
     }
     const len = secs(span + 0.3);
-    const air = noise(rng, len);
-    svf(air, (i) => 500 * 5 ** Math.min(1, i / SR / span), 2, 'band');
-    const out = stereo(len);
+    const air = stereo(len);
+    for (const ch of [air.l, air.r]) {
+      ch.set(noise(rng, len));
+      svf(ch, (i) => 500 * 5 ** Math.min(1, i / SR / span), 2, 'band');
+    }
     for (let i = 0; i < len; i++) {
       const t = i / SR;
       const u = Math.min(1, t / span);
       const env =
         Math.sin((Math.PI / 2) * ramp(t, 0, 0.3)) ** 2 * (t < span ? 0.4 + 0.6 * u : Math.exp(-(t - span) / 0.06));
-      const a = (Math.PI / 4) * (1 + 0.8 * (1 - u) * Math.sin(TAU * (1.2 * t + 1.4 * t * t)));
-      out.l[i] = air[i] * env * Math.cos(a) * Math.SQRT2;
-      out.r[i] = air[i] * env * Math.sin(a) * Math.SQRT2;
+      air.l[i] *= env;
+      air.r[i] *= env;
     }
-    add('intro', out, from, { gain: -27, send: 0.4 });
+    add('intro', air, from, { gain: -30, send: 0.4 });
   }
 
   {
@@ -310,10 +318,12 @@ export function render(sheet) {
   }
 
   {
+    // One push, straight ahead: everything in it only rises, with no sweep from side to side and nothing that
+    // wavers, so nothing suggests a turn.
     const rng = seeded('dive');
     const from = at('dive');
-    const span = until('dive') - from;
-    const len = secs(silenceFrom - from + 0.01);
+    const span = silenceFrom - from;
+    const len = secs(span + 0.01);
     const riser = stereo(len);
     for (const ch of [riser.l, riser.r]) {
       const src = noise(rng, len);
@@ -322,7 +332,7 @@ export function render(sheet) {
     }
     const shepard = new Float32Array(len);
     const wind = filter(noise(rng, len), biquad('lowpass', 900, 0.6));
-    svf(wind, (i) => 350 + 1100 * (i / len) + 250 * Math.sin((i / SR) * 1.9), 0.9, 'low');
+    svf(wind, (i) => 350 + 1400 * (i / len) ** 1.5, 0.9, 'low');
     const ph = Float64Array.from({ length: 5 }, () => rng());
     for (let i = 0; i < len; i++) {
       const t = i / SR;
@@ -339,21 +349,13 @@ export function render(sheet) {
       const swell = 0.04 + 0.96 * u ** 2.2;
       riser.l[i] *= swell;
       riser.r[i] *= swell;
-      wind[i] *= 0.3 + 0.7 * u * (0.7 + 0.3 * Math.sin(TAU * 0.9 * t + 1));
+      wind[i] *= 0.3 + 0.7 * u;
     }
     add('build', riser, from, { gain: -9, send: 0.3 });
     add('build', saturate(shepard, 1.3), from, { gain: -23, send: 0.5 });
-    add('build', wind, from, { gain: -22, pan: 0.2, send: 0.2 });
-    const fall = new Float32Array(secs(2));
-    let fph = 0;
-    for (let i = 0; i < fall.length; i++) {
-      const t = i / SR;
-      fph += (TAU * (32 + 60 * Math.exp(-t / 0.55))) / SR;
-      fall[i] = Math.sin(fph) * Math.min(1, t / 0.006) * Math.exp(-t / 0.9);
-    }
-    add('build', fade(saturate(fall, 2), 0, 0.2), from, { gain: -10 });
+    add('build', wind, from, { gain: -22, send: 0.2 });
 
-    const buildFrom = drop - 2 * bar;
+    const buildFrom = buildStart(sheet);
     for (const seg of chords.filter((c) => c.to <= silenceFrom + 1e-6)) {
       const pad = padChord(rng, CHORDS[seg.chord].notes, seg.to - seg.from, {
         start: seg.from,
@@ -381,21 +383,27 @@ export function render(sheet) {
   }
 
   {
+    // Characters appearing on sixteenths, mostly as soft pentatonic grains with the odd data blip among them:
+    // light and even, so the push stays the one thing moving.
     const rng = seeded('ciphertext');
     const from = at('ciphertext');
     const decrypt = at('decrypt');
-    const step = beat / 8;
+    const step = beat / 4;
     for (let t = from; t < silenceFrom - 0.4; t += step) {
       const thin = t < decrypt ? 1 : 1 - ramp(t, decrypt, silenceFrom - 0.4);
       // The first decrypt tick needs a clean 30 ms in front of it to read as the start of something.
-      if (t > from && (rng() > 0.55 * thin || (t > decrypt - 0.04 && t < decrypt))) continue;
-      const when = t === from ? t : t + between(rng, -0.004, 0.004);
-      const blip = dataBlip(rng);
-      const pan = between(rng, -0.8, 0.8);
-      const gain = t === from ? -21 : -27 + between(rng, -6, 0);
-      const repeats = rng() < 0.15 ? 2 + Math.floor(rng() * 2) : 1;
-      for (let r = 0; r < repeats; r++)
-        add('intro', blip, when + (r * step) / 2, { gain: gain - 3 * r, pan, send: 0.25 });
+      if (t > from && (rng() > 0.6 * thin || (t > decrypt - 0.04 && t < decrypt))) continue;
+      const pan = between(rng, -0.6, 0.6);
+      if (t === from || rng() < 0.3) {
+        add('intro', dataBlip(rng), t, { gain: t === from ? -21 : -30 + between(rng, -3, 0), pan, send: 0.3 });
+        continue;
+      }
+      const m = pick(rng, PENTATONIC) + 12 + 12 * Math.floor(rng() * 2);
+      add('intro', grainTone(rng, midiHz(m), between(rng, 0.03, 0.06)), t + between(rng, 0, 0.004), {
+        gain: -27 + between(rng, -4, 0),
+        pan,
+        send: 0.4,
+      });
     }
   }
 
@@ -409,7 +417,7 @@ export function render(sheet) {
     for (let t = from, k = 0; t < silenceFrom - 0.008; t += Math.max(d, 0.009), d *= ratio, k++) {
       const u = (t - from) / span;
       add('intro', click(rng, { hz: 2400 * 2 ** u + between(rng, -80, 80), body: 0.3, vel: 1, decay: 0.0007 }), t, {
-        gain: -14 + 5 * u,
+        gain: -12 + 4 * u,
         pan: k % 2 ? 0.3 : -0.3,
         send: 0.15,
       });
@@ -488,7 +496,7 @@ export function render(sheet) {
     }
 
     const cutoff = (t) => {
-      const lfo = 1 + 0.22 * Math.sin(TAU * 0.11 * t);
+      const lfo = 1 + 0.22 * Math.sin(TAU * 0.11 * (t - drop));
       if (t >= security) return lfo * 3600 * 1.4 ** ramp(t, security, lock);
       // Each entrance opens the filter wide and lets it settle over a bar, so the drop arrives bright.
       const open = 1 + Math.exp(-(t - (t >= back ? back : drop)) / 0.9);
@@ -708,13 +716,26 @@ export function render(sheet) {
       if (rng() > 0.35) continue;
       add('outro', dataBlip(rng), t, { gain: -33 + between(rng, -5, 0), pan: between(rng, -0.6, 0.6) });
     }
+    // The push run backwards: where the dive's tones climbed an octave, these fall one, and the sub under them
+    // falls from F2 to F1, growing as it goes, so the pull ends on the key.
+    const shepard = new Float32Array(len);
     const suck = new Float32Array(len);
-    let ph = 0;
+    const ph = Float64Array.from({ length: 5 }, () => rng());
+    let sph = 0;
     for (let i = 0; i < len; i++) {
       const u = i / len;
-      ph += (TAU * (38 + 70 * u ** 2)) / SR;
-      suck[i] = Math.sin(ph) * u ** 2.5;
+      const base = midiHz(41) * 2 ** (1 - u);
+      let s = 0;
+      for (let k = 0; k < 5; k++) {
+        const f = base * 2 ** k;
+        ph[k] += f / SR;
+        s += Math.sin(TAU * ph[k]) * Math.exp(-(Math.log2(f / 650) ** 2) / (2 * 1.1 ** 2));
+      }
+      shepard[i] = s * u ** 1.5;
+      sph += (TAU * base) / 2 / SR;
+      suck[i] = Math.sin(sph) * u ** 2.5;
     }
+    add('outro', fade(saturate(shepard, 1.3), 0.05, 0.006), from, { gain: -21 });
     add('outro', fade(saturate(suck, 2.2), 0.05, 0.006), from, { gain: -14 });
 
     add('outro', theClunk, at('locked'), { gain: -3 });

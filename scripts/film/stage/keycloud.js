@@ -1,16 +1,16 @@
-import { easeIn, smooth, span } from './camera.js';
+import { smooth, span } from './camera.js';
 import { hash2 } from './random.js';
-import { T } from './shots.js';
 
 // The lock screen's key as a solid made of grain: its surface sampled from every side, so the camera can
-// fly under it and through its bow. Same shape, pose and light as key.js; that shader draws it from one
-// viewpoint only, which is all the end card needs.
+// push through its face. Same shape and light as key.js, which draws it from one viewpoint only, for the
+// end card. Its face's own coordinates (key units, x right, y up, z towards the viewer, origin where the
+// lock screen centres it) are what the print, the grain and the shader share.
 
 // key-scene.ts's mat2 SET: the glyph is drawn on a diagonal.
 const [SC, SS] = [0.8525, -0.5227];
 const SHIFT = 0.26;
 // Half the slab's thickness, with the shader's 0.04 rounding.
-const HALF_DEPTH = 0.34;
+export const HALF_DEPTH = 0.34;
 const KEY_LIGHT = normalize([-0.45, -0.85, 0.7]);
 const FILL_LIGHT = normalize([0.8, 0.2, 0.5]);
 // Light thrown up from below, which only the underside catches: the face is square to it.
@@ -35,6 +35,98 @@ function glyph(x, y) {
   const tooth2 = box(x - 1.4, y + 0.42, 0.11, 0.3);
   return Math.min(bow, shaft, tooth1, tooth2) - 0.04;
 }
+
+/** Glyph space to the face: the diagonal the lock screen draws the key on. */
+export const toFace = ([x, y]) => [SC * (x - SHIFT) + SS * y, -SS * (x - SHIFT) + SC * y];
+export const fromFace = ([x, y]) => [SC * x - SS * y + SHIFT, SS * x + SC * y];
+
+/**
+ * The key as single lines, in glyph space: the bow's ring, the shaft through to its tip and a stub down for
+ * each tooth, each with how far the solid key reaches either side of it. Grown thick by those widths it is
+ * the glyph; drawn as one ridge each it is the key the print holds.
+ */
+export const SKELETON = [
+  { ring: [-1.1, 0, 0.66], half: 0.29 },
+  { from: [-0.44, 0], to: [1.4, 0], half: 0.24 },
+  { from: [1.06, 0], to: [1.06, -0.5], half: 0.14 },
+  { from: [1.4, 0], to: [1.4, -0.61], half: 0.15 },
+];
+
+/**
+ * The skeleton's nearest point to (x, y): which line, how far along it, the signed distance across it, and
+ * the point itself.
+ */
+export function onSkeleton(x, y) {
+  let best = null;
+  let start = 0;
+  for (const [index, part] of SKELETON.entries()) {
+    let along;
+    let across;
+    let length;
+    let foot;
+    if (part.ring) {
+      const [cx, cy, r] = part.ring;
+      const angle = Math.atan2(y - cy, x - cx);
+      length = 2 * Math.PI * r;
+      along = (((angle + 2 * Math.PI) % (2 * Math.PI)) / (2 * Math.PI)) * length;
+      across = Math.hypot(x - cx, y - cy) - r;
+      foot = [cx + r * Math.cos(angle), cy + r * Math.sin(angle)];
+    } else {
+      const [ax, ay] = part.from;
+      const [bx, by] = part.to;
+      length = Math.hypot(bx - ax, by - ay);
+      const [tx, ty] = [(bx - ax) / length, (by - ay) / length];
+      const s = Math.min(Math.max((x - ax) * tx + (y - ay) * ty, 0), length);
+      const [px, py] = [ax + tx * s, ay + ty * s];
+      along = s;
+      across = Math.sign((x - ax) * -ty + (y - ay) * tx || 1) * Math.hypot(x - px, y - py);
+      foot = [px, py];
+    }
+    if (!best || Math.abs(across) < Math.abs(best.across)) best = { part: index, along: start + along, across, foot };
+    start += length + 1;
+  }
+  return best;
+}
+
+export const skeletonDistance = (x, y) => Math.abs(onSkeleton(x, y).across);
+
+/** The same distance in GLSL, for the terrain shader that lights the line. */
+export const SKELETON_GLSL = `
+float segmentDistance(vec2 p, vec2 a, vec2 b) {
+  vec2 pa = p - a;
+  vec2 ba = b - a;
+  return length(pa - ba * clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0));
+}
+vec2 glyphOf(vec2 face) {
+  return vec2(${SC} * face.x - (${SS}) * face.y + ${SHIFT}, ${SS} * face.x + ${SC} * face.y);
+}
+float skeleton(vec2 q) {
+  float d = abs(length(q - vec2(${SKELETON[0].ring[0]}, ${SKELETON[0].ring[1]}.0)) - ${SKELETON[0].ring[2]});
+${SKELETON.slice(1)
+  .map(
+    (part) =>
+      `  d = min(d, segmentDistance(q, vec2(${part.from.map((v) => v.toFixed(3))}), vec2(${part.to.map((v) => v.toFixed(3))})));`,
+  )
+  .join('\n')}
+  return d;
+}`;
+
+/** The middle of the face's extent: put on the camera's line it centres the key, and it lies on the bow's metal. */
+export const KEY_AIM = (() => {
+  const box = [Infinity, Infinity, -Infinity, -Infinity];
+  for (let y = -2.5; y <= 2.5; y += 0.01) {
+    for (let x = -2.5; x <= 2.5; x += 0.01) {
+      if (glyph(...fromFace([x, y])) > 0) continue;
+      box[0] = Math.min(box[0], x);
+      box[1] = Math.min(box[1], y);
+      box[2] = Math.max(box[2], x);
+      box[3] = Math.max(box[3], y);
+    }
+  }
+  // The middle of the metal nearest the middle of the key, so the camera's line goes in through solid key.
+  const centre = fromFace([(box[0] + box[2]) / 2, (box[1] + box[3]) / 2]);
+  return toFace(onSkeleton(...centre).foot);
+})();
 
 function gradient(x, y) {
   const e = 1e-4;
@@ -72,10 +164,10 @@ function trace(seed, spacing) {
  * carries its normal and the two edges of its square, oriented so a character drawn on it reads from outside.
  */
 export function keyCloud(format) {
-  const cell = format.grain / format.key.unit;
+  const cell = format.grain / format.key.lockScreen;
   const grains = [];
   const add = (q, n, u, v) => grains.push({ q, n, u, v });
-  const toGlyph = (px, py) => [SC * px - SS * py + SHIFT, SS * px + SC * py];
+  const toGlyph = (px, py) => fromFace([px, py]);
   const across = [SC, SS, 0];
   const down = [-SS, SC, 0];
   for (let j = -140; j <= 140; j++) {
@@ -110,43 +202,19 @@ export function keyCloud(format) {
       }
     }
   }
-  return { grains, half: format.grain / 2 };
+  return { grains, half: cell / 2 };
 }
 
-/**
- * Glyph space to world for a pose: key-scene.ts's roll about the shaft, the diagonal, then yaw and pitch,
- * all undone in the order the shader applies them, scaled to the key's size and flipped to y down.
- */
-export function keyFrame(format, [yaw, pitch, roll]) {
-  const unit = format.key.unit;
-  const [cy, sy, cp, sp, cr, sr] = [
-    Math.cos(yaw),
-    Math.sin(yaw),
-    Math.cos(pitch),
-    Math.sin(pitch),
-    Math.cos(roll),
-    Math.sin(roll),
-  ];
-  const apply = ([x, y, z]) => {
-    const ry = cr * y + sr * z;
-    const rz = -sr * y + cr * z;
-    const px = SC * x + SS * ry;
-    const py = -SS * x + SC * ry;
-    // Pitch transposed, then yaw transposed.
-    const qy = cp * py + sp * rz;
-    const qz = -sp * py + cp * rz;
-    const wx = cy * px - sy * qz;
-    const wz = sy * px + cy * qz;
-    return [wx * unit, -qy * unit, wz * unit];
-  };
-  const [ox, oy] = format.key.center;
-  const shift = apply([SHIFT, 0, 0]);
+/** Glyph space to world for the key standing square to the camera, its face's origin at `center`. */
+export function keyFrame(format, center) {
+  const { unit } = format.key;
+  const direction = ([x, y, z]) => [(SC * x + SS * y) * unit, (SS * x - SC * y) * unit, z * unit];
   return {
     point: (q) => {
-      const p = apply(q);
-      return [ox + p[0] - shift[0], oy + p[1] - shift[1], p[2] - shift[2]];
+      const [x, y] = toFace(q);
+      return [center[0] + x * unit, center[1] - y * unit, center[2] + q[2] * unit];
     },
-    direction: apply,
+    direction,
   };
 }
 
@@ -171,26 +239,4 @@ export function shadeGrain(n, position, eye, id, seed, exposure = 1.5) {
   // and seen edge on, the grains crowd together, so they are let go dim.
   const lit = hash2(id, seed) < Math.min(shade, 0.7);
   return (lit ? 1 : 0.05) * (0.5 + 0.5 * shade) * smooth(span(toward, 0.02, 0.2));
-}
-
-/**
- * The key's pose: [yaw, pitch, roll], in key-scene.ts's terms. It forms face on but turned half round about
- * its shaft, teeth up; both turns, unlocking and locking, are that half turn, landing face on with the teeth
- * down, as the lock screen shows it when it opens.
- */
-export function keyPose(t) {
-  const locking = t >= T.dive[1];
-  const turn = landing(t, locking ? T.locked : T.turn, 0.3);
-  const idle = locking ? 0.09 * Math.sin((t - T.locked) * 1.3) * smooth(span(t, T.locked + 0.3, T.end + 0.6)) : 0;
-  // Locking, its sway picks up where the flight left it, so the grain's key and the end card's are one.
-  const sway = locking ? T.dive[0] + t - T.implode[1] : t;
-  return [0.03 + idle, 0.04 * Math.sin(sway / 2.3 + 1.2), -Math.PI * (1 - turn)];
-}
-
-/** A half turn's progress: it speeds up into its stop and lands hard, with one small rebound. */
-function landing(t, at, duration) {
-  if (t < at - duration) return 0;
-  if (t < at) return easeIn(span(t, at - duration, at)) ** 0.8;
-  const after = t - at;
-  return 1 + 0.06 * Math.exp(-after / 0.07) * Math.sin(after * 38);
 }

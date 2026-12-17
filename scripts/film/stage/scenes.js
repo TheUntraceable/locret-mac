@@ -1,5 +1,6 @@
 import dinner from '../replies/dinner.json';
 import recruiter from '../replies/recruiter.json';
+import { T } from './shots.js';
 
 const QUESTION = recruiter.prompt;
 // The recording's prompt carries the recalled context the model was given; the person typed only the end.
@@ -45,23 +46,23 @@ export const SCENES = [
   {
     id: 'recruiter',
     query: BASE,
-    from: 10,
-    to: 20,
+    from: T.drop,
+    to: T.recall,
     prep: [newChat, { click: composer }, play({ events: recruiter.events, timings: recruiter.timings, recall: [] })],
     // The sidebar is there for the drop, when the whole window is seen, and goes on the cut to the composer.
     steps: [
-      { at: 11.98, ...hideSidebar },
-      { at: 11.99, click: composer },
-      ...typing(QUESTION, 12, 13.6),
-      { at: 15, key: 'Enter' },
-      { at: 17.95, ...toLatest },
+      { at: T.type[0] - 0.02, ...hideSidebar },
+      { at: T.type[0] - 0.01, click: composer },
+      ...typing(QUESTION, ...T.type),
+      { at: T.send, key: 'Enter' },
+      { at: T.works + 1.95, ...toLatest },
     ],
   },
   {
     id: 'dinner',
     query: BASE,
-    from: 20,
-    to: 22,
+    from: T.recall,
+    to: T.search,
     prep: [
       hideSidebar,
       newChat,
@@ -69,53 +70,53 @@ export const SCENES = [
       play({ events: dinner.events, timings: dinner.timings, recall: DINNER_RECALL }),
       { insert: DINNER_QUESTION },
     ],
-    steps: [{ at: 19.3, key: 'Enter' }],
+    steps: [{ at: T.recall - 0.7, key: 'Enter' }],
   },
   {
     id: 'search',
     query: BASE,
-    from: 22,
-    to: 24,
+    from: T.search,
+    to: T.voice,
     prep: [hideSidebar, ...sendRecruiter, newChat, { wait: 600 }],
     // Typed while the dinner shot still holds, so the results are in as the cut lands.
-    steps: [{ at: 21.0, key: 'k', modifiers: ['meta'] }, ...typing('pay rise', 21.1, 21.4)],
+    steps: [{ at: T.search - 1, key: 'k', modifiers: ['meta'] }, ...typing('pay rise', T.search - 0.9, T.search - 0.6)],
   },
   {
     id: 'voice',
     query: `${BASE}&voice=ready`,
-    from: 24,
-    to: 26,
+    from: T.voice,
+    to: T.sealed,
     prep: [hideSidebar, ...sendRecruiter, toLatest],
     cursor: [
-      { at: 23.8, to: { selector: '[aria-label="Read aloud"]', offset: [120, 24] } },
-      { at: 24.1, to: '[aria-label="Read aloud"]' },
+      { at: T.voice - 0.2, to: { selector: '[aria-label="Read aloud"]', offset: [120, 24] } },
+      { at: T.voice + 0.1, to: '[aria-label="Read aloud"]' },
     ],
-    cursorGone: 24.4,
-    steps: [{ at: 24.12, click: '[aria-label="Read aloud"]' }],
+    cursorGone: T.voice + 0.4,
+    steps: [{ at: T.voice + 0.12, click: '[aria-label="Read aloud"]' }],
   },
   {
     id: 'sealed',
     query: `${BASE}&sealed=some&touch=900`,
-    from: 26,
-    to: 28,
+    from: T.sealed,
+    to: T.security,
     prep: [],
     steps: [
-      { at: 25.85, click: sidebarRow('Sealed chat') },
-      { at: 25.9, ...hideSidebar },
-      { at: 26.98, ...toLatest },
+      { at: T.sealed - 0.15, click: sidebarRow('Sealed chat') },
+      { at: T.sealed - 0.1, ...hideSidebar },
+      { at: T.sealed + 0.98, ...toLatest },
     ],
   },
   {
     id: 'security',
     query: BASE,
-    from: 28,
-    to: 31.2,
+    from: T.security,
+    to: T.implode[0],
     prep: [{ key: ',', modifiers: ['meta'] }, { wait: 300 }, { click: { text: 'Security', selector: '[role=tab]' } }],
     cursor: [
-      { at: 30.25, to: { text: 'Lock', prefix: true, selector: 'aside button', offset: [220, -90] } },
-      { at: 30.95, to: { text: 'Lock', prefix: true, selector: 'aside button' } },
+      { at: T.lock - 0.75, to: { text: 'Lock', prefix: true, selector: 'aside button', offset: [220, -90] } },
+      { at: T.lock - 0.05, to: { text: 'Lock', prefix: true, selector: 'aside button' } },
     ],
-    steps: [{ at: 31, press: { text: 'Lock', prefix: true, selector: 'aside button' } }],
+    steps: [{ at: T.lock, press: { text: 'Lock', prefix: true, selector: 'aside button' } }],
   },
 ];
 

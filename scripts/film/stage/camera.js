@@ -6,12 +6,8 @@ export const clamp01 = (x) => Math.min(Math.max(x, 0), 1);
 export const mix = (a, b, t) => a + (b - a) * t;
 export const span = (t, from, to) => clamp01((t - from) / (to - from));
 export const smooth = (x) => x * x * (3 - 2 * x);
-/** Most of the way in the first eighth, then a long drift the rest of the way. */
-export const punch = (x) => 0.86 * (1 - Math.exp(-x / 0.045)) + 0.14 * x;
 export const easeInOut = (x) => (x < 0.5 ? 4 * x ** 3 : 1 - (-2 * x + 2) ** 3 / 2);
 export const easeOut = (x) => 1 - (1 - x) ** 3;
-export const easeOutQuint = (x) => 1 - (1 - x) ** 5;
-export const easeIn = (x) => x ** 3;
 
 /** Rotation taking camera axes to world axes: yaw about y, then pitch about x, then roll about z. */
 export function rotation(yaw, pitch, roll) {
@@ -38,30 +34,6 @@ function multiply(a, b) {
 
 export function makeCamera({ x = 0, y = 0, z, yaw = 0, pitch = 0, roll = 0, focal, shift = [0, 0] }) {
   return { pos: [x, y, z], rot: rotation(yaw, pitch, roll), focal, shift, flat: !yaw && !pitch && !roll };
-}
-
-/** A camera at `eye` looking along `forward`, with `up` towards the top of the frame, then rolled. */
-export function lookCamera({ eye, forward, up, roll = 0, focal }) {
-  const f = forward;
-  const along = up[0] * f[0] + up[1] * f[1] + up[2] * f[2];
-  let down = [f[0] * along - up[0], f[1] * along - up[1], f[2] * along - up[2]];
-  const length = Math.hypot(...down);
-  down = down.map((x) => x / length);
-  const back = f.map((x) => -x);
-  let right = [
-    down[1] * back[2] - down[2] * back[1],
-    down[2] * back[0] - down[0] * back[2],
-    down[0] * back[1] - down[1] * back[0],
-  ];
-  const [c, s] = [Math.cos(roll), Math.sin(roll)];
-  [right, down] = [right.map((x, i) => c * x + s * down[i]), down.map((x, i) => c * x - s * right[i])];
-  return {
-    pos: eye,
-    rot: [right[0], down[0], back[0], right[1], down[1], back[1], right[2], down[2], back[2]],
-    focal,
-    shift: [0, 0],
-    flat: false,
-  };
 }
 
 /** World point to camera space: x right, y down, depth in front of the camera. */

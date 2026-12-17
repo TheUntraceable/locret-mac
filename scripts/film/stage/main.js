@@ -1,10 +1,10 @@
 import '@fontsource-variable/inter';
-import { cssTransform, project, span } from './camera.js';
+import { cssTransform, project } from './camera.js';
 import { FORMATS } from './format.js';
 import { Grain } from './grain.js';
 import { Overlay } from './overlay.js';
 import { SCENES, Scene } from './scenes.js';
-import { appFraming, fillCamera, framingCamera, phaseAt, T } from './shots.js';
+import { appFraming, fillCamera, phaseAt } from './shots.js';
 
 const realFrame = () => new Promise((resolve) => requestAnimationFrame(resolve));
 
@@ -49,11 +49,6 @@ function createView(host) {
       depth.style.perspective = perspective ? `${used.focal}px` : 'none';
       shift.style.transform = `translate(${offset[0]}px, ${offset[1]}px)`;
     },
-    clear({ strength, range: [from, to], side }) {
-      const below = `linear-gradient(#000 ${from}px, rgb(0 0 0 / ${1 - strength}) ${to}px)`;
-      const left = `linear-gradient(to right, rgb(0 0 0 / ${1 - side.strength}) ${side.range[0]}px, #000 ${side.range[1]}px)`;
-      frame.style.maskImage = strength > 0 || side.strength > 0 ? `${below}, ${left}` : 'none';
-    },
     toScreen(scene, u, v) {
       const camera = cameras.get(scene) ?? fillCamera(format);
       const plane = planeOf();
@@ -87,7 +82,7 @@ async function* prepare(t) {
   const cursor = overlay.cursorAt(scene, t);
   if (cursor) {
     scene.iframe.style.pointerEvents = 'auto';
-    view.place(scene, framingCamera(format, appFraming(format, scene, t)));
+    view.place(scene, appFraming(format, scene, t).camera);
     const [x, y] = scene.toWindow(cursor.point);
     yield { type: 'mouse', event: { type: 'mouseMove', x, y } };
   }
@@ -205,11 +200,8 @@ window.stage = {
       scene.iframe.style.opacity = visible ? '1' : '0';
       if (visible) {
         const framing = appFraming(format, scene, t);
-        view.place(scene, framingCamera(format, framing));
+        view.place(scene, framing.camera);
         caption = framing.caption;
-        // While the window stands beside the name, its edge is drawn brighter, so it is seen as a window.
-        const edge = t < T.drop + 2 ? 0.13 + 0.3 * span(t, T.drop, T.drop + 0.25) : 0.13;
-        scene.iframe.style.boxShadow = `0 0 0 1px rgb(255 255 255 / ${edge})`;
         const { width, height } = format.window;
         const [[x0, y0, x1, y1], ...more] = framing.clip;
         const whole = more.length === 0 && x0 <= 0 && y0 <= 0 && x1 >= width && y1 >= height;
@@ -219,7 +211,6 @@ window.stage = {
     }
     const band = overlay.band(t);
     grain.draw(t, phase, band);
-    view.clear(band);
     overlay.draw(t, shown, view, caption);
     await settleFrames();
   },
@@ -233,7 +224,6 @@ body { position: relative; -webkit-font-smoothing: antialiased; }
 canvas.grain { position: absolute; inset: 0; width: var(--width); height: var(--height); }
 .frame, .shift, .depth { position: absolute; left: 0; top: 0; width: var(--width); height: var(--height); transform-style: flat; }
 .depth { perspective-origin: 50% 50%; }
-.frame { mask-composite: intersect; }
 iframe.app { position: absolute; left: 0; top: 0; border: 0; width: var(--window-width); height: var(--window-height); transform-origin: 0 0; background: #000;
   border-radius: 10px; pointer-events: none; visibility: hidden; box-shadow: 0 0 0 1px rgb(255 255 255 / 0.13); }
 `;

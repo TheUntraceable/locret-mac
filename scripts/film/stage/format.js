@@ -2,7 +2,7 @@
 // for the same shots, not new code. Positions are world px (origin at the frame's centre, y down) unless
 // they say otherwise; framings are in the app's own CSS px.
 
-import { punch } from './camera.js';
+import { T } from './shots.js';
 
 const full = { center: [480, 300], zoom: 1 };
 // The whole window, as large as the picture area holds it.
@@ -50,39 +50,36 @@ export const FORMATS = {
         period: 18,
         passes: 14,
       },
-      // Where the swirl turns, in print units.
-      core: [-53, -29],
-      // The ridges' height, and how far below the key's level the print lies and before the key it ends.
+      // The core, in print units: the key lies round it.
+      core: [-8, -27],
+      // The ridges' height.
       relief: 6,
-      ground: 300,
-      approach: 450,
-      // path: the drone's way over the print (print units) at 0, 1.25 and 2.5 s; pitch: how far it looks down;
-      // bank: how far it leans per radian a second of turn; lift: when it levels out to the key.
-      flight: {
-        path: [
-          [-250, 190],
-          [-200, 150],
-          [-168, 96],
-        ],
-        height: 34,
-        pitch: 0.36,
-        bank: 0.6,
-        lift: [2.7, 4.3],
-      },
-
-      // The scan's light sets off from `from` at at[0] and reaches the core at at[1].
-      scan: { from: [-191, 143], at: [0.6, 2.35] },
-      // Grains are drawn this many CSS px across wherever they are; lifted off in cells this size.
+      // Out to whorl[0] from the core every ridge is a ring round the key, giving way to the print's own by
+      // whorl[1]: all the camera sees close up.
+      whorl: [230, 300],
+      // How fast the scan's light runs along a ridge, and how far apart in time it sets off on each ring.
+      scan: { speed: 600, stagger: 0.085 },
+      // How fast, world px a second, the dark spreads out from the key once the light has reached it.
+      dark: 2000,
+      // Grains are drawn this many CSS px across wherever they are.
       grain: 2,
-      lift: 2,
     },
-    key: { center: [0, -24], unit: 228, aim: [0, 0] },
-    lattice: { cell: 18, depth: -90, radius: 820 },
+    // The one line the camera travels, from the print to the window and back. tilt: how far it dips below
+    // the print's level; speed: world px a second over the print; stand: how far above the print the key
+    // stands, and landing: how far from the camera, both in key units.
+    line: { tilt: 0.28, speed: 60, stand: 0.5, landing: 4.6 },
+    // unit: the key's size in world px (print units); lockScreen: its size in CSS px on the lock screen,
+    // which its grain is cut to. The lattice behind it at the end, in key units.
+    key: { unit: 43, lockScreen: 228 },
+    lattice: { cell: 0.079, depth: -0.39, radius: 3.6 },
+    // The window at the end of the line, this scale to the frame, and the field of ciphertext before it.
+    // field: how many lines hang in it, and how far round the line they reach (world px).
+    dive: { window: 0.15, field: { count: 6000, reach: [380, 260] } },
     // baseline: where the line ends when no app shot places it; band: the frame rows over which the dive's
     // grain dims above it; gap: between an app shot's block and it.
     caption: { size: 76, line: 1.1, baseline: 0.9, x: 0.5, maxWidth: 1600, band: [760, 840], gap: 40 },
-    // clear: the frame columns over which the window's left edge comes back in behind the name.
-    title: { x: 0.045, y: 0.47, size: 260, tagline: 44, width: 900, clear: [890, 970] },
+    // dim: how much of the window still shows under the name.
+    title: { y: 0.5, size: 280, tagline: 52, dim: 0.16 },
     // speed: CSS px a second the sound travels out from the middle.
     voice: { gap: 8, width: 1240, height: 132, cell: 6, speed: 1500 },
     end: { key: [0, -150], keyUnit: 136, title: 0.64, size: 150, tagline: 40 },
@@ -91,49 +88,49 @@ export const FORMATS = {
     area: [64, 28, 1856, 1052],
     shots: {
       recruiter: [
-        [10, full],
-        // The drop: thrown back on the beat to the right of the frame, leaving the left to the name.
-        [11.9, { center: [480, 300], zoom: 0.74, at: [0.9, 0.5], tilt: [-0.12, 0.03, 0] }, punch],
-        // Cut on the beat to the composer, with the line above it, as the prompt is typed.
-        [12, { ...composer, drift: 0.96 }],
-        [15, composer],
-        [15, { ...whole, drift: 0.97 }],
-        [18, whole],
+        // The drop: the window whole and still under the name; cut on the beat to the composer, with the
+        // line above it, as the prompt is typed.
+        [T.drop, full],
+        [T.type[0], full],
+        [T.type[0], { ...composer, drift: 0.96 }],
+        [T.send, composer],
+        [T.send, { ...whole, drift: 0.97 }],
+        [T.works + 2, whole],
         // In on the reply as a whole letter, from its greeting to its buttons.
-        [18, { ...letter, drift: 0.92 }],
-        [20, letter],
+        [T.works + 2, { ...letter, drift: 0.92 }],
+        [T.recall, letter],
       ],
       dinner: [
         // What it recalled, and the reply starting from it.
-        [20, { ...recalled, drift: 0.96 }],
-        [22, recalled],
+        [T.recall, { ...recalled, drift: 0.96 }],
+        [T.search, recalled],
       ],
       search: [
-        [22, { rect: [150, 62, 810, 354], clip: [[160, 72, 800, 344]], drift: 0.97 }],
-        [24, { rect: [150, 62, 810, 354], clip: [[160, 72, 800, 344]] }],
+        [T.search, { rect: [150, 62, 810, 354], clip: [[160, 72, 800, 344]], drift: 0.97 }],
+        [T.voice, { rect: [150, 62, 810, 354], clip: [[160, 72, 800, 344]] }],
       ],
       voice: [
         // The end of the reply and the button reading it, which becomes Stop, above the voice.
-        [24, { ...ending, drift: 0.97 }],
-        [26, ending],
+        [T.voice, { ...ending, drift: 0.97 }],
+        [T.sealed, ending],
       ],
       sealed: [
         // Closed, waiting for Touch ID; then cut, as it opens, to the letter in it.
-        [26, { ...sealedClosed, drift: 0.97 }],
-        [27, sealedClosed],
-        [27, { ...sealedLetter, drift: 0.97 }],
-        [28, sealedLetter],
+        [T.sealed, { ...sealedClosed, drift: 0.97 }],
+        [T.sealed + 1, sealedClosed],
+        [T.sealed + 1, { ...sealedLetter, drift: 0.97 }],
+        [T.security, sealedLetter],
       ],
       security: [
         // The key chain in two parts, cut on the beat, whole steps inside the card, then the whole window
         // for the lock.
-        [28, { ...chainTop, drift: 0.96 }],
-        [29.3, chainTop],
-        [29.3, { ...chainEnd, drift: 0.97 }],
-        [30.1, chainEnd],
-        [30.1, whole],
-        [30.85, whole],
-        [31.2, full],
+        [T.security, { ...chainTop, drift: 0.96 }],
+        [T.security + 1.3, chainTop],
+        [T.security + 1.3, { ...chainEnd, drift: 0.97 }],
+        [T.security + 2.1, chainEnd],
+        [T.security + 2.1, whole],
+        [T.lock - 0.15, whole],
+        [T.implode[0], full],
       ],
     },
   },

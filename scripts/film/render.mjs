@@ -9,6 +9,7 @@ import { app, BrowserWindow, nativeImage } from 'electron';
 
 const options = JSON.parse(process.env.LOCRET_FILM ?? '{}');
 const CHUNK_SECONDS = 4;
+const { duration } = JSON.parse(readFileSync(join(import.meta.dirname, 'cues.json'), 'utf8'));
 
 app.dock?.hide();
 app.on('window-all-closed', () => {});
@@ -196,7 +197,7 @@ async function renderRange(film, first, last, outputs) {
 }
 
 async function preview(film) {
-  const last = Math.round((options.to ?? 37) * options.fps);
+  const last = Math.round((options.to ?? duration) * options.fps);
   const first = Math.round(options.from * options.fps);
   const file = join(options.out, `${options.name}.mp4`);
   const { width, height } = film;
@@ -206,7 +207,7 @@ async function preview(film) {
 }
 
 async function master(film) {
-  const total = Math.round((options.to ?? 37) * options.fps);
+  const total = Math.round((options.to ?? duration) * options.fps);
   const chunks = join(options.out, 'chunks');
   mkdirSync(chunks, { recursive: true });
   const width = Math.round(film.width * options.scale);

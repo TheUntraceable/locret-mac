@@ -1,118 +1,118 @@
 {
   "bpm": 120,
-  "duration": 37,
+  "duration": 33,
   "cues": [
     {
-      "at": 0.0,
+      "at": 0,
       "id": "open",
-      "note": "fingerprint of grains already on screen; low drone, no beat"
+      "note": "low flight over the ridges already on screen; low drone, no beat"
     },
     {
-      "at": 0.6,
+      "at": 0.2,
       "id": "scan-start",
-      "until": 2.2,
-      "note": "light sweeps the ridges"
+      "until": 1.4,
+      "note": "light runs along the ridges to the core"
+    },
+    {
+      "at": 1.5,
+      "id": "accepted",
+      "note": "soft two-note confirm; the light reaches the core"
+    },
+    {
+      "at": 1.5,
+      "id": "regroup",
+      "until": 2.4,
+      "note": "the lit ridges stand up out of the print as the key"
     },
     {
       "at": 2.5,
-      "id": "accepted",
-      "note": "soft two-note confirm"
-    },
-    {
-      "at": 3.0,
-      "id": "regroup",
-      "until": 4.4,
-      "note": "grains swirl and gather into the key"
-    },
-    {
-      "at": 5.0,
       "id": "key-turn",
-      "note": "heavy mechanical clunk, the quarter turn lands"
+      "note": "heavy mechanical clunk; the key is whole, square to camera, and does not turn"
     },
     {
-      "at": 5.5,
+      "at": 2.75,
       "id": "dive",
-      "until": 10.0,
-      "note": "camera falls into the key; riser builds the whole way"
+      "until": 6,
+      "note": "one straight push into the face of the key; riser builds the whole way"
     },
     {
-      "at": 7.0,
+      "at": 3.75,
       "id": "ciphertext",
       "note": "grains are readable as characters; glitchy data texture"
     },
     {
-      "at": 8.5,
+      "at": 4.75,
       "id": "decrypt",
-      "until": 9.75,
+      "until": 5.75,
       "note": "characters flip to plaintext in waves; ticking accelerates, then a quarter-second of silence"
     },
     {
-      "at": 10.0,
+      "at": 6,
       "id": "drop",
       "note": "app complete, title; full beat enters"
     },
     {
-      "at": 12.0,
+      "at": 8,
       "id": "type-start",
-      "until": 13.6,
+      "until": 9.6,
       "note": "quiet key taps"
     },
     {
-      "at": 14.0,
+      "at": 10,
       "id": "wifi-off",
       "note": "the cut-off: music drops to a filtered sub for one bar"
     },
     {
-      "at": 15.0,
+      "at": 11,
       "id": "send",
       "note": "click; first words stream about 0.3 s later, for 2.5 s"
     },
     {
-      "at": 16.0,
+      "at": 12,
       "id": "still-works",
       "note": "full beat returns"
     },
     {
-      "at": 20.0,
+      "at": 16,
       "id": "cut-recall"
     },
     {
-      "at": 22.0,
+      "at": 18,
       "id": "cut-search"
     },
     {
-      "at": 24.0,
+      "at": 20,
       "id": "cut-voice"
     },
     {
-      "at": 26.0,
+      "at": 22,
       "id": "cut-sealed"
     },
     {
-      "at": 28.0,
+      "at": 24,
       "id": "cut-security",
       "note": "half-time, wide, serious"
     },
     {
-      "at": 31.0,
+      "at": 27,
       "id": "lock",
       "note": "click, then everything is sucked backwards"
     },
     {
-      "at": 31.2,
+      "at": 27.2,
       "id": "implode",
-      "until": 33.2,
+      "until": 29.2,
       "note": "app to grains to ciphertext to key; reversed riser"
     },
     {
-      "at": 33.5,
+      "at": 29.5,
       "id": "locked",
       "note": "the same clunk as key-turn"
     },
     {
-      "at": 34.0,
+      "at": 30,
       "id": "end-card",
-      "note": "last hit, long tail, silent by 37"
+      "note": "last hit, long tail, silent by 33"
     }
   ]
 }
