@@ -1,10 +1,14 @@
 import '@fontsource-variable/inter';
 import { cssTransform, project } from './camera.js';
+import { drawGrain, Flight } from './flight.js';
 import { FORMATS } from './format.js';
-import { Grain } from './grain.js';
+import { Key } from './key.js';
+import { FRAME, Mark } from './mark.js';
 import { Overlay } from './overlay.js';
+import { Raster } from './raster.js';
 import { SCENES, Scene } from './scenes.js';
-import { appFraming, fillCamera, phaseAt } from './shots.js';
+import { Seal } from './seal.js';
+import { fillCamera, framingOf, phaseAt, T } from './shots.js';
 
 const realFrame = () => new Promise((resolve) => requestAnimationFrame(resolve));
 
@@ -14,7 +18,16 @@ let scenes;
 // Rows below the picture that render.mjs reads to know a paint is current, and cuts off.
 const STAMP = 8;
 let stamp;
-let grain;
+let raster;
+let mark;
+let key;
+let flight;
+let keyMode;
+// Captures of the app, by name: its pixels with and without text, and its lines of text.
+const captures = new Map();
+// The chat as it was just before it was sealed, with where its pane was; then the sealing itself.
+let unsealed = null;
+let seal = null;
 let overlay;
 let view;
 let job = null;
@@ -93,44 +106,118 @@ async function* prepare(t) {
   const phase = phaseAt(t);
   if (phase.capture) {
     const scene = scenes.find((candidate) => candidate.id === phase.capture.scene);
-    if (!grain.hasApp(phase.capture.name)) {
+    if (!captures.has(phase.capture.name)) {
       yield* scene.advanceTo(phase.capture.at);
       yield* captureApp(scene, phase.capture);
     }
   }
   const scene = phase.app ? sceneAt(t) : null;
   if (!scene) return;
+  if (scene.id === 'sealed' && t >= Seal.BEFORE && !unsealed) {
+    yield* scene.advanceTo(Seal.BEFORE);
+    unsealed = { image: yield* snapshot(scene, 'unsealed'), area: rectOf(scene.doc.querySelector('main')) };
+  }
   yield* scene.advanceTo(t);
+  if (scene.id === 'sealed' && Seal.active(t) && !seal) {
+    const after = yield* snapshot(scene, 'sealed');
+    const lock = rectOf([...scene.doc.querySelectorAll('main svg.lucide-lock')].at(-1).parentElement);
+    seal = new Seal(format, unsealed.image, after, unsealed.area, lock, toFill);
+  }
   const cursor = overlay.cursorAt(scene, t);
   if (cursor) {
     scene.iframe.style.pointerEvents = 'auto';
-    view.place(scene, appFraming(format, scene, t).camera);
+    view.place(scene, framingOf(format, scene, t).camera);
     const [x, y] = scene.toWindow(cursor.point);
     yield { type: 'mouse', event: { type: 'mouseMove', x, y } };
   }
 }
 
-/** The app exactly as it will be on screen when the grain hands over to it (or takes it back). */
-async function* captureApp(scene, { name }) {
+/** The window alone, filling the frame as it does when captured, as pixels. */
+async function* snapshot(scene, name) {
   for (const other of scenes) if (other.iframe) other.iframe.style.visibility = other === scene ? 'visible' : 'hidden';
   view.place(scene, fillCamera(format));
   view.fade();
   scene.iframe.style.clipPath = '';
   scene.iframe.style.opacity = '1';
   overlay.hide();
-  grain.hide();
+  raster.hide();
   await settleFrames();
-  yield { type: 'capture', name: `${name}-full` };
+  yield { type: 'capture', name };
+  return pixelsOf(name);
+}
+
+/** Where app CSS px are in a snapshot, in frame px. */
+function toFill(u, v) {
+  const fill = Math.min(format.width / format.window.width, format.height / format.window.height);
+  return [
+    (format.width - fill * format.window.width) / 2 + fill * u,
+    (format.height - fill * format.window.height) / 2 + fill * v,
+  ];
+}
+
+function rectOf(element) {
+  const { left, top, right, bottom } = element.getBoundingClientRect();
+  return [left, top, right, bottom];
+}
+
+/** The app exactly as it will be on screen when the particles hand over to it (or take it back). */
+async function* captureApp(scene, { name }) {
+  const full = yield* snapshot(scene, `${name}-full`);
   const hide = scene.doc.createElement('style');
   hide.textContent =
     '*, *::before, *::after, ::placeholder { -webkit-text-fill-color: transparent !important; text-shadow: none !important; caret-color: transparent !important; }';
   scene.doc.head.append(hide);
-  await settleFrames();
-  yield { type: 'capture', name: `${name}-bare` };
+  const bare = yield* snapshot(scene, `${name}-bare`);
   const words = wordsOf(scene);
   hide.remove();
   await settleFrames();
-  await grain.loadApp(name, words);
+  const lines = linesOf(words, full, bare);
+  captures.set(name, { full, bare, lines });
+  flight.prepareLines(name, lines);
+}
+
+async function pixelsOf(name) {
+  const image = new Image();
+  image.src = `/__film/work/${name}.png?${Date.now()}`;
+  await image.decode();
+  const canvas = document.createElement('canvas');
+  canvas.width = image.naturalWidth;
+  canvas.height = image.naturalHeight;
+  const context = canvas.getContext('2d', { willReadFrequently: true, colorSpace: 'srgb' });
+  context.drawImage(image, 0, 0);
+  return context.getImageData(0, 0, canvas.width, canvas.height, { colorSpace: 'srgb' });
+}
+
+/**
+ * The app's lines of text (frame px at the fill camera): the words of one element on one row, with the
+ * pixels their text lights, every other frame px, and the colour there.
+ */
+function linesOf(words, full, bare) {
+  const groups = new Map();
+  for (const word of words) {
+    const id = `${word.group}:${Math.round(word.y + word.height / 2)}`;
+    if (!groups.has(id)) groups.set(id, []);
+    groups.get(id).push(word);
+  }
+  const capture = full.width / format.width;
+  const lines = [];
+  for (const group of groups.values()) {
+    const x = Math.min(...group.map((word) => word.x)) - 1;
+    const y = Math.min(...group.map((word) => word.y)) - 1;
+    const right = Math.max(...group.map((word) => word.x + word.width)) + 1;
+    const bottom = Math.max(...group.map((word) => word.y + word.height)) + 1;
+    const pixels = [];
+    for (let fy = y; fy < bottom; fy += 2) {
+      for (let fx = x; fx < right; fx += 2) {
+        const at = (Math.round(fy * capture) * full.width + Math.round(fx * capture)) * 4;
+        const lift =
+          full.data[at] + full.data[at + 1] + full.data[at + 2] - bare.data[at] - bare.data[at + 1] - bare.data[at + 2];
+        if (lift > 60) pixels.push({ x: fx, y: fy, rgb: [full.data[at], full.data[at + 1], full.data[at + 2]] });
+      }
+    }
+    if (pixels.length) lines.push({ rect: { x, y, width: right - x, height: bottom - y }, y, pixels });
+  }
+  return lines;
 }
 
 /** Every visible word of the app, as a rectangle in frame CSS px at the fill camera. */
@@ -140,9 +227,28 @@ function wordsOf(scene) {
   const plane = planeOf();
   const words = [];
   const seen = new Set();
+  const groups = new Map();
+  const toFrame = (rect) => ({
+    x: plane.offset[0] + rect.left * plane.scale + format.width / 2,
+    y: plane.offset[1] + rect.top * plane.scale + format.height / 2,
+    width: rect.width * plane.scale,
+    height: rect.height * plane.scale,
+  });
+  // A field's placeholder is text too, though not in the document's.
+  for (const field of doc.querySelectorAll('textarea[placeholder], input[placeholder]')) {
+    if (field.value || !field.getClientRects().length) continue;
+    const style = scene.win.getComputedStyle(field);
+    const rect = field.getBoundingClientRect();
+    const left = rect.left + Number.parseFloat(style.paddingLeft);
+    const top = rect.top + Number.parseFloat(style.paddingTop);
+    const lineHeight = Number.parseFloat(style.lineHeight) || Number.parseFloat(style.fontSize) * 1.4;
+    const box = { left, top, width: rect.right - Number.parseFloat(style.paddingRight) - left, height: lineHeight };
+    words.push({ text: field.placeholder, group: `field${words.length}`, ...toFrame(box) });
+  }
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const style = node.parentElement && scene.win.getComputedStyle(node.parentElement);
     if (style?.visibility !== 'visible') continue;
+    if (!groups.has(node.parentElement)) groups.set(node.parentElement, groups.size);
     for (const match of node.textContent.matchAll(/\S+/g)) {
       const range = doc.createRange();
       range.setStart(node, match.index);
@@ -153,17 +259,53 @@ function wordsOf(scene) {
         const key = `${rect.left},${rect.top},${rect.width},${rect.height}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        words.push({
-          text: match[0],
-          x: plane.offset[0] + rect.left * plane.scale + format.width / 2,
-          y: plane.offset[1] + rect.top * plane.scale + format.height / 2,
-          width: rect.width * plane.scale,
-          height: rect.height * plane.scale,
-        });
+        words.push({ text: match[0], group: groups.get(node.parentElement), ...toFrame(rect) });
       }
     }
   }
   return words;
+}
+
+/** Everything that is not the app: the print, the key, the field, and the dark round the window as it forms. */
+function drawParticles(t, phase) {
+  if (phase.app) {
+    const scene = sceneAt(t);
+    if (seal && scene.id === 'sealed' && Seal.active(t)) seal.draw(raster, t, (u, v) => view.toScreen(scene, u, v));
+    else raster.hide();
+    return;
+  }
+  const project = (camera) => (x, y, z) => flight.project(camera, x, y, z);
+  if (phase.name === 'mark') {
+    raster.clear();
+    if (t < T.obliterate[0]) mark.draw(raster, t);
+    else if (t < T.obliterate[0] + FRAME) mark.draw(raster, T.obliterate[0], true);
+    else if (keyMode === 'survive') key.drawSurvive(raster, t);
+    else mark.drawBreakUp(raster, t);
+  } else if (phase.name === 'key') {
+    raster.clear();
+    key.drawForming(raster, t);
+  } else if (phase.name === 'dive' || phase.name === 'implode') {
+    const tau = phase.name === 'dive' ? t : Flight.mirror(t);
+    const camera = flight.at(tau);
+    const scene = scenes.find((candidate) => candidate.id === phase.capture.scene);
+    const cover = Flight.cover(tau);
+    if (scene.iframe) {
+      scene.iframe.style.visibility = cover < 1 ? 'visible' : 'hidden';
+      scene.iframe.style.opacity = '1';
+      scene.iframe.style.clipPath = '';
+      view.place(scene, flight.windowCamera(camera));
+    }
+    raster.clear(cover);
+    const { bare } = captures.get(phase.capture.name);
+    if (cover < 1) flight.drawUnlanded(raster, tau, camera, phase.capture.name, bare, cover);
+    if (phase.name === 'dive') key.drawInFlight(raster, project(camera), undefined, drawGrain);
+    else key.drawReturn(raster, project(camera), t, drawGrain);
+    flight.draw(raster, t, tau, camera, phase.capture.name, overlay.band(t));
+  } else {
+    raster.clear();
+    key.drawInFlight(raster, project(flight.at(0)), undefined, drawGrain);
+  }
+  raster.show();
 }
 
 async function settleFrames() {
@@ -174,6 +316,7 @@ window.stage = {
   init(options) {
     format = FORMATS[options.format];
     scale = options.scale;
+    keyMode = options.key;
     document.documentElement.style.setProperty('--width', `${format.width}px`);
     document.documentElement.style.setProperty('--height', `${format.height}px`);
     document.documentElement.style.setProperty('--window-width', `${format.window.width}px`);
@@ -192,9 +335,13 @@ window.stage = {
   },
 
   async layout() {
-    grain = new Grain(document.body, format, scale);
-    await grain.ready;
     view = createView(document.body);
+    // Over the app: while the window forms, its dark and its unlanded lines are drawn here.
+    raster = new Raster(document.body, format, scale);
+    key = new Key(format, null, keyMode);
+    mark = new Mark(format, keyMode === 'survive' ? (x, y) => key.covers(x, y) : null);
+    key.mark = mark;
+    flight = new Flight(format, key);
     overlay = new Overlay(document.body, format);
     overlay.layout(scale);
     // Scenes mark their steps done, so each gets its own copies.
@@ -228,7 +375,7 @@ window.stage = {
       scene.iframe.style.visibility = visible ? 'visible' : 'hidden';
       scene.iframe.style.opacity = visible ? '1' : '0';
       if (visible) {
-        const framing = appFraming(format, scene, t);
+        const framing = framingOf(format, scene, t);
         view.place(scene, framing.camera);
         caption = framing.caption;
         const { width, height } = format.window;
@@ -239,8 +386,7 @@ window.stage = {
         view.fade(scene, framing.clip[0], framing.fade);
       } else scene.iframe.style.pointerEvents = 'none';
     }
-    const band = overlay.band(t);
-    grain.draw(t, phase, band);
+    drawParticles(t, phase);
     overlay.draw(t, shown, view, caption);
     await settleFrames();
   },
@@ -251,7 +397,7 @@ const STYLE = `
 html, body { margin: 0; width: var(--width); height: calc(var(--height) + ${STAMP}px); overflow: clip; background: #000; }
 .stamp { position: absolute; left: 0; top: var(--height); width: ${STAMP}px; height: ${STAMP}px; z-index: 10; }
 body { position: relative; -webkit-font-smoothing: antialiased; }
-canvas.grain { position: absolute; inset: 0; width: var(--width); height: var(--height); }
+canvas.raster { position: absolute; inset: 0; width: var(--width); height: var(--height); pointer-events: none; }
 .frame, .shift, .depth { position: absolute; left: 0; top: 0; width: var(--width); height: var(--height); transform-style: flat; }
 .depth { perspective-origin: 50% 50%; }
 .fade { position: absolute; pointer-events: none; }

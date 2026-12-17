@@ -4,6 +4,7 @@ import {
   db,
   fade,
   filter,
+  hann,
   midiHz,
   noise,
   pick,
@@ -96,26 +97,28 @@ function bars(from, to, bar) {
 }
 
 export function harmony(sheet) {
-  const { at, until } = cueLookup(sheet);
+  const { at } = cueLookup(sheet);
   const bar = (4 * 60) / sheet.bpm;
   const drop = at('drop');
   const segs = [
     { from: buildStart(sheet), to: drop - bar, chord: 'Dbmaj7' },
-    { from: drop - bar, to: until('decrypt'), chord: 'Ebadd9' },
+    { from: drop - bar, to: at('hush'), chord: 'Ebadd9' },
   ];
   for (const b of bars(drop, at('wifi-off'), bar))
     segs.push({ from: b.t, to: b.end, chord: ['Fm9', 'Dbmaj9'][b.k % 2] });
   segs.push({ from: at('wifi-off'), to: at('still-works'), chord: 'Eb69' });
-  for (const b of bars(at('still-works'), at('cut-security'), bar)) {
-    segs.push({ from: b.t, to: b.end, chord: ['Fm9', 'Dbmaj9', 'Abmaj7', 'Eb69'][b.k % 4] });
+  // Down by step from Ab to Db, so the last bar before the half-time is Dbmaj9, which leads into Bbm9.
+  for (const b of bars(at('still-works'), at('cut-sealed'), bar)) {
+    segs.push({ from: b.t, to: b.end, chord: ['Fm9', 'Abmaj7', 'Eb69', 'Dbmaj9'][b.k % 4] });
   }
-  for (const b of bars(at('cut-security'), at('lock'), bar))
+  for (const b of bars(at('cut-sealed'), at('lock'), bar))
     segs.push({ from: b.t, to: b.end, chord: ['Bbm9', 'C7sus'][b.k % 2] });
   segs.push({ from: at('end-card'), to: sheet.duration, chord: 'Fmadd9' });
   return segs;
 }
 
 const BUSES = {
+  print: { rt60: 2.2, predelay: 0.02, damping: 5000, size: 1.1 },
   intro: { rt60: 3.2, predelay: 0.03, damping: 5500, size: 1.25 },
   music: { rt60: 1.9, predelay: 0.022, damping: 9000, size: 1 },
   sfx: { rt60: 0.8, predelay: 0.008, damping: 6000, size: 0.6 },
@@ -123,7 +126,7 @@ const BUSES = {
 };
 
 const TRACKS = {
-  drone: 'intro',
+  print: 'print',
   intro: 'intro',
   build: 'intro',
   drums: 'music',
@@ -159,21 +162,25 @@ export function render(sheet) {
   };
 
   const drop = at('drop');
-  const silenceFrom = until('decrypt');
+  const silenceFrom = at('hush');
   const wifiOff = at('wifi-off');
   const back = at('still-works');
-  const security = at('cut-security');
+  const security = at('cut-sealed');
   const lock = at('lock');
   const chords = harmony(sheet);
   const chordAt = (t) => CHORDS[chords.find((c) => t >= c.from - 1e-6 && t < c.to - 1e-6)?.chord ?? 'Fm9'];
   const theClunk = clunk(seeded('clunk'));
+  const crack = shatter(seeded('crack'));
+  const obliterate = at('obliterate');
 
   {
     const rng = seeded('drone');
-    const turn = at('key-turn');
-    const len = secs(turn + 3);
+    const thin = until('touch');
+    const len = secs(obliterate + 0.01);
     const out = stereo(len);
     const rumble = filter(filter(noise(rng, len), biquad('lowpass', 140, 0.7)), biquad('lowpass', 140, 0.7));
+    // From the moment the print has turned red, the drone loses its floor and holds: nothing moves.
+    const held = (t) => smooth(ramp(t, thin, thin + 0.08));
     for (const [ch, d] of [
       [out.l, 1],
       [out.r, -1],
@@ -188,133 +195,81 @@ export function render(sheet) {
         const v = saw(len, midiHz(m) * (1 + det), rng());
         for (let i = 0; i < len; i++) a[i] += v[i] * g;
       }
-      svf(a, (i) => {
-        const t = i / SR;
-        return 170 + 60 * Math.sin(0.7 * t + d) + 380 * ramp(t, at('regroup'), turn) ** 2;
-      });
-      for (let i = 0; i < len; i++) ch[i] = a[i] * 0.5 + rumble[i] * 1.5;
+      svf(a, (i) => 170 + 60 * Math.sin(0.7 * (i / SR) + d));
+      for (let i = 0; i < len; i++) ch[i] = a[i] * 0.5 * (1 - 0.5 * held(i / SR)) + rumble[i] * 1.5;
     }
     for (let i = 0; i < len; i++) {
       const t = i / SR;
-      const sub = Math.sin(TAU * midiHz(29) * t) * 0.6;
-      const env = Math.sin((Math.PI / 2) * ramp(t, 0, 1.8)) ** 2 * (t < turn ? 1 : Math.exp(-(t - turn) / 0.7));
-      out.l[i] = (out.l[i] + sub) * env;
-      out.r[i] = (out.r[i] + sub) * env;
+      const floor = 1 - held(t);
+      const sub = Math.sin(TAU * midiHz(29) * t) * 0.6 * floor;
+      const env = Math.sin((Math.PI / 2) * ramp(t, 0, 0.7)) ** 2;
+      out.l[i] = (out.l[i] * (0.3 + 0.7 * floor) + sub) * env;
+      out.r[i] = (out.r[i] * (0.3 + 0.7 * floor) + sub) * env;
     }
-    fade(out.l, 0, 1);
-    fade(out.r, 0, 1);
-    add('drone', out, 0, { gain: -15, send: 0.25 });
+    fade(out.l, 0.3, 0);
+    fade(out.r, 0.3, 0);
+    add('print', out, 0, { gain: -15, send: 0.25 });
 
-    const fp = seeded('fingerprint-grains');
-    const clear = [at('scan-start'), at('accepted')];
-    for (const t of scatter(fp, 0.05, turn, (t) => (t < at('regroup') ? 22 : 8))) {
-      if (clear.some((c) => t > c - 0.06 && t < c + 0.02)) continue;
-      add('intro', grainNoise(fp, between(fp, 2200, 7500), between(fp, 0.002, 0.006), 2), t, {
-        gain: between(fp, -36, -27),
-        pan: between(fp, -0.8, 0.8),
-        send: 0.3,
+    // Skin: a dense, faint rustle of soft grains, too close and too small to read as anything but texture.
+    const skin = seeded('skin');
+    for (const t of scatter(skin, 0.05, thin, () => 70)) {
+      add('print', grainNoise(skin, between(skin, 900, 3200), between(skin, 0.008, 0.025), 0.9), t, {
+        gain: between(skin, -44, -36),
+        pan: between(skin, -0.7, 0.7),
+        send: 0.15,
       });
     }
   }
 
   {
-    const rng = seeded('scan');
-    const from = at('scan-start');
-    const dur = until('scan-start') - from;
-    const len = secs(dur + 0.35);
-    const src = noise(rng, len);
-    let gate = 0;
-    let target = 1;
-    for (let i = 0; i < len; i++) {
-      if (rng() < 0.01) target = rng() ** 1.5;
-      gate += (target - gate) * 0.05;
-      src[i] *= 0.3 + gate;
-    }
-    const centre = (i) => 700 * (5200 / 700) ** Math.min(1, i / SR / dur);
-    const body = svf(Float32Array.from(src), centre, 3.5, 'band');
-    const shimmer = svf(Float32Array.from(src), (i) => centre(i) * 2, 6, 'band');
-    const out = stereo(len);
-    for (let i = 0; i < len; i++) {
-      const t = i / SR;
-      const env = Math.sin((Math.PI / 2) * ramp(t, 0, 0.06)) ** 2 * (t < dur ? 1 : Math.exp(-(t - dur) / 0.035));
-      const pan = (Math.PI / 4) * (1 + 0.65 * (2 * Math.min(1, t / dur) - 1));
-      const s = (body[i] + shimmer[i] * 0.45) * env;
-      out.l[i] = s * Math.cos(pan) * Math.SQRT2;
-      out.r[i] = s * Math.sin(pan) * Math.SQRT2;
-    }
-    fade(out.l, 0, 0.02);
-    fade(out.r, 0, 0.02);
-    add('intro', out, from, { gain: -15, send: 0.35 });
-    add('intro', click(rng, { hz: 5200, body: 0.15, vel: 0.6 }), from, { gain: -19, pan: -0.6, send: 0.3 });
-  }
-
-  {
-    const rng = seeded('accepted');
-    const t = at('accepted');
-    add('intro', bell(rng, 72, { vel: 0.8, decay: 0.9, bright: 0.8 }), t, { gain: -15, pan: -0.12, send: 0.5 });
-    add('intro', bell(rng, 77, { vel: 0.9, decay: 1.3, bright: 0.8 }), t + beat / 2, {
+    const rng = seeded('touch');
+    const t = at('touch');
+    const thud = filter(kick(rng, { vel: 0.6, decay: 0.09, punch: 0.2 }), biquad('lowpass', 260, 0.7));
+    add('print', thud, t, { gain: -9 });
+    add('print', bell(rng, 72, { vel: 0.8, decay: 0.6, bright: 0.8 }), t, { gain: -15, pan: -0.12, send: 0.5 });
+    add('print', bell(rng, 77, { vel: 0.9, decay: 0.8, bright: 0.8 }), t + beat / 2, {
       gain: -15,
       pan: 0.12,
       send: 0.5,
     });
-  }
 
-  // The ridges standing up out of the print: grains climb from the scatter of the scan to the confirm's C and F,
-  // and draw in from the sides to the centre, where the key stands.
-  {
-    const rng = seeded('rise');
-    const from = at('regroup');
-    const to = until('regroup');
-    const span = to - from;
-    for (const t of scatter(rng, from, to, (t) => 30 * 6 ** ramp(t, from, to))) {
-      const u = (t - from) / span;
-      const m = rng() < u * 0.85 ? pick(rng, [72, 77, 84, 89]) : pick(rng, PENTATONIC) + 12 * Math.floor(rng() * 2);
-      add('intro', grainTone(rng, midiHz(m), between(rng, 0.012, 0.035) * (1 - 0.5 * u)), t, {
-        gain: -29 + 8 * u + between(rng, -4, 0),
-        pan: between(rng, -0.8, 0.8) * (1 - u),
-        send: 0.45,
-      });
-    }
-    const len = secs(span + 0.3);
-    const air = stereo(len);
-    for (const ch of [air.l, air.r]) {
+    const from = at('recoil');
+    const len = secs(until('recoil') - from);
+    const intake = stereo(len);
+    for (const ch of [intake.l, intake.r]) {
       ch.set(noise(rng, len));
-      svf(ch, (i) => 500 * 5 ** Math.min(1, i / SR / span), 2, 'band');
+      svf(ch, (i) => 700 * 8 ** (i / len), 0.9);
+      for (let i = 0; i < len; i++) ch[i] *= (i / len) ** 3;
     }
-    for (let i = 0; i < len; i++) {
-      const t = i / SR;
-      const u = Math.min(1, t / span);
-      const env =
-        Math.sin((Math.PI / 2) * ramp(t, 0, 0.3)) ** 2 * (t < span ? 0.4 + 0.6 * u : Math.exp(-(t - span) / 0.06));
-      air.l[i] *= env;
-      air.r[i] *= env;
-    }
-    add('intro', air, from, { gain: -30, send: 0.4 });
+    add('print', intake, from, { gain: -13 });
   }
 
   {
-    const rng = seeded('key-grind');
-    const turn = at('key-turn');
-    const from = until('regroup');
-    const span = turn - from;
-    const len = secs(span);
-    const grind = filter(noise(rng, len), biquad('bandpass', 520, 1.1));
-    let gate = 0;
-    let target = 1;
-    for (let i = 0; i < len; i++) {
-      if (rng() < 0.006) target = rng();
-      gate += (target - gate) * 0.03;
-      grind[i] *= (0.2 + gate) * (0.3 + 0.7 * (i / len) ** 2);
+    const rng = seeded('gather');
+    add('sfx', crack, obliterate, { gain: 0 });
+    const frozen = at('gather');
+    const hiss = stereo(secs(frozen - obliterate + 0.05));
+    for (const ch of [hiss.l, hiss.r]) {
+      ch.set(noise(rng, ch.length));
+      svf(ch, 7000, 0.7, 'high');
+      fade(ch, 0.09, 0.05);
+      for (let i = 0; i < secs(0.09); i++) ch[i] = 0;
     }
-    add('intro', fade(grind, 0.08, 0.004), from, { gain: -20, send: 0.2 });
-    [0.25, 0.55, 0.8].forEach((f, k) => {
-      add('intro', click(rng, { hz: 1500 + 300 * k, body: 0.7, vel: 0.7 + 0.15 * k, decay: 0.0012 }), from + f * span, {
-        gain: -26 + 2 * k,
-        pan: 0.1 * (k - 1),
-        send: 0.2,
+    add('intro', hiss, obliterate, { gain: -42 });
+
+    // The particles landing as the key: ticks that come faster and close in on C from either side.
+    const to = until('gather');
+    const span = to - frozen;
+    for (const t of scatter(rng, frozen, to, (t) => 10 * 9 ** ramp(t, frozen, to))) {
+      const u = (t - frozen) / span;
+      const m = 84 + (2 * rng() - 1) * 14 * (1 - u) ** 1.5;
+      add('intro', grainTone(rng, midiHz(m), between(rng, 0.005, 0.012)), t, {
+        gain: -20 + 12 * u + between(rng, -3, 0),
+        pan: between(rng, -0.8, 0.8) * (1 - u),
+        send: 0.3,
       });
-    });
-    add('intro', theClunk, turn, { gain: -3 });
+    }
+    add('intro', theClunk, at('key-turn'), { gain: -3 });
   }
 
   {
@@ -382,46 +337,36 @@ export function render(sheet) {
     }
   }
 
+  // Through the face of the key the space opens: soft, wide static, which then settles into the Eb chord as the
+  // same noise is handed over to resonators on its notes.
   {
-    // Characters appearing on sixteenths, mostly as soft pentatonic grains with the odd data blip among them:
-    // light and even, so the push stays the one thing moving.
-    const rng = seeded('ciphertext');
-    const from = at('ciphertext');
-    const decrypt = at('decrypt');
-    const step = beat / 4;
-    for (let t = from; t < silenceFrom - 0.4; t += step) {
-      const thin = t < decrypt ? 1 : 1 - ramp(t, decrypt, silenceFrom - 0.4);
-      // The first decrypt tick needs a clean 30 ms in front of it to read as the start of something.
-      if (t > from && (rng() > 0.6 * thin || (t > decrypt - 0.04 && t < decrypt))) continue;
-      const pan = between(rng, -0.6, 0.6);
-      if (t === from || rng() < 0.3) {
-        add('intro', dataBlip(rng), t, { gain: t === from ? -21 : -30 + between(rng, -3, 0), pan, send: 0.3 });
-        continue;
+    const rng = seeded('static');
+    const from = at('face');
+    const settle = at('resolve');
+    const settled = until('resolve');
+    const len = secs(silenceFrom - from + 0.01);
+    const out = stereo(len);
+    const notes = CHORDS.Ebadd9.notes.flatMap((m) => [m + 12, m + 24]);
+    for (const ch of [out.l, out.r]) {
+      const src = noise(rng, len);
+      const soft = filter(filter(Float32Array.from(src), biquad('highpass', 400, 0.7)), biquad('lowpass', 5000, 0.7));
+      const tones = new Float32Array(len);
+      for (const m of notes) {
+        const r = svf(Float32Array.from(src), midiHz(m), 60, 'band');
+        for (let i = 0; i < len; i++) tones[i] += r[i];
       }
-      const m = pick(rng, PENTATONIC) + 12 + 12 * Math.floor(rng() * 2);
-      add('intro', grainTone(rng, midiHz(m), between(rng, 0.03, 0.06)), t + between(rng, 0, 0.004), {
-        gain: -27 + between(rng, -4, 0),
-        pan,
-        send: 0.4,
-      });
+      const level = (x) => Math.sqrt(x.reduce((e, v) => e + v * v, 0) / x.length);
+      const match = level(soft) / level(tones);
+      for (let i = 0; i < len; i++) {
+        const t = from + i / SR;
+        const x = smooth(ramp(t, settle, settled));
+        const env = Math.sin((Math.PI / 2) * ramp(t, from + 0.15, from + 0.6)) ** 2;
+        ch[i] = (soft[i] * (1 - x) + tones[i] * match * x * 1.4) * env;
+      }
     }
-  }
+    add('intro', out, from, { gain: -27, send: 0.6 });
 
-  {
-    const rng = seeded('decrypt');
-    const from = at('decrypt');
-    const span = silenceFrom - from;
-    const first = beat / 4;
-    const ratio = 1 - first / span;
-    let d = first;
-    for (let t = from, k = 0; t < silenceFrom - 0.008; t += Math.max(d, 0.009), d *= ratio, k++) {
-      const u = (t - from) / span;
-      add('intro', click(rng, { hz: 2400 * 2 ** u + between(rng, -80, 80), body: 0.3, vel: 1, decay: 0.0007 }), t, {
-        gain: -12 + 4 * u,
-        pan: k % 2 ? 0.3 : -0.3,
-        send: 0.15,
-      });
-    }
+    add('intro', throughMetal(rng), from - 0.1, { gain: -12 });
   }
 
   const lead = monoBus();
@@ -554,7 +499,7 @@ export function render(sheet) {
     const tx = seeded('texture');
     const pulse = (t) => Math.exp(-(((t - drop) % (beat / 2)) / 0.06));
     for (const t of scatter(tx, drop, lock, (t) => (t >= security ? 18 : 25 + 70 * pulse(t)))) {
-      add('texture', grainNoise(tx, between(tx, 2500, 9000), between(tx, 0.002, 0.007), 1.5), t, {
+      add('texture', grainNoise(tx, between(tx, 2500, 9000), between(tx, 0.003, 0.008), 1.5), t, {
         gain: between(tx, -22, -14),
         pan: between(tx, -0.75, 0.75),
         send: 0.2,
@@ -604,10 +549,24 @@ export function render(sheet) {
 
     add('accents', vowel(rng, 72, 0.42, { vel: 0.9 }), at('cut-voice'), { gain: -10, send: 0.45 });
 
-    const sealed = at('cut-sealed');
-    add('accents', click(rng, { hz: 2200, body: 0.8, vel: 1, decay: 0.0015 }), sealed, { gain: -10, send: 0.3 });
-    add('accents', kick(rng, { hz: midiHz(37), decay: 0.07, punch: 0.4, vel: 0.7 }), sealed, { gain: -9 });
-    add('accents', click(rng, { hz: 3400, body: 0.3, vel: 0.6, decay: 0.002 }), sealed + 0.035, {
+    // The chat sealed: the print's crack again, small and soft, its particles closing on one pitch, then a latch.
+    const seal = at('seal');
+    const latch = until('seal');
+    const softCrack = stereo(crack.l.length);
+    softCrack.l.set(filter(Float32Array.from(crack.l), biquad('lowpass', 2500, 0.7)));
+    softCrack.r.set(filter(Float32Array.from(crack.r), biquad('lowpass', 2500, 0.7)));
+    add('accents', softCrack, seal, { gain: -20, send: 0.2 });
+    for (const t of scatter(rng, seal + 0.08, latch - 0.06, (t) => 8 * 6 ** ramp(t, seal, latch))) {
+      const u = ramp(t, seal, latch);
+      add('accents', grainTone(rng, midiHz(84 + (2 * rng() - 1) * 10 * (1 - u) ** 1.5), between(rng, 0.005, 0.01)), t, {
+        gain: -32 + 6 * u + between(rng, -3, 0),
+        pan: between(rng, -0.6, 0.6) * (1 - u),
+        send: 0.3,
+      });
+    }
+    add('accents', click(rng, { hz: 2200, body: 0.8, vel: 1, decay: 0.0015 }), latch, { gain: -10, send: 0.3 });
+    add('accents', kick(rng, { hz: midiHz(37), decay: 0.07, punch: 0.4, vel: 0.7 }), latch, { gain: -9 });
+    add('accents', click(rng, { hz: 3400, body: 0.3, vel: 0.6, decay: 0.002 }), latch + 0.035, {
       gain: -18,
       pan: 0.2,
       send: 0.3,
@@ -682,16 +641,24 @@ export function render(sheet) {
     const from = at('implode');
     const to = until('implode');
     const span = to - from;
+    const pass = to - 0.3 * span;
+
+    const backwards = stereo(crack.l.length);
+    backwards.l.set(Float32Array.from(crack.l).reverse());
+    backwards.r.set(Float32Array.from(crack.r).reverse());
+    add('outro', backwards, from - crack.l.length / SR, { gain: -12 });
+
     const len = secs(span);
-    const fwd = stereo(secs(span + 0.4));
+    const fwd = stereo(len + secs(0.4));
     place(
       fwd,
       padChord(rng, CHORDS.C7sus.notes, 0.12, { start: 0, cutoff: () => 3200, attack: 0.004, release: 0.35 }),
       0,
     );
-    place(fwd, grainWash(rng, { decay: 0.5, lo: 300, hi: 9000, len: span }), 0, 0.8);
+    place(fwd, grainWash(rng, { decay: 1, lo: 300, hi: 9000, len: span }), 0, 0.8);
     place(fwd, clap(rng, { vel: 1, decay: 0.2 }), 0, 0.6);
-    const tail = reverb(fwd, { rt60: 3, predelay: 0.01, damping: 6500, size: 1.3 });
+    // A long tail and a slow wash, so that played backwards the swell is already there under the first particles.
+    const tail = reverb(fwd, { rt60: 5, predelay: 0.01, damping: 6500, size: 1.3 });
     const reversed = stereo(len);
     for (let i = 0; i < len; i++) {
       const j = len - 1 - i;
@@ -706,15 +673,11 @@ export function render(sheet) {
     fade(reversed.r, 0.05, 0.006);
     add('outro', reversed, from, { gain: -1 });
 
-    for (const t of scatter(rng, from, to - 0.01, (t) => 30 * 25 ** ramp(t, from, to))) {
-      const u = (t - from) / span;
+    for (const t of scatter(rng, from, pass, (t) => 30 * 12 ** ramp(t, from, pass))) {
+      const u = (t - from) / (pass - from);
       const m = rng() < u ? pick(rng, [65, 72, 77]) : pick(rng, PENTATONIC) + 12 * Math.floor(rng() * 3);
-      const g = grainTone(rng, midiHz(m), Math.min(between(rng, 0.01, 0.03), to - t));
-      add('outro', g, t, { gain: -34 + 12 * u + between(rng, -4, 0), pan: between(rng, -1, 1) * (1 - u) });
-    }
-    for (let t = from + span * 0.35; t < from + span * 0.75; t += beat / 8) {
-      if (rng() > 0.35) continue;
-      add('outro', dataBlip(rng), t, { gain: -33 + between(rng, -5, 0), pan: between(rng, -0.6, 0.6) });
+      const g = grainTone(rng, midiHz(m), between(rng, 0.01, 0.03));
+      add('outro', g, t, { gain: -28 + 6 * u + between(rng, -4, 0), pan: between(rng, -1, 1) * (1 - u) });
     }
     // The push run backwards: where the dive's tones climbed an octave, these fall one, and the sub under them
     // falls from F2 to F1, growing as it goes, so the pull ends on the key.
@@ -731,12 +694,23 @@ export function render(sheet) {
         ph[k] += f / SR;
         s += Math.sin(TAU * ph[k]) * Math.exp(-(Math.log2(f / 650) ** 2) / (2 * 1.1 ** 2));
       }
-      shepard[i] = s * u ** 1.5;
+      shepard[i] = s * (0.3 + 0.7 * u ** 1.5);
       sph += (TAU * base) / 2 / SR;
       suck[i] = Math.sin(sph) * u ** 2.5;
     }
     add('outro', fade(saturate(shepard, 1.3), 0.05, 0.006), from, { gain: -21 });
     add('outro', fade(saturate(suck, 2.2), 0.05, 0.006), from, { gain: -14 });
+    add('outro', throughMetal(rng), pass - 0.1, { gain: -12 });
+
+    // The last particles landing on the key, further and further apart.
+    for (let t = to + 0.03, d = 0.03; t < at('locked') - 0.06; t += d, d *= 1.45) {
+      const u = ramp(t, to, at('locked'));
+      add('outro', grainTone(rng, midiHz(84 + between(rng, -0.6, 0.6)), 0.008), t, {
+        gain: -17 - 6 * u,
+        pan: between(rng, -0.2, 0.2),
+        send: 0.2,
+      });
+    }
 
     add('outro', theClunk, at('locked'), { gain: -3 });
 
@@ -790,6 +764,37 @@ export function render(sheet) {
     buses[bus] = sum;
   }
 
+  // Everything of the print stops dead under the crack.
+  for (const ch of [buses.print.l, buses.print.r]) {
+    for (let i = secs(obliterate); i < n; i++)
+      ch[i] *= i < secs(obliterate + 0.004) ? 1 - (i - secs(obliterate)) / secs(0.004) : 0;
+  }
+
+  // Through the face of the key the intro closes to a muffle and opens wide; on the way back out, at the end of
+  // the implode, it closes and stays closed until the cut.
+  {
+    const face = at('face');
+    const pass = until('implode') - 0.3 * (until('implode') - at('implode'));
+    const into = (i) => {
+      const t = i / SR;
+      if (t < face - 0.1 || t > face + 0.4) return 18000;
+      if (t < face) return 18000 * (350 / 18000) ** ramp(t, face - 0.1, face);
+      return 350 * (18000 / 350) ** ramp(t, face + 0.1, face + 0.4);
+    };
+    const cut = until('implode') + 0.01;
+    const outOf = (i) => {
+      const t = i / SR;
+      if (t > cut) return 350 * (18000 / 350) ** ramp(t, cut, cut + 0.005);
+      return 18000 * (350 / 18000) ** ramp(t, pass, pass + 0.12);
+    };
+    for (const [bus, cutoff] of [
+      [buses.intro, into],
+      [buses.outro, outOf],
+    ]) {
+      for (const ch of [bus.l, bus.r]) svf(svf(ch, cutoff, 0.54), cutoff, 1.31);
+    }
+  }
+
   // The quarter second before the drop is held truly silent, tails included, so the drop lands on nothing.
   {
     const { l, r } = buses.intro;
@@ -832,12 +837,9 @@ export function render(sheet) {
       mix.r[i] += bus.r[i];
     }
   }
-  const out = master(mix, { targetLufs: -14, ceilingDb: -1.5 });
+  const out = master(mix, { targetLufs: -14, ceilingDb: -1.7 });
   // The master's filters ring for a few milliseconds after the gate; the hushes are made exact after them.
-  for (const [from, to] of [
-    [silenceFrom, drop],
-    [until('implode'), at('locked')],
-  ]) {
+  for (const [from, to] of [[silenceFrom, drop]]) {
     for (let i = secs(from); i < secs(to); i++) {
       const g = i < secs(from) + secs(0.004) ? Math.cos(((i - secs(from)) / secs(0.004)) * (Math.PI / 2)) ** 2 : 0;
       out.l[i] *= g;
@@ -855,17 +857,38 @@ export function render(sheet) {
   return { mix: out, tracks, buses };
 }
 
-// Characters becoming visible: a bit-crushed square blip, the sound of data rather than of a synth.
-function dataBlip(rng) {
-  const hz = midiHz(pick(rng, PENTATONIC) + 24 + 12 * Math.floor(rng() * 2));
-  const n = secs(between(rng, 0.012, 0.045));
-  const hold = 3 + Math.floor(rng() * 4);
-  const out = new Float32Array(n);
-  let held = 0;
+// The print breaking: a dry crack in a few fractures over a sub hit, all gone within 150 ms and given no room,
+// so it stays a break and never turns into dust.
+function shatter(rng) {
+  const n = secs(0.16);
+  const out = stereo(n);
+  const sub = new Float32Array(n);
+  let ph = 0;
   for (let i = 0; i < n; i++) {
-    if (i % hold === 0) held = Math.sin((TAU * hz * i) / SR) >= 0 ? 1 : -1;
-    out[i] = held * Math.min(1, i / 24) * (1 - i / n) ** 1.5;
+    const t = i / SR;
+    ph += (TAU * midiHz(29) * (1 + 3 * Math.exp(-t / 0.012))) / SR;
+    sub[i] = Math.sin(ph) * Math.min(1, t / 0.0004) * Math.exp(-t / 0.05);
   }
-  filter(out, biquad('bandpass', between(rng, 1800, 3800), 0.8));
+  saturate(sub, 2.5);
+  // Fractures running on from the first break, each a little smaller, then nothing.
+  const shards = Array.from({ length: 9 }, (_, k) => [k ? k * 0.011 + between(rng, -0.002, 0.002) : 0, 0.9 ** k]);
+  for (const ch of [out.l, out.r]) {
+    // Kept below 12 kHz and given a 0.3 ms edge: anything sharper overshoots between samples once limited.
+    const src = filter(filter(noise(rng, n), biquad('highpass', 500, 0.7)), biquad('lowpass', 12000, 0.7));
+    for (let i = 0; i < n; i++) {
+      const t = i / SR;
+      let env = 0;
+      for (const [at, g] of shards) if (t >= at) env += g * Math.exp(-(t - at) / 0.009) * Math.min(1, t / 0.0003);
+      ch[i] = Math.tanh(src[i] * env * 3) * 0.8 * Math.min(1, Math.exp(-(t - 0.1) / 0.02)) + sub[i] * 0.7;
+    }
+    fade(ch, 0, 0.03);
+  }
+  return out;
+}
+
+// Passing through the metal of the key: a low push of air, felt more than heard.
+function throughMetal(rng) {
+  const out = filter(filter(noise(rng, secs(0.3)), biquad('lowpass', 160, 0.7)), biquad('lowpass', 160, 0.7));
+  for (let i = 0; i < out.length; i++) out[i] *= hann(i, out.length) * 4;
   return out;
 }

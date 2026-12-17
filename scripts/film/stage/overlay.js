@@ -4,20 +4,21 @@ import { T } from './shots.js';
 
 // [from, to, text, extra]: the wording is fixed; each is up for at least two seconds.
 const CAPTIONS = [
-  [0, T.accepted + 0.1, 'Scan your fingerprint.'],
-  [T.ciphertext, T.decrypt[1] - 0.3, 'Every chat, encrypted.'],
+  [0, T.obliterate[0], 'Scan your fingerprint.'],
+  [T.face + 0.25, T.hush[0] - 0.3, 'Every chat, encrypted.'],
   [T.wifi, T.works - 0.03, 'Turn off the Wi-Fi.'],
   [T.works, T.recall - 0.03, 'It still works.'],
   [T.recall, T.search - 0.02, 'It remembers.'],
   [T.search, T.voice - 0.02, 'Finds it by meaning.'],
   [T.voice, T.sealed - 0.02, 'Talks back. In your voice.'],
-  [T.sealed, T.security - 0.02, 'Seal a chat with its own key.'],
-  [T.security, T.lock - 0.08, 'Post-quantum keys. In the Secure Enclave.'],
+  [T.sealed, T.seal[1] + 0.4, 'Seal a chat with its own key.'],
 ];
-// The name and its line land whole with the drop, over the window dimmed, and go as the prompt is typed.
-const TITLE = { at: T.drop, gone: T.type[0] };
-// Read aloud is clicked at its start; the voice runs until the caption goes.
-const VOICE = [T.voice + 0.15, T.sealed - 0.02];
+// The name and its line land whole with the drop, over the window dimmed; as the camera starts in on the
+// composer they go while the window comes up, the two crossing, the dark behind the letters gone first so
+// the window comes up evenly.
+const TITLE = { at: T.drop, leaves: [7.45, 7.8], bright: [7.4, 7.75], hidden: [7.4, 7.6] };
+// Read aloud is clicked just before its start; the voice runs until the caption goes.
+const VOICE = [T.voice + 0.08, T.sealed - 0.02];
 // On a beat before its caption, so it is seen working before it goes off on the caption's beat.
 const WIFI = { on: T.wifi - 0.5, off: T.wifi, gone: T.recall - 0.03 };
 
@@ -104,8 +105,8 @@ export class Overlay {
     if (index === -1) index = keys.length;
     const a = keys[Math.max(index - 1, 0)];
     const b = keys[Math.min(index, keys.length - 1)];
-    const from = scene.cursorPoints[keys.indexOf(a)];
-    const to = scene.cursorPoints[keys.indexOf(b)];
+    const from = scene.cursorPoint(keys.indexOf(a));
+    const to = scene.cursorPoint(keys.indexOf(b));
     const u = a === b ? 1 : easeOut(span(t, a.at, b.at));
     const pressed = (scene.steps ?? []).some(
       (step) => (step.click || step.press) && t >= step.at && t < step.at + (step.press ? 9 : 0.12),
@@ -159,7 +160,8 @@ export class Overlay {
     const [from, to, text] = shown;
     // On screen from the first frame of the film; every other one comes in word by word on its beat.
     riseWords(wordsOf(this.caption, text), t, from);
-    this.caption.style.opacity = String(clamp01((to - t) / 0.1));
+    // The first goes on the frame the print breaks, cut with it.
+    this.caption.style.opacity = String(from === 0 ? 1 : clamp01((to - t) / 0.1));
   }
 
   /** How wide a caption's text is set, in frame px. */
@@ -197,10 +199,10 @@ export class Overlay {
   }
 
   drawTitle(t) {
-    const shown = t >= TITLE.at && t < TITLE.gone ? '1' : '0';
-    this.title.style.opacity = shown;
-    this.dim.style.opacity = shown;
-    this.hidden.style.opacity = shown;
+    const on = t >= TITLE.at;
+    this.title.style.opacity = String(on ? 1 - smooth(span(t, ...TITLE.leaves)) : 0);
+    this.dim.style.opacity = String(on ? 1 - smooth(span(t, ...TITLE.bright)) : 0);
+    this.hidden.style.opacity = String(on ? 1 - smooth(span(t, ...TITLE.hidden)) : 0);
   }
 
   /** The reply read aloud, drawn in the film's grain: mirrored columns of cells, the sound spreading out from the middle. */

@@ -1,50 +1,63 @@
 {
   "bpm": 120,
-  "duration": 33,
+  "duration": 29,
   "cues": [
     {
       "at": 0,
       "id": "open",
-      "note": "low flight over the ridges already on screen; low drone, no beat"
+      "note": "flat fingerprint from straight above, filling the frame; low drone, no beat"
     },
     {
-      "at": 0.2,
-      "id": "scan-start",
-      "until": 1.4,
-      "note": "light runs along the ridges to the core"
+      "at": 1,
+      "id": "touch",
+      "until": 1.3,
+      "note": "pressed: soft low thud, two-note confirm; the print turns red from the core outwards, then holds dead still"
+    },
+    {
+      "at": 1.43,
+      "id": "recoil",
+      "until": 1.5,
+      "note": "the print sinks back a little; a very short reversed intake"
     },
     {
       "at": 1.5,
-      "id": "accepted",
-      "note": "soft two-note confirm; the light reaches the core"
+      "id": "obliterate",
+      "until": 1.75,
+      "note": "the print breaks into red particles: dry crack and sub hit, no reverb, then a near-silent gap"
     },
     {
-      "at": 1.5,
-      "id": "regroup",
-      "until": 2.4,
-      "note": "the lit ridges stand up out of the print as the key"
+      "at": 1.75,
+      "id": "gather",
+      "until": 2.46,
+      "note": "the particles become the key, each turning from red to white as it lands; ticks that tighten"
     },
     {
       "at": 2.5,
       "id": "key-turn",
-      "note": "heavy mechanical clunk; the key is whole, square to camera, and does not turn"
+      "note": "heavy mechanical clunk; the key is whole, white, square to camera, and does not turn"
     },
     {
       "at": 2.75,
       "id": "dive",
-      "until": 6,
-      "note": "one straight push into the face of the key; riser builds the whole way"
+      "until": 5.75,
+      "note": "one straight push into the key; riser builds the whole way"
     },
     {
-      "at": 3.75,
-      "id": "ciphertext",
-      "note": "grains are readable as characters; glitchy data texture"
+      "at": 3.5,
+      "id": "face",
+      "note": "through the face of the key: a muffled pass, then the space opens up"
     },
     {
       "at": 4.75,
-      "id": "decrypt",
-      "until": 5.75,
-      "note": "characters flip to plaintext in waves; ticking accelerates, then a quarter-second of silence"
+      "id": "resolve",
+      "until": 5.6,
+      "note": "the particles settle into the lines of the app; static resolves into a chord"
+    },
+    {
+      "at": 5.75,
+      "id": "hush",
+      "until": 6,
+      "note": "app complete and still; silence"
     },
     {
       "at": 6,
@@ -73,46 +86,50 @@
       "note": "full beat returns"
     },
     {
+      "at": 14,
+      "id": "cut-recall",
+      "note": "the memory: where it came from opens on screen"
+    },
+    {
       "at": 16,
-      "id": "cut-recall"
+      "id": "cut-search",
+      "note": "typed search, results arrive, one is opened"
     },
     {
       "at": 18,
-      "id": "cut-search"
-    },
-    {
-      "at": 20,
       "id": "cut-voice"
     },
     {
-      "at": 22,
-      "id": "cut-sealed"
-    },
-    {
-      "at": 24,
-      "id": "cut-security",
+      "at": 20,
+      "id": "cut-sealed",
       "note": "half-time, wide, serious"
     },
     {
-      "at": 27,
+      "at": 21,
+      "id": "seal",
+      "until": 21.8,
+      "note": "the chat breaks into particles that close into the lock: the 1.5 crack, small and soft, then a short latch"
+    },
+    {
+      "at": 23,
       "id": "lock",
       "note": "click, then everything is sucked backwards"
     },
     {
-      "at": 27.2,
+      "at": 23.2,
       "id": "implode",
-      "until": 29.2,
-      "note": "app to grains to ciphertext to key; reversed riser"
+      "until": 25.2,
+      "note": "app to particles, back through them and out of the key; reversed riser"
     },
     {
-      "at": 29.5,
+      "at": 25.5,
       "id": "locked",
       "note": "the same clunk as key-turn"
     },
     {
-      "at": 30,
+      "at": 26,
       "id": "end-card",
-      "note": "last hit, long tail, silent by 33"
+      "note": "last hit, long tail, silent by 29"
     }
   ]
 }
