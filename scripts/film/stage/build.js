@@ -127,9 +127,12 @@ export class Build {
     const colour = this.hot ? RED : WHITE;
     const at = view.project(centre);
     if (!at) return;
-    // A plain grain until the last of its way in, and always when it is near enough the lens to loom.
-    if (flying < FACES || at[2] > 1.5) {
-      const side = key.grain * Math.max(1, at[2]) ** 0.6;
+    // A plain grain until the last of its way in, and at the start when it is near enough the lens to loom;
+    // at the end no larger than the cloud's near grains. Near and in place at the end it is scattered
+    // below, or the blocks' squares line up into stripes.
+    const near = at[2] > 1.5;
+    if (flying < FACES || (near && this.hot)) {
+      const side = key.grain * (this.hot ? Math.max(1, at[2]) ** 0.6 : Math.min(4, Math.max(1, at[2])) ** 0.4);
       raster.solid(
         at[0],
         at[1],
@@ -146,6 +149,27 @@ export class Build {
       rotate(normalOf(pose, ...[0, 1, 2].map((j) => (j === k ? 1 : 0))), block.axis, turn),
     );
     const edge = key.block * key.unit * 0.94 * grow;
+    // Seen large, and always at the end, where the camera leaves the key: fine grains scattered through
+    // it, not faces of cells, which line up into stripes there.
+    if (!this.hot || edge * at[2] > 7) {
+      const count = Math.max(1, Math.min(60, Math.round(((edge * at[2]) / (2 * key.grain)) ** 2)));
+      // Wider than the block at the end, so the rows it is built in do not show through.
+      const spread = edge * (this.hot ? 1 : 3);
+      for (let g = 0; g < count; g++) {
+        const point = centre.map((v, k) => v + (hash2(block.index, 200 + g * 4 + k) - 0.5) * spread);
+        const to = view.project(point);
+        if (!to) continue;
+        const level = 0.35 + 0.65 * hash2(block.index, 203 + g * 4);
+        raster.solid(
+          to[0],
+          to[1],
+          key.grain * Math.max(1, to[2]) ** 0.4,
+          colour.map((v) => v * level),
+          view.distance - point[2],
+        );
+      }
+      return;
+    }
     const state = t < block.locks ? 'flying' : t < block.locks + HOT ? 'hot' : 'set';
     const seam = state === 'set' ? 0.7 * (1 - span(t, block.locks + HOT, block.locks + HOT + SEAMED)) : 0.7;
     const eye = [0, 0, view.distance];
@@ -171,7 +195,8 @@ export class Build {
         );
         const cells = Math.max(2, Math.round((edge * c00[2] * 1.4) / key.grain));
         const face = block.seed * 6 + k * 2 + (sign > 0 ? 0 : 1);
-        const heat = state === 'hot' ? 1.35 : 1;
+        // The working edge, coming in and just locked, the brightest red in the frame.
+        const heat = state === 'set' ? 1 : 1.6;
         raster.face(
           c00,
           [c10[0] - c00[0], c10[1] - c00[1]],
@@ -180,7 +205,7 @@ export class Build {
           (u, v, inset) => {
             // Grain on a solid face: a lit grain or a darker one, never a hole, so each side reads as one tone.
             const lit = hash2(face, Math.floor(u * cells) * 97 + Math.floor(v * cells)) < shade ? 1 : 0.6;
-            const level = Math.min(1, lit * (0.22 + 0.78 * shade) * heat);
+            const level = Math.min(1, lit * (0.22 + 0.78 * shade) * heat + (heat > 1 ? 0.25 : 0));
             const k2 = inset < seam ? level * 0.15 : level;
             return [colour[0] * k2, colour[1] * k2, colour[2] * k2];
           },

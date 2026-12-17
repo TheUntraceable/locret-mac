@@ -145,7 +145,7 @@ async function stills(film) {
   }
 }
 
-function encoder(file, { width, height, fps, scaleTo, crf, preset }) {
+function encoder(file, { width, height, fps, scaleTo, crf, preset, cap }) {
   const filter = [
     scaleTo ? `scale=${scaleTo}:flags=lanczos` : null,
     'scale=out_color_matrix=bt709:out_range=tv',
@@ -162,6 +162,8 @@ function encoder(file, { width, height, fps, scaleTo, crf, preset }) {
       ...['-f', 'rawvideo', '-pix_fmt', 'bgra', '-s', `${width}x${height}`, '-r', String(fps), '-i', '-'],
       ...['-vf', filter, '-c:v', 'libx264', '-preset', preset, '-profile:v', 'high', '-crf', String(crf)],
       ...['-tune', 'grain', '-g', String(fps * 2), '-pix_fmt', 'yuv420p'],
+      // Half a second of buffer, so no second of it runs much past the cap.
+      ...(cap ? ['-maxrate', `${cap}M`, '-bufsize', `${cap / 2}M`] : []),
       ...['-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-color_range', 'tv'],
       ...['-movflags', '+faststart', file],
     ],
@@ -224,7 +226,8 @@ async function master(film) {
     const settings = { width, height, fps: options.fps, preset: 'slow' };
     await renderRange(film, first, Math.min(first + perChunk, total), [
       encoder(`${big}.part.mp4`, { ...settings, crf: 14 }),
-      encoder(`${small}.part.mp4`, { ...settings, crf: 16, scaleTo: `${width / 2}:${height / 2}` }),
+      // Capped, so the moving grain cannot take the bit rate past what players and uploads expect.
+      encoder(`${small}.part.mp4`, { ...settings, crf: 16, cap: 100, scaleTo: `${width / 2}:${height / 2}` }),
     ]);
     renameSync(`${big}.part.mp4`, big);
     renameSync(`${small}.part.mp4`, small);

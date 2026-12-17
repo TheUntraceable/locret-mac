@@ -4,7 +4,6 @@ import {
   db,
   fade,
   filter,
-  hann,
   midiHz,
   noise,
   pick,
@@ -185,6 +184,8 @@ export function render(sheet) {
     const rumble = filter(filter(noise(rng, len), biquad('lowpass', 140, 0.7)), biquad('lowpass', 140, 0.7));
     // From the moment the print has turned red, the drone loses its floor and holds: nothing moves.
     const held = (t) => smooth(ramp(t, thin, thin + 0.08));
+    // Held, it is not left empty: through the wait it leans in, about 5 dB louder and a little brighter by the recoil.
+    const lean = (t) => ramp(t, thin, at('recoil')) ** 2;
     for (const [ch, d] of [
       [out.l, 1],
       [out.r, -1],
@@ -199,8 +200,9 @@ export function render(sheet) {
         const v = saw(len, midiHz(m) * (1 + det), rng());
         for (let i = 0; i < len; i++) a[i] += v[i] * g;
       }
-      svf(a, (i) => 170 + 60 * Math.sin(0.7 * (i / SR) + d));
-      for (let i = 0; i < len; i++) ch[i] = a[i] * 0.5 * (1 - 0.5 * held(i / SR)) + rumble[i] * 1.5;
+      svf(a, (i) => 170 + 60 * Math.sin(0.7 * (i / SR) + d) + 110 * lean(i / SR));
+      for (let i = 0; i < len; i++)
+        ch[i] = (a[i] * 0.5 * (1 - 0.5 * held(i / SR)) + rumble[i] * 1.5) * (1 + 0.78 * lean(i / SR));
     }
     for (let i = 0; i < len; i++) {
       const t = i / SR;
@@ -230,8 +232,8 @@ export function render(sheet) {
     const t = at('touch');
     const thud = filter(kick(rng, { vel: 0.6, decay: 0.09, punch: 0.2 }), biquad('lowpass', 260, 0.7));
     add('print', thud, t, { gain: -9 });
-    add('print', bell(rng, 72, { vel: 0.8, decay: 0.6, bright: 0.8 }), t, { gain: -15, pan: -0.12, send: 0.5 });
-    add('print', bell(rng, 77, { vel: 0.9, decay: 0.8, bright: 0.8 }), t + beat / 2, {
+    add('print', bell(rng, 72, { vel: 0.8, decay: 1, bright: 0.8 }), t, { gain: -15, pan: -0.12, send: 0.5 });
+    add('print', bell(rng, 77, { vel: 0.9, decay: 1.4, bright: 0.8 }), t + beat / 2, {
       gain: -15,
       pan: 0.12,
       send: 0.5,
@@ -358,6 +360,35 @@ export function render(sheet) {
     add('intro', whiteSweep(seeded('white')), at('key-turn'), { gain: -12, send: 0.05 });
   }
 
+  // The finished key turning in the light: the clunk's ring gives way to a low F minor pad, open enough above
+  // 300 Hz that a phone still carries its warmth, and the first three
+  // notes of the drop's motif, at half speed and an octave up, introduce the tune; the last is left unresolved.
+  {
+    const rng = seeded('admire');
+    const from = at('key-turn') + 0.1;
+    const handover = buildStart(sheet);
+    const first = drop - Math.floor((drop - at('admire')) / beat) * beat;
+    const pad = padChord(rng, [41, 48, 53, 56, 60, 65], handover - from, {
+      start: from,
+      cutoff: (t) => 650 + 450 * smooth(ramp(t, at('admire'), until('admire'))),
+      attack: 1.2,
+      release: 0.35,
+    });
+    add('intro', pad, from, { gain: -17.5, send: 0.7 });
+    MOTIF.slice(0, 3).forEach(([beats, midi], k) => {
+      add(
+        'intro',
+        bell(rng, midi + 12, { vel: 0.8, decay: k === 2 ? 1.6 : 0.9, bright: 0.45 }),
+        first + beats * 2 * beat,
+        {
+          gain: -20,
+          pan: [-0.6, 0.6, -0.35][k],
+          send: 0.95,
+        },
+      );
+    });
+  }
+
   {
     // One push, straight ahead: everything in it only rises, with no sweep from side to side and nothing that
     // wavers, so nothing suggests a turn.
@@ -386,11 +417,13 @@ export function render(sheet) {
         const w = Math.exp(-(Math.log2(f / 650) ** 2) / (2 * 1.1 ** 2));
         s += Math.sin(TAU * ph[k]) * w;
       }
-      shepard[i] = s * (0.25 + 0.75 * u);
-      const swell = 0.04 + 0.96 * u ** 2.2;
+      // The push up to the burst is short and gentle; the riser only grows into its full size after it.
+      const gentle = 0.5 + 0.5 * smooth(ramp(from + t, at('face'), at('face') + 0.5));
+      shepard[i] = s * (0.25 + 0.75 * u) * gentle;
+      const swell = (0.04 + 0.96 * u ** 2.2) * gentle;
       riser.l[i] *= swell;
       riser.r[i] *= swell;
-      wind[i] *= 0.3 + 0.7 * u;
+      wind[i] *= (0.3 + 0.7 * u) * gentle;
     }
     add('build', riser, from, { gain: -9, send: 0.3 });
     add('build', saturate(shepard, 1.3), from, { gain: -23, send: 0.5 });
@@ -415,7 +448,9 @@ export function render(sheet) {
       add('build', sub, t, { gain: -18 });
       add('build', mid, t, { gain: -15 });
     }
-    for (let t = buildFrom; t < silenceFrom - beat / 2 + 1e-6; t += t < drop - beat * 2 ? beat : beat / 2) {
+    // No kick in the push: the first lands on the beat after the burst.
+    const kicksFrom = buildFrom + Math.floor((at('face') - buildFrom) / beat + 1) * beat;
+    for (let t = kicksFrom; t < silenceFrom - beat / 2 + 1e-6; t += t < drop - beat * 2 ? beat : beat / 2) {
       const u = ramp(t, buildFrom, silenceFrom);
       const k = filter(kick(rng, { vel: 0.35 + 0.65 * u, decay: 0.18 }), biquad('lowpass', 250 * 7 ** u, 0.7));
       add('build', k, t, { gain: -8 });
@@ -423,8 +458,39 @@ export function render(sheet) {
     }
   }
 
-  // Through the face of the key the space opens: soft, wide static, which then settles into the Eb chord as the
-  // same noise is handed over to resonators on its notes.
+  // The push reaches the key, which turns, opening, and bursts into its own grains past us on both sides.
+  {
+    const rng = seeded('burst');
+    const face = at('face');
+    [0.24, 0.17, 0.11].forEach((before, k) => {
+      add('intro', click(rng, { hz: 2400 + 350 * k, body: 0.6, vel: 0.7 + 0.1 * k, decay: 0.0012 }), face - before, {
+        gain: -20 + k,
+        pan: 0.15 * (k - 1),
+        send: 0.1,
+      });
+    });
+    add('intro', kick(rng, { hz: midiHz(41), decay: 0.05, punch: 0.3, vel: 0.6 }), face - 0.06, { gain: -14 });
+    add('sfx', keyBurst(rng), face, { gain: -3 });
+    // Pieces of the key flying past, alternately left and right, each falling in pitch as it goes by.
+    [0.03, 0.1, 0.18, 0.29, 0.43].forEach((delay, k) => {
+      const n = secs(between(rng, 0.18, 0.3));
+      const piece = stereo(n);
+      const src = noise(rng, n);
+      svf(src, (i) => 7000 * 0.3 ** (i / n), 2.5, 'band');
+      const side = k % 2 ? 1 : -1;
+      for (let i = 0; i < n; i++) {
+        const u = i / n;
+        const angle = (Math.PI / 4) * (1 + side * u);
+        const env = Math.sin(Math.PI * u) ** 3;
+        piece.l[i] = src[i] * env * Math.cos(angle) * Math.SQRT2;
+        piece.r[i] = src[i] * env * Math.sin(angle) * Math.SQRT2;
+      }
+      add('intro', piece, face + delay, { gain: -14 - 2 * k, send: 0.15 });
+    });
+  }
+
+  // The key's grains hang all round us: soft, wide static, which then settles into the Eb chord as the same noise
+  // is handed over to resonators on its notes.
   {
     const rng = seeded('static');
     const from = at('face');
@@ -452,7 +518,17 @@ export function render(sheet) {
     }
     add('intro', out, from, { gain: -27, send: 0.6 });
 
-    add('intro', throughMetal(rng), from - 0.1, { gain: -12 });
+    // The grains flying into place as the app is painted from its centre outwards: fine ticks on the chord's notes,
+    // starting in the middle and spreading to the sides as they thicken, done by its end.
+    const fine = seeded('settle');
+    for (const t of scatter(fine, settle, settled - 0.02, (t) => 8 + 60 * ramp(t, settle, settled) ** 2)) {
+      const u = ramp(t, settle, settled);
+      add('intro', block(fine, midiHz(pick(fine, CHORDS.Ebadd9.notes) + 24), { vel: 0.6 + 0.4 * u }), t, {
+        gain: -18.5,
+        pan: (fine() < 0.5 ? -1 : 1) * (0.05 + 0.75 * u) * between(fine, 0.7, 1),
+        send: 0.2,
+      });
+    }
   }
 
   const lead = monoBus();
@@ -727,7 +803,7 @@ export function render(sheet) {
     const from = at('implode');
     const to = until('implode');
     const span = to - from;
-    const pass = to - 0.3 * span;
+    const grainsTo = to - 0.3 * span;
 
     const backwards = stereo(crack.l.length);
     backwards.l.set(Float32Array.from(crack.l).reverse());
@@ -757,10 +833,17 @@ export function render(sheet) {
     }
     fade(reversed.l, 0.05, 0.006);
     fade(reversed.r, 0.05, 0.006);
-    add('outro', reversed, from, { gain: -1 });
+    // Once the grains start building the key, the swell steps back so the blocks are heard over it.
+    const yieldTo = (sig) => {
+      for (const ch of sig.l ? [sig.l, sig.r] : [sig]) {
+        for (let i = 0; i < ch.length; i++) ch[i] *= 1 - 0.65 * smooth(ramp(from + i / SR, grainsTo, grainsTo + 0.15));
+      }
+      return sig;
+    };
+    add('outro', yieldTo(reversed), from, { gain: -1 });
 
-    for (const t of scatter(rng, from, pass, (t) => 30 * 12 ** ramp(t, from, pass))) {
-      const u = (t - from) / (pass - from);
+    for (const t of scatter(rng, from, grainsTo, (t) => 30 * 12 ** ramp(t, from, grainsTo))) {
+      const u = (t - from) / (grainsTo - from);
       const m = rng() < u ? pick(rng, [65, 72, 77]) : pick(rng, PENTATONIC) + 12 * Math.floor(rng() * 3);
       const g = grainTone(rng, midiHz(m), between(rng, 0.01, 0.03));
       add('outro', g, t, { gain: -28 + 6 * u + between(rng, -4, 0), pan: between(rng, -1, 1) * (1 - u) });
@@ -784,14 +867,13 @@ export function render(sheet) {
       sph += (TAU * base) / 2 / SR;
       suck[i] = Math.sin(sph) * u ** 2.5;
     }
-    add('outro', fade(saturate(shepard, 1.3), 0.05, 0.006), from, { gain: -21 });
-    add('outro', fade(saturate(suck, 2.2), 0.05, 0.006), from, { gain: -14 });
-    add('outro', throughMetal(rng), pass - 0.1, { gain: -12 });
+    add('outro', yieldTo(fade(saturate(shepard, 1.3), 0.05, 0.006)), from, { gain: -21 });
+    add('outro', yieldTo(fade(saturate(suck, 2.2), 0.05, 0.006)), from, { gain: -14 });
 
     // Back out of the key it is built again, quickly and more softly, and pulled in onto the clunk.
     const slam = at('locked') - SLAM_GAP;
     for (const [t, midi, vel] of blockRun(rng, slam - 0.7, slam - 0.012, 10)) {
-      // Rounded off: over the muffled pass a hard edge stands out as a click rather than a block.
+      // Rounded off, so that against the swell they read as blocks rather than clicks.
       const soft = filter(
         filter(block(rng, midiHz(midi), { vel }), biquad('lowpass', 3200, 0.7)),
         biquad('lowpass', 3200, 0.7),
@@ -857,29 +939,9 @@ export function render(sheet) {
       ch[i] *= i < secs(obliterate + 0.004) ? 1 - (i - secs(obliterate)) / secs(0.004) : 0;
   }
 
-  // Through the face of the key the intro closes to a muffle and opens wide; on the way back out, at the end of
-  // the implode, it closes and stays closed until the cut.
-  {
-    const face = at('face');
-    const pass = until('implode') - 0.3 * (until('implode') - at('implode'));
-    const into = (i) => {
-      const t = i / SR;
-      if (t < face - 0.1 || t > face + 0.4) return 18000;
-      if (t < face) return 18000 * (350 / 18000) ** ramp(t, face - 0.1, face);
-      return 350 * (18000 / 350) ** ramp(t, face + 0.1, face + 0.4);
-    };
-    const cut = until('implode') + 0.01;
-    const outOf = (i) => {
-      const t = i / SR;
-      if (t > cut) return 350 * (18000 / 350) ** ramp(t, cut, cut + 0.005);
-      return 18000 * (350 / 18000) ** ramp(t, pass, pass + 0.12);
-    };
-    for (const [bus, cutoff] of [
-      [buses.intro, into],
-      [buses.outro, outOf],
-    ]) {
-      for (const ch of [bus.l, bus.r]) svf(svf(ch, cutoff, 0.54), cutoff, 1.31);
-    }
+  // The intro and outro are band-limited at 18 kHz, which takes the glassy top off the blocks' edges.
+  for (const bus of [buses.intro, buses.outro]) {
+    for (const ch of [bus.l, bus.r]) svf(svf(ch, 18000, 0.54), 18000, 1.31);
   }
 
   // The quarter second before the drop is held truly silent, tails included, so the drop lands on nothing.
@@ -1042,9 +1104,25 @@ function suction(rng, dur) {
   return out;
 }
 
-// Passing through the metal of the key: a low push of air, felt more than heard.
-function throughMetal(rng) {
-  const out = filter(filter(noise(rng, secs(0.3)), biquad('lowpass', 160, 0.7)), biquad('lowpass', 160, 0.7));
-  for (let i = 0; i < out.length; i++) out[i] *= hann(i, out.length) * 4;
+// The white key breaking: the print's crack again, but lighter underneath and ringing like metal.
+function keyBurst(rng) {
+  const out = shatter(rng);
+  const modes = [1187, 1730, 2481, 3622, 5190, 7040];
+  for (const [ch, side] of [
+    [out.l, -1],
+    [out.r, 1],
+  ]) {
+    filter(ch, biquad('highpass', 300, 0.7));
+    const phases = modes.map(() => rng() * TAU);
+    for (let i = 0; i < ch.length; i++) {
+      const t = i / SR;
+      let s = 0;
+      modes.forEach((f, k) => {
+        s += Math.sin(phases[k] + TAU * f * (1 + side * 0.004) * t) * Math.exp(-t / (0.06 - 0.006 * k));
+      });
+      ch[i] += s * 0.18 * Math.min(1, t / 0.0005);
+    }
+    fade(ch, 0, 0.03);
+  }
   return out;
 }

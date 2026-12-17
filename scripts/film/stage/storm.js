@@ -286,6 +286,8 @@ export class Storm {
     // What waits round the key settles darker as it closes in, so the red key it builds stands out from it;
     // the grains on their way in stay bright.
     const settle = 1 - 0.5 * smooth(span(t, T.build[0] - 0.2, T.build[0] + 0.9));
+    // And thinner still behind the key once it is being built, so its first blocks show against it.
+    const clear = smooth(span(t, T.build[0], T.build[0] + 0.4));
     for (let i = 0; i < this.x.length; i++) {
       if (this.leaves[i] <= t) {
         this.drawFlying(raster, i, t);
@@ -300,6 +302,7 @@ export class Storm {
         [this.vx[i], this.vy[i], this.vz[i]],
         this.size[i],
         this.shade[i] * k,
+        clear,
       );
     }
     for (const piece of this.near) this.drawNear(raster, piece, t);
@@ -339,8 +342,11 @@ export class Storm {
     raster.square(at[0], at[1], piece.size * 0.6, rgb);
   }
 
-  /** A grain at a point (line units), red, larger the nearer, drawn along its way over half a frame. */
-  drawGrain(raster, [x, y, z], [vx, vy, vz], size, k) {
+  /**
+   * A grain at a point (line units), red, larger the nearer, drawn along its way over half a frame; by
+   * `clear`, 0 to 1, dimmer behind the key.
+   */
+  drawGrain(raster, [x, y, z], [vx, vy, vz], size, k, clear = 0) {
     const d = this.cam - z;
     if (d < 60) return;
     const s = this.focal / d;
@@ -352,7 +358,8 @@ export class Storm {
     const side = Math.max(size * s, 1);
     // Far grains thin into a haze; the largest are dimmer, so nothing near the lens floods the frame.
     const haze = clamp01(0.55 + 0.8 * s);
-    const light = k * haze * (side > 6 ? (6 / side) ** 0.45 : 1);
+    const behind = z < 0 ? clear * Math.exp(-(((sx - cx) / 420) ** 2) - ((sy - cy) / 300) ** 2) : 0;
+    const light = k * haze * (side > 6 ? (6 / side) ** 0.45 : 1) * (1 - 0.6 * behind);
     if (light <= 0.02) return;
     const rgb = [RED[0] * light, RED[1] * light, RED[2] * light];
     const ux = vx * s + (x * s * vz) / d;

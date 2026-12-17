@@ -12,6 +12,7 @@ export const T = {
   gather: range('gather'),
   build: range('build'),
   turn: cue('key-turn').at,
+  admire: range('admire'),
   dive: range('dive'),
   face: cue('face').at,
   resolve: range('resolve'),

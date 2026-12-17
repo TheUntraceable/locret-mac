@@ -5,7 +5,7 @@
 
 import { Build } from './build.js';
 import { mix, smooth, span } from './camera.js';
-import { brightness, HALF_DEPTH, placeOf, poseMatrix, shadeOf, surface, volume } from './keyshape.js';
+import { brightness, HALF_DEPTH, normalOf, placeOf, poseMatrix, shadeOf, surface, volume } from './keyshape.js';
 import { RED } from './mark.js';
 import { hash2 } from './random.js';
 import { T } from './shots.js';
@@ -15,15 +15,20 @@ const WHITE = [0xfc, 0xfc, 0xfc];
 // Times a second each grain draws its dither again, each at its own moment, so the grain lives as the
 // lock screen's does without flickering all at once.
 const RESEED = 4;
-// The light on the key when no band is crossing it.
+// The light on the key when no band is crossing it, and how much more it has while it is admired.
 const REST = 0.3;
+const ADMIRED = 0.35;
 const LOOSE = 0.05;
+// How far it turns while admired, from its pose at the clunk to where it breaks (radians), and how long its
+// turn takes to get going.
+const HERO_TURN = 0.52;
+const HERO_EASE = 0.6;
 
 export class Key {
   /**
    * `place`: the share of the frame's height the key fills at its final pose and where its centre is
-   * (frame px from the middle); `schedule`: when its blocks lock, first and last, and when its light
-   * crosses it after.
+   * (frame px from the middle); `schedule`: when its blocks lock, first and last, when its light
+   * crosses it after, and, for the opening's, when it is admired, from the start to its break.
    */
   constructor(format, place, schedule) {
     const look = format.key;
@@ -46,7 +51,8 @@ export class Key {
     this.vanish = [format.width / 2 + place.at[0], format.height / 2 + place.at[1]];
     this.half = HALF_DEPTH * this.unit;
     this.rest = this.focal + this.half;
-    this.points = packed(surface((this.grain * 0.8) / (place.density ?? 1) / this.unit));
+    this.spacing = (this.grain * 0.8) / (place.density ?? 1);
+    this.points = packed(surface(this.spacing / this.unit));
     // A few grains stand off the surface by a px or a few, drifting, so the edge is a little loose.
     this.points.loose = Float32Array.from({ length: this.points.count }, (_, i) =>
       hash2(i, 41) < LOOSE ? this.grain * (0.6 + 3 * hash2(i, 42) ** 2) : 0,
@@ -101,14 +107,14 @@ export class Key {
     return this;
   }
 
-  /** The field the ending's key is built from: every grain of it goes into a block. */
+  /** The cloud of grains the ending's key is built from: every grain of it goes into a block. */
   withField(flight) {
     this.field = flight;
     this.carriers = flight.feedKey(this.build.blocks);
     return this;
   }
 
-  /** Where a block starts and how fast it is going: out of a grain of the storm, or of the field. */
+  /** Where a block starts and how fast it is going: out of a grain of the storm, or of the cloud. */
   sourceOf(block) {
     const carrier = this.carriers.get(block.index);
     if (this.storm) {
@@ -120,16 +126,28 @@ export class Key {
             [0, 0, 0],
           ];
     }
-    return [this.field.grainAt(carrier, block.peels), [0, 0, 0]];
+    return [this.field.cloudAt(carrier, block.peels), [0, 0, 0]];
   }
 
-  /** The pose at t: turning one way at a steady speed while it is built, dead still once it is home. */
+  /**
+   * The pose at t: turning one way at a steady speed while it is built, dead still once it is home, and,
+   * when it is admired, turning slowly back the other way from a standstill until it breaks.
+   */
   poseAt(t) {
     const { yaw, pitch, turn } = this.format.key;
     const [from, to] = this.schedule.build;
-    const pose = poseMatrix(this.unit, yaw - turn * (1 - span(t, from - 0.3, to)), pitch);
+    const pose = poseMatrix(this.unit, yaw - turn * (1 - span(t, from - 0.3, to)) - this.admiredTurn(t), pitch);
     pose.origin = pose.origin.map((v, k) => v + this.centre[k]);
     return pose;
+  }
+
+  admiredTurn(t) {
+    if (!this.schedule.admire) return 0;
+    const [from, to] = this.schedule.admire;
+    // The distance a smoothstep's speed has covered by then, so the turn starts with no jolt.
+    const u = span(t, from, from + HERO_EASE);
+    const along = u < 1 ? HERO_EASE * (u ** 3 - u ** 4 / 2) : t - from - HERO_EASE / 2;
+    return (HERO_TURN * along) / (to - from - HERO_EASE / 2);
   }
 
   /**
@@ -145,13 +163,21 @@ export class Key {
   }
 
   /** The light at a point `x` along the key's length with the front at `front`: brightest on the front. */
-  lightAt(x, front) {
-    return REST + (1 - REST) * Math.exp(-(((x - front) / 0.6) ** 2));
+  lightAt(x, front, t = 0) {
+    const admired = this.schedule.admire
+      ? ADMIRED * smooth(span(t, this.schedule.admire[0], this.schedule.admire[0] + 1))
+      : 0;
+    const rest = REST + admired;
+    return rest + (1 - rest) * Math.exp(-(((x - front) / 0.6) ** 2));
   }
 
-  /** The colour of a grain `x` along the key's length: the opening's key is red until the front passes. */
-  colourAt(x, front) {
-    return this.schedule.hot && x < front ? RED : WHITE;
+  /**
+   * Where grain `i`, `x` along the key's length, stands to the front: above 0 once struck, near 0 in its
+   * band. The front is ragged, a few grains flipping well ahead of it.
+   */
+  struckBy(i, x, front) {
+    const ahead = hash2(i, 51) < 0.04 ? 0.35 * hash2(i, 52) : 0;
+    return x + 0.16 * (hash2(i, 53) - 0.5) + ahead - front;
   }
 
   /** A view from camera distance `distance` along the line. */
@@ -194,15 +220,20 @@ export class Key {
       if (d < 40 || nx * -x + ny * -y + nz * d <= 0) continue;
       const s = focal / d;
       if (s > 1.05 && hash2(i, 31) > (1.05 / s) ** 1.3) continue;
-      const sx = vanish[0] + x * s;
-      const sy = vanish[1] + y * s;
+      // Seen close while it is being built, scattered off their rows, which at that size read as stripes.
+      const scatter = present ? 1.5 * this.spacing * s * Math.min(1, s - 1) : 0;
+      const sx = vanish[0] + x * s + (scatter > 0 ? scatter * (hash2(i, 81) - 0.5) : 0);
+      const sy = vanish[1] + y * s + (scatter > 0 ? scatter * (hash2(i, 82) - 0.5) : 0);
       if (sx < -10 || sy < -10 || sx > this.format.width + 10 || sy > this.format.height + 10) continue;
       const length = Math.hypot(x, y, d);
-      const shade = shadeOf([nx, ny, nz], [-x / length, -y / length, d / length], this.lightAt(qx, front), exposure);
+      const shade = shadeOf([nx, ny, nz], [-x / length, -y / length, d / length], this.lightAt(qx, front, t), exposure);
       const side = grain * Math.max(1, s) ** 0.4;
       const dither = hash2(i, Math.floor(t * RESEED + points.dither[i]));
-      const k = brightness(shade, dither) * (off ? 0.7 : 1) * (side > 4 ? (4 / side) ** 0.5 : 1);
-      const rgb = this.colourAt(qx, front);
+      const struck = this.struckBy(i, qx, front);
+      // Brightest just struck, in the middle of the front's band.
+      const flash = this.schedule.hot && struck >= 0 ? 1 + 0.6 * Math.exp(-((struck / 0.08) ** 2)) : 1;
+      const k = brightness(shade, dither) * flash * (off ? 0.7 : 1) * (side > 4 ? (4 / side) ** 0.5 : 1);
+      const rgb = this.schedule.hot && struck < 0 ? RED : WHITE;
       raster.solid(sx, sy, side, [rgb[0] * k, rgb[1] * k, rgb[2] * k], d);
     }
     // Inside it, for the camera to pass through once it is close; nothing there until it is built.
@@ -220,14 +251,46 @@ export class Key {
     }
   }
 
-  /** The opening, from the catch to the dive: the storm, the build and the hit, the camera at rest. */
-  drawForming(raster, mark, t) {
+  /**
+   * Every grain of the key at t, seen from `distance`, for the moment it breaks up: where each is (line
+   * units), how bright, and the patch of surface it is in, so a patch can fly as one chunk. The surface
+   * first, then the inside, whose grains have no patch.
+   */
+  matterAt(distance, t) {
+    const { points, inside, exposure } = this;
+    const pose = this.poseAt(t);
+    const front = this.frontAt(t);
+    const count = points.count + inside.length;
+    const matter = { count, patch: new Int32Array(count).fill(-1) };
+    for (const name of ['x', 'y', 'z', 'k']) matter[name] = new Float32Array(count);
+    for (let i = 0; i < points.count; i++) {
+      const [qx, qy, qz] = [points.x[i], points.y[i], points.z[i]];
+      const [x, y, z] = placeOf(pose, qx, qy, qz);
+      const d = distance - z;
+      const length = Math.hypot(x, y, d);
+      const normal = normalOf(pose, points.nx[i], points.ny[i], points.nz[i]);
+      const shade = shadeOf(normal, [-x / length, -y / length, d / length], this.lightAt(qx, front, t), exposure);
+      [matter.x[i], matter.y[i], matter.z[i]] = [x, y, z];
+      matter.k[i] = brightness(shade, hash2(i, Math.floor(t * RESEED + points.dither[i])));
+      matter.patch[i] =
+        (Math.floor(qx / 0.12) + 40) * 4001 + (Math.floor(qy / 0.12) + 40) * 61 + Math.floor(qz / 0.12) + 30;
+    }
+    for (const [n, point] of inside.entries()) {
+      const i = points.count + n;
+      [matter.x[i], matter.y[i], matter.z[i]] = placeOf(pose, point.x, point.y, point.z);
+      matter.k[i] = point.shade;
+    }
+    return matter;
+  }
+
+  /** The opening, from the catch to the dive: the storm, the build, the hit and the key admired, from `distance`. */
+  drawForming(raster, mark, t, distance) {
     raster.clearDepth();
     if (t < T.gather[0]) mark.drawBreakUp(raster, t, (grain) => !grain.lens);
     this.storm.advance(t);
     const building = t < this.schedule.build[1];
-    this.drawSolid(raster, this.rest, t, building ? (v) => this.build.shows(v, t) : null);
-    if (building) this.build.draw(raster, this.view(this.rest), t);
+    this.drawSolid(raster, distance, t, building ? (v) => this.build.shows(v, t) : null);
+    if (building) this.build.draw(raster, this.view(distance), t);
     this.storm.draw(raster, t);
   }
 
@@ -237,7 +300,7 @@ export class Key {
     this.drawSolid(raster, distance, t);
   }
 
-  /** The ending: the key built again from white blocks, out of the field's grains, as the camera pulls back. */
+  /** The ending: the key built again from white blocks, out of the cloud of grains, as the camera pulls back. */
   drawReturn(raster, distance, t) {
     raster.clearDepth();
     const building = t < this.schedule.build[1];

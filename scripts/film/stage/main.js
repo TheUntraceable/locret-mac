@@ -1,6 +1,6 @@
 import '@fontsource-variable/inter';
 import { cssTransform, project } from './camera.js';
-import { Flight } from './flight.js';
+import { BURST, Flight } from './flight.js';
 import { FORMATS } from './format.js';
 import { Key } from './key.js';
 import { FRAME, Mark } from './mark.js';
@@ -174,9 +174,10 @@ async function* captureApp(scene, { name }) {
   hide.remove();
   await settleFrames();
   const lines = linesOf(words, full, bare);
+  const parts = partsOf(scene, bare);
   captures.set(name, { full, bare, lines });
-  flight.prepareLines(name, lines);
-  endFlight.prepareLines(name, lines);
+  flight.prepareWindow(name, { ...parts, lines });
+  endFlight.prepareWindow(name, { ...parts, lines });
 }
 
 async function pixelsOf(name) {
@@ -193,7 +194,7 @@ async function pixelsOf(name) {
 
 /**
  * The app's lines of text (frame px at the fill camera): the words of one element on one row, with the
- * pixels their text lights, every other frame px, and the colour there.
+ * pixels their text lights, every frame px, and the colour there.
  */
 function linesOf(words, full, bare) {
   const groups = new Map();
@@ -210,17 +211,52 @@ function linesOf(words, full, bare) {
     const right = Math.max(...group.map((word) => word.x + word.width)) + 1;
     const bottom = Math.max(...group.map((word) => word.y + word.height)) + 1;
     const pixels = [];
-    for (let fy = y; fy < bottom; fy += 2) {
-      for (let fx = x; fx < right; fx += 2) {
+    for (let fy = y; fy < bottom; fy++) {
+      for (let fx = x; fx < right; fx++) {
         const at = (Math.round(fy * capture) * full.width + Math.round(fx * capture)) * 4;
         const lift =
           full.data[at] + full.data[at + 1] + full.data[at + 2] - bare.data[at] - bare.data[at + 1] - bare.data[at + 2];
         if (lift > 60) pixels.push({ x: fx, y: fy, rgb: [full.data[at], full.data[at + 1], full.data[at + 2]] });
       }
     }
-    if (pixels.length) lines.push({ rect: { x, y, width: right - x, height: bottom - y }, y, pixels });
+    if (pixels.length) lines.push({ rect: { x, y, width: right - x, height: bottom - y }, y, step: 1, pixels });
   }
   return lines;
+}
+
+/**
+ * The window and its composer (frame px at the fill camera), each with the pixels the app lights there
+ * apart from its text, every other frame px, and the colour there. No composer where the app shows none.
+ */
+function partsOf(scene, bare) {
+  const rectIn = ([left, top], [right, bottom]) => ({ x: left, y: top, width: right - left, height: bottom - top });
+  const window = rectIn(toFill(0, 0), toFill(format.window.width, format.window.height));
+  const box = scene.doc.querySelector('textarea')?.closest('.rounded-card');
+  const [left, top, right, bottom] = box ? rectOf(box) : [];
+  const composer = box && rectIn(toFill(left, top), toFill(right, bottom));
+  const capture = bare.width / format.width;
+  const parts = {
+    frame: { rect: window, step: 2, pixels: [] },
+    composer: composer && { rect: composer, step: 2, pixels: [] },
+  };
+  for (let fy = Math.ceil(window.y); fy < window.y + window.height; fy += 2) {
+    for (let fx = Math.ceil(window.x); fx < window.x + window.width; fx += 2) {
+      const at = (Math.round(fy * capture) * bare.width + Math.round(fx * capture)) * 4;
+      if (bare.data[at] + bare.data[at + 1] + bare.data[at + 2] < 36) continue;
+      const inside =
+        composer &&
+        fx > composer.x &&
+        fx < composer.x + composer.width &&
+        fy > composer.y &&
+        fy < composer.y + composer.height;
+      (inside ? parts.composer : parts.frame).pixels.push({
+        x: fx,
+        y: fy,
+        rgb: [bare.data[at], bare.data[at + 1], bare.data[at + 2]],
+      });
+    }
+  }
+  return parts;
 }
 
 /** Every visible word of the app, as a rectangle in frame CSS px at the fill camera. */
@@ -269,7 +305,7 @@ function wordsOf(scene) {
   return words;
 }
 
-/** Everything that is not the app: the print, the key, the field, and the dark round the window as it forms. */
+/** Everything that is not the app: the print, the key, its grains, and the dark round the window as it forms. */
 function drawParticles(t, phase) {
   if (phase.app) {
     const scene = sceneAt(t);
@@ -284,7 +320,7 @@ function drawParticles(t, phase) {
     else mark.drawBreakUp(raster, t);
   } else if (phase.name === 'key') {
     raster.clear();
-    key.drawForming(raster, mark, t);
+    key.drawForming(raster, mark, t, flight.at(t));
   } else if (phase.name === 'dive' || phase.name === 'implode') {
     const ending = phase.name === 'implode';
     const line = ending ? endFlight : flight;
@@ -298,11 +334,10 @@ function drawParticles(t, phase) {
       scene.iframe.style.clipPath = '';
       view.place(scene, line.windowCamera(camera));
     }
-    raster.clear(cover);
-    const { bare } = captures.get(phase.capture.name);
-    if (cover < 1) line.drawUnlanded(raster, tau, camera, phase.capture.name, bare, cover);
+    raster.clear();
+    if (cover < 1) line.drawWindow(raster, tau, camera, phase.capture.name);
     if (ending) endKey.drawReturn(raster, camera, t);
-    else key.drawInFlight(raster, camera, t);
+    else if (t < BURST) key.drawInFlight(raster, camera, t);
     line.draw(raster, t, tau, camera, phase.capture.name, overlay.band(t));
   } else {
     raster.clear();
@@ -345,6 +380,7 @@ window.stage = {
       // Whole, and all red, for a moment before the clunk.
       build: [T.build[0] + 0.2, T.turn - 0.04],
       light: [T.turn - FRAME, T.turn + 0.35],
+      admire: [T.admire[0], T.face],
       hot: true,
     }).withStorm(mark);
     flight = new Flight(format, key);

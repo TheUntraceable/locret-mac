@@ -2,7 +2,7 @@
 // along its strokes from the finger; and its obliteration into red particles. Every pixel and particle is a
 // function of the time alone.
 
-import { clamp01, easeOut, mix, span } from './camera.js';
+import { clamp01, easeOut, mix, smooth, span } from './camera.js';
 import { hash2 } from './random.js';
 import { T } from './shots.js';
 
@@ -161,9 +161,9 @@ function poseAt(format, t) {
   };
 }
 
-/** The grain cell's value, a share of cells reseeding 12 times a second; dead still from the end of the touch. */
+/** The grain cell's value, a share of cells reseeding 12 times a second; dead still from the recoil. */
 export function grainValue(cx, cy, t) {
-  const tick = Math.floor(Math.min(t, T.touch[1]) * RESEED[1]);
+  const tick = Math.floor(Math.min(t, T.recoil[0]) * RESEED[1]);
   for (let k = tick; k > tick - 48; k--) {
     if (hash2(cx * 977 + k, cy * 613 - k) < RESEED[0]) return hash2(cx + 31 * k, cy - 17 * k);
   }
@@ -197,6 +197,10 @@ export class Mark {
     const { format, field, touches, centre } = this;
     const { scale, width } = raster;
     const { size, half } = poseAt(format, t);
+    // Held once all red: it deepens and brightens once, slowly, to just before the recoil, and lets go as
+    // the print sinks.
+    const breath = smooth(span(t, T.touch[1], T.recoil[0])) * (1 - span(t, T.recoil[0], T.obliterate[0]));
+    const [rise, deepen] = [1 + 0.2 * breath, 1 - 0.12 * breath];
     const [x0, y0, x1, y1] = BOUNDS;
     const cell = GRAIN * scale;
     const unitsPerPixel = 1 / (size * scale);
@@ -238,9 +242,9 @@ export class Mark {
         raster.pixel(
           px,
           py,
-          mix(mix(GREY[0][0], GREY[1][0], grain), RED[0] * shade, red) * cover,
-          mix(mix(GREY[0][1], GREY[1][1], grain), RED[1] * shade, red) * cover,
-          mix(mix(GREY[0][2], GREY[1][2], grain), RED[2] * shade, red) * cover,
+          mix(mix(GREY[0][0], GREY[1][0], grain), Math.min(255, RED[0] * shade * rise), red) * cover,
+          mix(mix(GREY[0][1], GREY[1][1], grain), RED[1] * shade * deepen, red) * cover,
+          mix(mix(GREY[0][2], GREY[1][2], grain), RED[2] * shade * deepen, red) * cover,
         );
       }
     }
