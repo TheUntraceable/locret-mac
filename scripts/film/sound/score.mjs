@@ -361,8 +361,8 @@ export function render(sheet) {
   }
 
   // The finished key turning in the light: the clunk's ring gives way to a low F minor pad, open enough above
-  // 300 Hz that a phone still carries its warmth, and the first three
-  // notes of the drop's motif, at half speed and an octave up, introduce the tune; the last is left unresolved.
+  // 300 Hz that a phone still carries its warmth, and the drop's motif begins at half speed, an octave up: the
+  // second note hangs over the start of the push and the third falls inside it, never resolved.
   {
     const rng = seeded('admire');
     const from = at('key-turn') + 0.1;
@@ -370,23 +370,38 @@ export function render(sheet) {
     const first = drop - Math.floor((drop - at('admire')) / beat) * beat;
     const pad = padChord(rng, [41, 48, 53, 56, 60, 65], handover - from, {
       start: from,
-      cutoff: (t) => 650 + 450 * smooth(ramp(t, at('admire'), until('admire'))),
+      cutoff: (t) => 650 + 450 * smooth(ramp(t, at('admire'), handover)),
       attack: 1.2,
       release: 0.35,
     });
     add('intro', pad, from, { gain: -17.5, send: 0.7 });
     MOTIF.slice(0, 3).forEach(([beats, midi], k) => {
-      add(
-        'intro',
-        bell(rng, midi + 12, { vel: 0.8, decay: k === 2 ? 1.6 : 0.9, bright: 0.45 }),
-        first + beats * 2 * beat,
-        {
-          gain: -20,
-          pan: [-0.6, 0.6, -0.35][k],
-          send: 0.95,
-        },
-      );
+      add('intro', bell(rng, midi + 12, { vel: 0.8, decay: k ? 1.6 : 0.9, bright: 0.45 }), first + beats * 2 * beat, {
+        gain: -20,
+        pan: [-0.6, 0.6, -0.35][k],
+        send: 0.95,
+      });
     });
+
+    // The key snapping round to face us: a light swish that stops on a soft, firm tick.
+    const snap = seeded('snap');
+    const turnFrom = at('admire');
+    const turnTo = until('admire');
+    const n = secs(turnTo - turnFrom);
+    const swish = stereo(n);
+    for (const [ch, side] of [
+      [swish.l, -1],
+      [swish.r, 1],
+    ]) {
+      ch.set(noise(snap, n));
+      svf(ch, (i) => 1500 * 3 ** (i / n), 1.6, 'band');
+      for (let i = 0; i < n; i++) {
+        const u = i / n;
+        ch[i] *= Math.sin(Math.PI * u ** 1.6) ** 2 * (1 - 0.4 * side * (u - 0.5));
+      }
+    }
+    add('intro', swish, turnFrom, { gain: -9, send: 0.25 });
+    add('intro', click(snap, { hz: 1900, body: 0.7, vel: 0.8, decay: 0.0015 }), turnTo, { gain: -14, send: 0.2 });
   }
 
   {
@@ -394,21 +409,27 @@ export function render(sheet) {
     // wavers, so nothing suggests a turn.
     const rng = seeded('dive');
     const from = at('dive');
-    const span = silenceFrom - from;
-    const len = secs(span + 0.01);
+    const face = at('face');
+    const len = secs(silenceFrom - from + 0.01);
+    // The long push to the key grows steadily out of almost nothing, 30 dB over its last 1.75 s, and in those
+    // seconds covers the first quarter of the rise, slowly and then faster; from the burst the rest of it climbs
+    // evenly to the hush.
+    const approach = (t) => Math.max(0, 1 - (face - t) / 1.75) ** 1.5;
+    const progress = (t) => (t < face ? 0.25 * approach(t) : 0.25 + 0.75 * ramp(t, face, silenceFrom));
+    const rise = (t) => (t < face ? 10 ** ((-1.5 * (face - t)) / 1.75) : 1);
     const riser = stereo(len);
     for (const ch of [riser.l, riser.r]) {
       const src = noise(rng, len);
-      svf(src, (i) => 250 * 28 ** (Math.min(1, i / SR / span) ** 1.3), 1.4, 'band');
+      svf(src, (i) => 250 * 28 ** (progress(from + i / SR) ** 1.3), 1.4, 'band');
       ch.set(src);
     }
     const shepard = new Float32Array(len);
     const wind = filter(noise(rng, len), biquad('lowpass', 900, 0.6));
-    svf(wind, (i) => 350 + 1400 * (i / len) ** 1.5, 0.9, 'low');
+    svf(wind, (i) => 350 + 1400 * progress(from + i / SR) ** 1.5, 0.9, 'low');
     const ph = Float64Array.from({ length: 5 }, () => rng());
     for (let i = 0; i < len; i++) {
-      const t = i / SR;
-      const u = Math.min(1, t / span);
+      const u = progress(from + i / SR);
+      const r = rise(from + i / SR);
       const base = midiHz(41) * 2 ** u;
       let s = 0;
       for (let k = 0; k < 5; k++) {
@@ -417,17 +438,34 @@ export function render(sheet) {
         const w = Math.exp(-(Math.log2(f / 650) ** 2) / (2 * 1.1 ** 2));
         s += Math.sin(TAU * ph[k]) * w;
       }
-      // The push up to the burst is short and gentle; the riser only grows into its full size after it.
-      const gentle = 0.5 + 0.5 * smooth(ramp(from + t, at('face'), at('face') + 0.5));
-      shepard[i] = s * (0.25 + 0.75 * u) * gentle;
-      const swell = (0.04 + 0.96 * u ** 2.2) * gentle;
+      shepard[i] = s * (0.25 + 0.75 * u) * r;
+      const swell = (0.04 + 0.96 * u ** 2.2) * r;
       riser.l[i] *= swell;
       riser.r[i] *= swell;
-      wind[i] *= (0.3 + 0.7 * u) * gentle;
+      wind[i] *= (0.3 + 0.7 * u) * r;
     }
     add('build', riser, from, { gain: -9, send: 0.3 });
     add('build', saturate(shepard, 1.3), from, { gain: -23, send: 0.5 });
     add('build', wind, from, { gain: -22, send: 0.2 });
+
+    // The push itself: air rushing at the key, climbing faster and faster, which steps back for the turn's clicks
+    // and is cut by the burst.
+    {
+      const air = seeded('approach');
+      const n = secs(face - from);
+      const rush = stereo(n);
+      for (const ch of [rush.l, rush.r]) {
+        ch.set(noise(air, n));
+        svf(ch, (i) => 300 * 10 ** approach(from + i / SR), 1.2, 'band');
+        svf(ch, 5000, 0.7);
+        for (let i = 0; i < n; i++) {
+          const t = from + i / SR;
+          ch[i] *= rise(t) * (1 - 0.85 * smooth(ramp(t, face - 0.3, face - 0.25)));
+        }
+        fade(ch, 0.3, 0.03);
+      }
+      add('build', rush, from, { gain: 3, send: 0.1 });
+    }
 
     const buildFrom = buildStart(sheet);
     for (const seg of chords.filter((c) => c.to <= silenceFrom + 1e-6)) {
@@ -439,19 +477,19 @@ export function render(sheet) {
       });
       add('build', pad, seg.from, { gain: -18, send: 0.45 });
     }
-    for (let t = buildFrom; t < silenceFrom - beat / 2; t += beat / 2) {
-      const u = ramp(t, buildFrom, silenceFrom);
+    // The pulse joins a beat before the burst, so the push itself has no beat; the first kick follows the burst.
+    const pulseFrom = buildFrom + Math.max(0, Math.floor((face - buildFrom) / beat) - 1) * beat;
+    for (let t = pulseFrom; t < silenceFrom - beat / 2; t += beat / 2) {
+      const u = ramp(t, pulseFrom, silenceFrom);
       const { sub, mid } = bassNote(rng, chordAt(t).bass, beat / 2 - 0.05, {
-        vel: (0.3 + 0.7 * u) * (Math.round((t - buildFrom) / (beat / 2)) % 2 ? 0.75 : 1),
+        vel: (0.3 + 0.7 * u) * (Math.round((t - pulseFrom) / (beat / 2)) % 2 ? 0.75 : 1),
         bright: 0.2 + 0.8 * u,
       });
       add('build', sub, t, { gain: -18 });
       add('build', mid, t, { gain: -15 });
     }
-    // No kick in the push: the first lands on the beat after the burst.
-    const kicksFrom = buildFrom + Math.floor((at('face') - buildFrom) / beat + 1) * beat;
-    for (let t = kicksFrom; t < silenceFrom - beat / 2 + 1e-6; t += t < drop - beat * 2 ? beat : beat / 2) {
-      const u = ramp(t, buildFrom, silenceFrom);
+    for (let t = pulseFrom + 2 * beat; t < silenceFrom - beat / 2 + 1e-6; t += t < drop - beat * 2 ? beat : beat / 2) {
+      const u = ramp(t, pulseFrom, silenceFrom);
       const k = filter(kick(rng, { vel: 0.35 + 0.65 * u, decay: 0.18 }), biquad('lowpass', 250 * 7 ** u, 0.7));
       add('build', k, t, { gain: -8 });
       kicks.push(t);
@@ -464,7 +502,7 @@ export function render(sheet) {
     const face = at('face');
     [0.24, 0.17, 0.11].forEach((before, k) => {
       add('intro', click(rng, { hz: 2400 + 350 * k, body: 0.6, vel: 0.7 + 0.1 * k, decay: 0.0012 }), face - before, {
-        gain: -20 + k,
+        gain: -16 + k,
         pan: 0.15 * (k - 1),
         send: 0.1,
       });

@@ -337,7 +337,7 @@ function drawParticles(t, phase) {
     raster.clear();
     if (cover < 1) line.drawWindow(raster, tau, camera, phase.capture.name);
     if (ending) endKey.drawReturn(raster, camera, t);
-    else if (t < BURST) key.drawInFlight(raster, camera, t);
+    else if (t < BURST) key.drawInFlight(raster, camera, t, (i) => flight.cracked(i, t));
     line.draw(raster, t, tau, camera, phase.capture.name, overlay.band(t));
   } else {
     raster.clear();
@@ -380,7 +380,7 @@ window.stage = {
       // Whole, and all red, for a moment before the clunk.
       build: [T.build[0] + 0.2, T.turn - 0.04],
       light: [T.turn - FRAME, T.turn + 0.35],
-      admire: [T.admire[0], T.face],
+      admire: T.admire,
       hot: true,
     }).withStorm(mark);
     flight = new Flight(format, key);
@@ -389,7 +389,7 @@ window.stage = {
       light: [T.locked, T.locked + 5],
       hot: false,
     });
-    endFlight = new Flight(format, endKey);
+    endFlight = new Flight(format, endKey, { bursts: false });
     endKey.withField(endFlight);
     overlay = new Overlay(document.body, format);
     overlay.layout(scale);

@@ -8,6 +8,8 @@ export const span = (t, from, to) => clamp01((t - from) / (to - from));
 export const smooth = (x) => x * x * (3 - 2 * x);
 export const easeInOut = (x) => (x < 0.5 ? 4 * x ** 3 : 1 - (-2 * x + 2) ** 3 / 2);
 export const easeOut = (x) => 1 - (1 - x) ** 3;
+// A quick move, 0 to 1 over x: fast off the mark, a firm stop a hair past, and settled back onto it.
+export const snap = (x) => (x < 0.8 ? 1.015 * (1 - (1 - x / 0.8) ** 2) : 1.015 - 0.015 * smooth((x - 0.8) / 0.2));
 
 /** Rotation taking camera axes to world axes: yaw about y, then pitch about x, then roll about z. */
 export function rotation(yaw, pitch, roll) {
