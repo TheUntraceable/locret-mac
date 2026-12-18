@@ -55,6 +55,39 @@ describe('auto-lock', () => {
     expect(lock).toHaveBeenCalledOnce();
   });
 
+  it('says when it will lock, from the same idle time, and nothing while held, off or locked', () => {
+    let unlocked = true;
+    let minutes: AutoLockMinutes = 5;
+    let now = 1_000_000;
+    let systemIdle = 0;
+    const autoLock = new AutoLock({
+      minutes: () => minutes,
+      systemIdleSeconds: () => systemIdle,
+      isUnlocked: () => unlocked,
+      lock: vi.fn(),
+      now: () => now,
+    });
+    expect(autoLock.locksAt()).toBe(now + 5 * 60_000);
+
+    now += 4 * 60_000;
+    systemIdle = 4 * 60;
+    expect(autoLock.locksAt()).toBe(1_000_000 + 5 * 60_000);
+    // Touching the Mac moves it on.
+    systemIdle = 0;
+    expect(autoLock.locksAt()).toBe(now + 5 * 60_000);
+
+    const release = autoLock.hold();
+    expect(autoLock.locksAt()).toBeNull();
+    release();
+    expect(autoLock.locksAt()).toBe(now + 5 * 60_000);
+
+    minutes = null;
+    expect(autoLock.locksAt()).toBeNull();
+    minutes = 1;
+    unlocked = false;
+    expect(autoLock.locksAt()).toBeNull();
+  });
+
   it('never locks when set to never', () => {
     const { autoLock, lock, advance } = setup(null);
     advance(24 * 60 * 60_000);

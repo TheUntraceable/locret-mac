@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import type { WebContents, WebFrameMain } from 'electron';
 import type { RequestChannel, RequestOf, ResponseOf } from '../../shared/contract';
 import type { Id, ModelRuntimeState } from '../../shared/types';
-import { Generations } from '../chat/generation';
+import { Generations, type ReplyProgress } from '../chat/generation';
 import { IncognitoChats } from '../chat/incognito';
 import { SealedChats } from '../chat/sealed';
 import { ChatStore } from '../chat/store';
@@ -426,6 +426,8 @@ export async function chatHarness(
     () => vault.database,
     () => store.stamp(),
   );
+  /** What the generation code reported of each reply's progress. */
+  const phases: ReplyProgress[] = [];
   const generations = new Generations({
     store,
     incognito,
@@ -444,6 +446,7 @@ export async function chatHarness(
     deltaIntervalMs: options.deltaIntervalMs ?? 20,
     saveIntervalMs: options.saveIntervalMs ?? 100,
     recallWaitMs: options.recallWaitMs ?? 500,
+    onPhase: (progress) => phases.push(progress),
   });
   const picked: string[] = [];
   registerChatHandlers(router, {
@@ -563,6 +566,7 @@ export async function chatHarness(
     router,
     emitted,
     delivered,
+    phases,
     picked,
     holds: () => holds,
     call,

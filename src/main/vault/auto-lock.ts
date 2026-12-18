@@ -52,9 +52,16 @@ export class AutoLock {
   }
 
   tick(): void {
+    const at = this.locksAt();
+    if (at !== null && at <= this.#now()) this.options.lock();
+  }
+
+  /** When the vault locks if nobody touches the Mac before then; null while nothing would lock it. */
+  locksAt(): number | null {
     const minutes = this.options.minutes();
-    if (minutes === null || this.#holds > 0 || !this.options.isUnlocked()) return;
-    const idleMs = Math.min(this.options.systemIdleSeconds() * 1000, this.#now() - this.#resumedAt);
-    if (idleMs >= minutes * 60_000) this.options.lock();
+    if (minutes === null || this.#holds > 0 || !this.options.isUnlocked()) return null;
+    const now = this.#now();
+    const idleMs = Math.min(this.options.systemIdleSeconds() * 1000, now - this.#resumedAt);
+    return now - idleMs + minutes * 60_000;
   }
 }

@@ -6,6 +6,7 @@ import {
   type Appearance,
   AUTO_LOCK_OPTIONS,
   type AutoLockMinutes,
+  type IslandStatus,
   MEMORY_LIMITS,
   type MemoryItem,
   type VaultInfo,
@@ -150,9 +151,19 @@ const APPEARANCE: { value: Appearance; label: string }[] = [
   { value: 'macos', label: 'macOS' },
 ];
 
+const ISLAND_UNAVAILABLE: Record<Extract<IslandStatus, { available: false }>['reason'], string> = {
+  macos: 'Needs macOS 27.3 or later.',
+  missing: 'This copy of Locret was built without it.',
+  refused: 'It stopped working. Quit and reopen Locret to try again.',
+};
+
 function General() {
   const state = useStore(settings, (s) => s);
   const installed = useChatModels();
+  const [island, setIsland] = useState<IslandStatus | null>(null);
+  useEffect(() => {
+    call('island:status').then(setIsland, () => setIsland(null));
+  }, []);
   if (state.status === 'error') return <SettingsError error={state.error} />;
   const value = state.status === 'ready' ? state.value : null;
   return (
@@ -168,6 +179,21 @@ function General() {
             onValueChange={(next) =>
               void updateSettings({ autoLockMinutes: next === 'never' ? null : (Number(next) as AutoLockMinutes) })
             }
+          />
+        </Row>
+        <Row
+          label="Show status in the Dynamic Island"
+          description={
+            island && !island.available
+              ? ISLAND_UNAVAILABLE[island.reason]
+              : 'Shows when a reply is being written and that the vault is unlocked. Only status, never chat names or text. macOS keeps this status outside your vault.'
+          }
+        >
+          <Switch
+            label="Show status in the Dynamic Island"
+            checked={island?.available === true && value?.dynamicIsland === true}
+            disabled={!value || island?.available !== true}
+            onCheckedChange={(dynamicIsland) => void updateSettings({ dynamicIsland })}
           />
         </Row>
         <Row label="Default model" description="New chats start with this model.">

@@ -40,6 +40,8 @@ export interface GenerationOptions {
   manner?: () => string;
   /** A chat is being deleted or closed: whatever else is being done with its text must end too. */
   onChatEnd?: (chatId: Id) => void;
+  /** How the reply is getting on, for status shown outside the window; says nothing of the chat or its text. */
+  onPhase?: (progress: ReplyProgress) => void;
   /**
    * Longest a reply waits for the query embedding that recall needs, counted from the start (it runs while
    * the model loads). Warm, it takes 5-10 ms; starting the embedding server takes about 600 ms.
@@ -50,6 +52,14 @@ export interface GenerationOptions {
   /** How often the partial reply is written, bounding what a crash can lose. */
   saveIntervalMs?: number;
 }
+
+/**
+ * `private` is an incognito or sealed chat. An `interrupted` reply ended with no outcome the owner sees: the vault
+ * locked, its sealed chat closed, or its chat was deleted.
+ */
+export type ReplyProgress =
+  | { phase: 'started' | 'thinking' | 'writing'; private: boolean }
+  | { phase: 'ended'; ending: 'complete' | 'stopped' | 'failed' | 'interrupted'; private: boolean };
 
 interface Running {
   id: Id;
@@ -66,6 +76,8 @@ interface Running {
   stopRequested: boolean;
   /** Set once the outcome is stored (or must never be): nothing about this reply is written or sent after. */
   closed: boolean;
+  /** The outcome stored; still null when the reply was ended without one. */
+  status: MessageStatus | null;
   release: () => void;
   content: string;
   reasoning: string;
@@ -347,6 +359,7 @@ export class Generations {
       abort: new AbortController(),
       stopRequested: false,
       closed: false,
+      status: null,
       release: () => {
         releaseLock();
         releaseIndex();
@@ -371,6 +384,7 @@ export class Generations {
       earlier: [],
     };
     this.#running = running;
+    this.options.onPhase?.({ phase: 'started', private: store.kind !== 'vault' });
 
     // A chat appears in the sidebar with its first message; until then it was never announced. An
     // incognito chat never is; a sealed one is announced only to the view showing it (`sealed` is set).
@@ -677,6 +691,13 @@ export class Generations {
     }
     const now = performance.now();
     running.firstTokenAt ??= now;
+    const isPrivate = running.store.kind !== 'vault';
+    if (kind === 'reasoning' && running.firstReasoningAt === null && running.firstContentAt === null) {
+      this.options.onPhase?.({ phase: 'thinking', private: isPrivate });
+    }
+    if (kind === 'content' && running.firstContentAt === null) {
+      this.options.onPhase?.({ phase: 'writing', private: isPrivate });
+    }
     if (kind === 'reasoning') running.firstReasoningAt ??= now;
     else running.firstContentAt ??= now;
     if (running.flushTimer) return;
@@ -711,6 +732,7 @@ export class Generations {
     const { store } = running;
     this.#flush(running);
     running.closed = true;
+    running.status = status;
     store.finishMessage(running.messageId, {
       content: running.content,
       reasoning: running.reasoning,
@@ -785,10 +807,18 @@ export class Generations {
     return running.closed || this.options.session() !== running.session;
   }
 
+  // Runs more than once for a reply ended from outside (lock, close, delete); only the first is its end.
   #close(running: Running): void {
     if (running.flushTimer) clearTimeout(running.flushTimer);
     running.flushTimer = null;
     running.release();
-    if (this.#running === running) this.#running = null;
+    if (this.#running !== running) return;
+    this.#running = null;
+    const { status } = running;
+    this.options.onPhase?.({
+      phase: 'ended',
+      ending: status === 'complete' ? 'complete' : status === 'stopped' ? 'stopped' : status ? 'failed' : 'interrupted',
+      private: running.store.kind !== 'vault',
+    });
   }
 }

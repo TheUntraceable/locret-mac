@@ -23,6 +23,7 @@ import type {
   Id,
   ImportResult,
   InstalledModel,
+  IslandStatus,
   MemoryItem,
   MessagePathPage,
   ModelKind,
@@ -93,6 +94,7 @@ export interface RequestMap {
   'menu:popup': Request<NativeMenuRequest, string | null>;
 
   'system:info': Request<undefined, SystemInfo>;
+  'island:status': Request<undefined, IslandStatus>;
 
   /** Accepts a repo URL, a file URL or `user/repo`. */
   'models:resolve': Request<{ input: string }, HfResolveResult>;
@@ -257,6 +259,7 @@ export const REQUEST_CHANNELS = Object.keys({
   'settings:update': 1,
   'menu:popup': 1,
   'system:info': 1,
+  'island:status': 1,
   'models:resolve': 1,
   'models:list': 1,
   'models:delete': 1,

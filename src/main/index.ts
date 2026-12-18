@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   app,
@@ -16,6 +17,8 @@ import { ChatStore } from './chat/store';
 import { registerChatHandlers } from './chat-handlers';
 import { registerCoreHandlers } from './core-handlers';
 import { IpcRouter } from './ipc';
+import { launchIslandAgent } from './island/agent';
+import { Island } from './island/coordinator';
 import { installMenu, popupOn } from './menu';
 import { embeddingModelStatus, freeDiskBytes, registerModelHandlers } from './model-handlers';
 import { DownloadManager } from './models/downloads';
@@ -41,6 +44,7 @@ import { Recovery } from './vault/recovery';
 import { transferDialogs } from './vault/transfer-dialogs';
 import { Vault, vaultFiles } from './vault/vault';
 import {
+  bringForward,
   createMainWindow,
   isMainFrameOf,
   prepareRendererSession,
@@ -164,6 +168,7 @@ async function start(): Promise<void> {
     memories,
     manner: () => (settings.get().speakReplies && speaker.canSpeak() ? voices.manner() : ''),
     onChatEnd: (chatId) => speaker.chatEnded(chatId),
+    onPhase: (progress) => island.replyPhase(progress),
   });
   const voices = new VoiceStore(() => vault.database);
   const speaker = new Speaker({
@@ -179,6 +184,21 @@ async function start(): Promise<void> {
   registerSearchHandlers(router, { search, memories });
   const menus = new NativeMenus(popupOn(() => window));
   router.handle('menu:popup', (request) => menus.popup(request));
+  const islandApp = bundledBinary('locret-island', 'Locret Island.app');
+  const island = new Island({
+    systemVersion: process.getSystemVersion(),
+    installed: existsSync(join(islandApp, 'Contents', 'MacOS', 'Locret Island')),
+    start: (listener) => launchIslandAgent(islandApp, runDir, listener),
+    enabled: () => settings.get().dynamicIsland === true,
+    unlocked: () => vault.state === 'unlocked',
+    focused: () => window?.isFocused() === true,
+    autoLock,
+    bringForward: () => {
+      if (window) bringForward(window);
+    },
+    lock: () => vault.lock(),
+  });
+  router.handle('island:status', () => island.status());
   registerChatHandlers(router, {
     store: chats,
     incognito,
@@ -196,8 +216,10 @@ async function start(): Promise<void> {
       audio: bundledBinary('locret-audio', 'locret-audio'),
     },
   });
-  // Lock hooks run in order: the reply in progress is stored before the open sealed chat is written and
-  // closed, and both before the runtime kills the server under them.
+  // Lock hooks run in order: the island goes dark first, before any hook that takes time; the reply in progress
+  // is stored before the open sealed chat is written and closed, and both before the runtime kills the server
+  // under them.
+  vault.onLock(() => island.onLock());
   vault.onLock(() => speaker.reset());
   vault.onLock(() => generations.onLock());
   vault.onLock(() => incognito.discard());
@@ -225,6 +247,7 @@ async function start(): Promise<void> {
   router.attach(ipcMain);
   settings.onChange((next) => {
     applyAppearance();
+    island.update();
     router.emit('settings:changed', next);
   });
   autoLock.start();
@@ -234,6 +257,7 @@ async function start(): Promise<void> {
     if (state === 'unlocked') {
       recovery.heal();
       autoLock.restart();
+      island.unlocked();
       chats.recoverInterrupted();
       chats.pruneDrafts();
       search.start();
@@ -263,6 +287,8 @@ async function start(): Promise<void> {
   window = createMainWindow(rendererSession);
   shareAccentColour(window);
   applyAppearance();
+  window.on('focus', () => island.focusChanged());
+  window.on('blur', () => island.focusChanged());
   window.on('closed', () => {
     window = null;
   });

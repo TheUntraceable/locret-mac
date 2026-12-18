@@ -35,6 +35,9 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
   owner's own pace (`pace.ts`), the helper's caller
   (`voice-helper.ts`); `handlers.ts` registers their IPC. The renderer side is `state/speech.ts` (pulls passages with
   `speech:next` and plays them) and `settings/Voice.tsx`
+- `src/main/island` — status in the Dynamic Island: the agent's caller and its line protocol (`agent.ts`), and what
+  to show when (`coordinator.ts`: the key while unlocked, counting down in the last minute before auto-lock, and a
+  reply being written while the window is elsewhere); `island:status` tells the General page whether it can be on
 - `src/preload` — exposes `window.locret` (`invoke`, `on`) with a channel allowlist; nothing else
 - `src/renderer` — React UI; talks to main only through `call()` in `src/ipc.ts`. `projects/` holds the project page,
   its delete dialog and the chat menus' Move to project; the sidebar's Projects and Sealed sections are in
@@ -55,6 +58,11 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
   Built without Xcode, so its Metal shaders come from `scripts/fetch-mlx-metallib.mjs` (pinned wheel + SHA-256),
   which must be the MLX version in `Package.resolved`: bump the two together. `build.sh` corrects one line of the
   pinned checkout (Ming's length limit, which cut sentences off) and fails if that line has moved
+- `native/locret-island` — Swift agent app (`Locret Island.app`, LSUIElement, `app.locret.desktop.island`) with a
+  WidgetKit extension inside, built by swiftc against the macOS 27.3 SDK (the build fails without it) to
+  `resources/bin/locret-island/`. macOS takes Live Activities only from an app LaunchServices started, so
+  `src/main/island/agent.ts` starts it with `open`; the extension must stay signed with the app sandbox
+  (`widget.entitlements`). Lock now is a `Link` to its URL scheme, since App Intents need a team id
 - `scripts/fetch-llama-server.mjs` — places a pinned llama.cpp release (tag + SHA-256) in `resources/bin/llama-server/`;
   part of `build:native`. Bump both constants together. `--local-build <checkout>` puts a build from source there
   instead, for development while no release has a change the app needs (stamped with its commit, announced on
@@ -227,5 +235,17 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   and main keeps the window opaque black (no vibrancy) whenever the vault is not unlocked.
 - `menu:popup` (`native-menu.ts`): a renderer-described system menu, validated and bounded in main; needs an unlocked
   vault, its open menu is closed on lock, and main keeps and logs nothing of it.
+- Dynamic Island (`src/main/island`, `native/locret-island`): opt-in (`dynamicIsland` in settings.json, absent = off),
+  because macOS keeps Live Activity state in its own databases and PowerLog and offers it to paired devices. Only
+  fixed words reach the agent, after a random per-start nonce: `vault unlocked`, `vault until <seconds>`, `reply
+  thinking`/`writing`/`ready`, their `end`s, `quit`. Never a chat id, title, text, model name or count; an incognito
+  or sealed reply shows nothing. The agent is started by `open -n -g` with stdin and stdout on two 0600 FIFOs with
+  random names in `<data>/run`, removed once it has them open; nothing else in argv, no environment. It puts itself
+  in the helpers' sandbox (no file writes, no network). Click URLs (`locret-island://open|lock?n=<nonce>`) without
+  this run's nonce are dropped; main acts on `open` (`bringForward`, no navigation) and `lock` only while unlocked
+  with the setting on, and kills an agent that says anything outside the protocol. It runs only while unlocked with
+  the setting on: its lock hook is the first, sends the ends, then stops it, and nothing more goes until the next
+  unlock. The agent ends every activity on quit, end of input and SIGTERM, and any an earlier run left at start; one
+  it stops refreshing goes stale within three minutes and shows the key alone. Nothing about the island is logged.
 - Renderer stays `contextIsolation`, `sandbox`, no `nodeIntegration`, strict CSP in `src/renderer/index.html`,
   navigation and `window.open` denied.

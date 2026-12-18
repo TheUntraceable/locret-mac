@@ -613,3 +613,99 @@ describe('model and context choice', () => {
     expect((await h.finished(started.generationId)).stats?.modelId).toBe('plain');
   });
 });
+
+describe('progress outside the window', () => {
+  it('reports the start, thinking, the answer and how each reply ended, and nothing more', async () => {
+    const h = await chatHarness(tempDir());
+    const chat = await h.call('chats:create', { settings: { modelId: 'seer' } });
+    h.runtime.next().reasoning('Hmm').reasoning(' more').content('Answer').reasoning(' after').content('.').done();
+    await h.finished(
+      (await h.call('messages:send', { chatId: chat.id, content: 'Q', attachmentIds: [] })).generationId,
+    );
+    expect(h.phases).toEqual([
+      { phase: 'started', private: false },
+      { phase: 'thinking', private: false },
+      { phase: 'writing', private: false },
+      { phase: 'ended', ending: 'complete', private: false },
+    ]);
+
+    h.phases.length = 0;
+    const stopped = h.runtime.next().content('Going');
+    const started = await h.call('messages:send', { chatId: chat.id, content: 'Q2', attachmentIds: [] });
+    await h.until(() => h.phases.length === 2);
+    await h.call('generation:stop', { generationId: started.generationId });
+    stopped.done();
+    await h.finished(started.generationId);
+    expect(h.phases.at(-1)).toEqual({ phase: 'ended', ending: 'stopped', private: false });
+
+    h.phases.length = 0;
+    const failing = h.runtime.next().content('Half');
+    const broken = await h.call('messages:send', { chatId: chat.id, content: 'Q3', attachmentIds: [] });
+    await h.until(() => h.phases.length === 2);
+    failing.fail(new AppError('unavailable', 'The model stopped unexpectedly.'));
+    await h.finished(broken.generationId);
+    expect(h.phases).toEqual([
+      { phase: 'started', private: false },
+      { phase: 'writing', private: false },
+      { phase: 'ended', ending: 'failed', private: false },
+    ]);
+  });
+
+  it('reports the silent endings once: lock, chat deleted, sealed chat closed', async () => {
+    const h = await chatHarness(tempDir());
+    const chat = await h.call('chats:create', { settings: { modelId: 'seer' } });
+    const locked = h.runtime.next().content('Before');
+    await h.call('messages:send', { chatId: chat.id, content: 'Q', attachmentIds: [] });
+    await h.until(() => h.phases.length === 2);
+    h.vault.lock();
+    locked.done();
+    await sleep(30);
+    expect(h.phases).toEqual([
+      { phase: 'started', private: false },
+      { phase: 'writing', private: false },
+      { phase: 'ended', ending: 'interrupted', private: false },
+    ]);
+    await h.vault.unlock();
+
+    h.phases.length = 0;
+    const deleted = h.runtime.next().reasoning('Hmm');
+    await h.call('messages:send', { chatId: chat.id, content: 'Q2', attachmentIds: [] });
+    await h.until(() => h.phases.length === 2);
+    await h.call('chats:delete', { chatId: chat.id });
+    deleted.done();
+    await sleep(30);
+    expect(h.phases).toEqual([
+      { phase: 'started', private: false },
+      { phase: 'thinking', private: false },
+      { phase: 'ended', ending: 'interrupted', private: false },
+    ]);
+
+    h.phases.length = 0;
+    const sealed = await h.call('chats:create', { settings: { modelId: 'seer' }, sealed: true });
+    const closed = h.runtime.next().content('Sealed');
+    await h.call('messages:send', { chatId: sealed.id, content: 'Q3', attachmentIds: [] });
+    await h.until(() => h.phases.length === 2);
+    await h.call('sealed:close');
+    closed.done();
+    await sleep(30);
+    expect(h.phases).toEqual([
+      { phase: 'started', private: true },
+      { phase: 'writing', private: true },
+      { phase: 'ended', ending: 'interrupted', private: true },
+    ]);
+  });
+
+  it('marks an incognito reply as private', async () => {
+    const h = await chatHarness(tempDir());
+    const chat = await h.call('chats:create', { settings: { modelId: 'seer' }, incognito: true });
+    h.runtime.next().content('Quietly').done();
+    await h.finished(
+      (await h.call('messages:send', { chatId: chat.id, content: 'Q', attachmentIds: [] })).generationId,
+    );
+    expect(h.phases).toEqual([
+      { phase: 'started', private: true },
+      { phase: 'writing', private: true },
+      { phase: 'ended', ending: 'complete', private: true },
+    ]);
+  });
+});

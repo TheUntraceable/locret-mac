@@ -42,6 +42,18 @@ describe('settings', () => {
     expect(() => new SettingsStore(path).update({ appearance: 'light' })).toThrow();
   });
 
+  it('keeps the Dynamic Island off until it is turned on', () => {
+    const path = join(tempDir(), 'settings.json');
+    expect(new SettingsStore(path).get().dynamicIsland).toBeUndefined();
+    new SettingsStore(path).update({ dynamicIsland: true });
+    expect(new SettingsStore(path).get().dynamicIsland).toBe(true);
+    for (const value of ['yes', 1, null]) {
+      expect(() => new SettingsStore(path).update({ dynamicIsland: value })).toThrow();
+    }
+    writeFileSync(path, JSON.stringify({ dynamicIsland: 'on' }));
+    expect(new SettingsStore(path).get().dynamicIsland).toBeUndefined();
+  });
+
   it('keeps valid fields from a damaged file', () => {
     const path = join(tempDir(), 'settings.json');
     writeFileSync(path, JSON.stringify({ autoLockMinutes: 15, recallEnabled: 'garbage' }));

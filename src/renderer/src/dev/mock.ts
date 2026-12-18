@@ -983,6 +983,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
     // Offscreen there is no system menu to show; it is as if each one were dismissed.
     'menu:popup': () => null,
     'system:info': () => ({ chip: 'Apple M3 Pro', totalMemoryBytes: MEMORY_BYTES, freeDiskBytes: 412 * GB }),
+    'island:status': () => ({ available: true }),
 
     'models:resolve': async ({ input }) => {
       await sleep(500);

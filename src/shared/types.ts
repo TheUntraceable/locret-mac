@@ -142,7 +142,12 @@ export interface Settings {
   speakReplies?: boolean;
   /** Against the owner's own pace, taken from their recordings. Absent means 1. */
   speechSpeed?: SpeechSpeed;
+  /** Fixed status words in the Dynamic Island, which macOS keeps outside the vault. Absent means off. */
+  dynamicIsland?: boolean;
 }
+
+/** Whether the Dynamic Island can show Locret's status; if not, why not. */
+export type IslandStatus = { available: true } | { available: false; reason: 'macos' | 'missing' | 'refused' };
 
 export const SPEECH_SPEEDS = [0.8, 0.9, 1, 1.15] as const;
 export type SpeechSpeed = (typeof SPEECH_SPEEDS)[number];

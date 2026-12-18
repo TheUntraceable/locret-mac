@@ -130,6 +130,16 @@ export function createMainWindow(ses: Session): BrowserWindow {
   return window;
 }
 
+/** For a click on the Dynamic Island, which comes while another app is in front. Shows the window as it was. */
+export function bringForward(window: BrowserWindow): void {
+  if (window.isDestroyed()) return;
+  if (window.isMinimized()) window.restore();
+  if (app.isHidden()) app.show();
+  window.show();
+  app.focus({ steal: true });
+  window.focus();
+}
+
 export function isMainFrameOf(window: BrowserWindow | null, frame: WebFrameMain | null): boolean {
   if (!window || window.isDestroyed() || !frame) return false;
   const main = window.webContents.mainFrame;
