@@ -218,6 +218,28 @@ export const MIGRATIONS: readonly ((db: VaultDatabase) => void)[] = [
       CREATE UNIQUE INDEX voice_recordings_chosen ON voice_recordings (chosen) WHERE chosen = 1;
     `);
   },
+  // Web search, a per-chat switch: every chat already in the vault starts with it off. A search's row is written
+  // before its query leaves, so what was sent is on record even if no answer came (finished_at stays NULL). Only
+  // titles and URLs of the results are kept, never the pages' text. Keyed by ids, not seq, so sealing and
+  // unsealing a chat carries its rows.
+  (db) => {
+    db.exec(`
+      ALTER TABLE chats ADD COLUMN web_search INTEGER NOT NULL DEFAULT 0 CHECK (web_search IN (0, 1));
+
+      CREATE TABLE web_searches (
+        id TEXT PRIMARY KEY,
+        chat_id TEXT NOT NULL REFERENCES chats (id) ON DELETE CASCADE,
+        message_id TEXT NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
+        query TEXT NOT NULL,
+        sent_at INTEGER NOT NULL,
+        finished_at INTEGER,
+        results TEXT CHECK (results IS NULL OR json_valid(results)),
+        error TEXT
+      ) STRICT;
+      CREATE INDEX web_searches_message ON web_searches (message_id, sent_at);
+      CREATE INDEX web_searches_chat ON web_searches (chat_id);
+    `);
+  },
 ];
 
 export const SCHEMA_VERSION = MIGRATIONS.length;

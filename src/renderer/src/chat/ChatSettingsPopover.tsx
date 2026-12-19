@@ -9,7 +9,7 @@ import { useStore } from '../lib/store';
 import { incognito } from '../state/incognito';
 import { settings as appSettings } from '../state/settings';
 import { navigate } from '../state/ui';
-import { changeChatSettings, effectiveSettings, newChatSettings, useChosenModel } from './chat-settings';
+import { changeChatSettings, effectiveSettings, newChatSettings, useChosenModel, webSearchOn } from './chat-settings';
 
 export function ChatSettingsPopover({
   chat,
@@ -99,39 +99,58 @@ function ChatSettingsForm({ chat }: { chat: Chat | null }) {
           onChange={(contextLength) => set({ contextLength })}
         />
         {ghost ? (
-          <p className="text-faint text-xs">An incognito chat recalls nothing from other chats and sees no memories.</p>
+          <p className="text-faint text-xs">
+            An incognito chat recalls nothing from other chats, sees no memories and never searches the web.
+          </p>
         ) : chat?.sealed ? (
           <p className="text-faint text-xs">
-            A sealed chat recalls nothing from other chats and can’t save memories, but it sees the ones you have.
+            A sealed chat recalls nothing from other chats and can’t save memories, but it sees the ones you have. It
+            never searches the web.
           </p>
         ) : (
-          <div className="flex items-center justify-between gap-4">
-            <div>
-              <div className="text-fg text-sm">Recall past chats</div>
-              <div className="mt-0.5 text-faint text-xs">
-                {recallEverywhere ? (
-                  'Give the model relevant snippets from other chats.'
-                ) : (
-                  <>
-                    Off for every chat.{' '}
-                    <button
-                      type="button"
-                      onClick={() => navigate({ name: 'settings', section: 'search' })}
-                      className="text-fg-2 underline decoration-border-strong underline-offset-2 hover:text-fg"
-                    >
-                      Turn it on in Settings
-                    </button>
-                  </>
-                )}
+          <>
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <div className="text-fg text-sm">Recall past chats</div>
+                <div className="mt-0.5 text-faint text-xs">
+                  {recallEverywhere ? (
+                    'Give the model relevant snippets from other chats.'
+                  ) : (
+                    <>
+                      Off for every chat.{' '}
+                      <button
+                        type="button"
+                        onClick={() => navigate({ name: 'settings', section: 'search' })}
+                        className="text-fg-2 underline decoration-border-strong underline-offset-2 hover:text-fg"
+                      >
+                        Turn it on in Settings
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
+              <Switch
+                label="Recall past chats"
+                checked={recallEverywhere && current.recallEnabled}
+                disabled={!recallEverywhere}
+                onCheckedChange={(recallEnabled) => set({ recallEnabled })}
+              />
             </div>
-            <Switch
-              label="Recall past chats"
-              checked={recallEverywhere && current.recallEnabled}
-              disabled={!recallEverywhere}
-              onCheckedChange={(recallEnabled) => set({ recallEnabled })}
-            />
-          </div>
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <div className="text-fg text-sm">Web search</div>
+                <div className="mt-0.5 text-faint text-xs">
+                  Let the model search the web. The searches it writes go to Exa (exa.ai), which sees them and your IP
+                  address. The conversation stays on this Mac.
+                </div>
+              </div>
+              <Switch
+                label="Web search"
+                checked={webSearchOn(current)}
+                onCheckedChange={(webSearch) => set({ webSearch })}
+              />
+            </div>
+          </>
         )}
       </div>
     </div>

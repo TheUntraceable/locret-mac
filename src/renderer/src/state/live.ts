@@ -3,6 +3,7 @@ import type {
   GenerationFinished,
   GenerationMemorySaved,
   GenerationRecall,
+  GenerationWebSearch,
   Id,
   Message,
   StartedGeneration,
@@ -84,6 +85,18 @@ export function applyMemorySaved({ chatId, messageId, memory }: GenerationMemory
     ...message,
     savedMemories: [...message.savedMemories.filter((item) => item.id !== memory.id), memory],
   }));
+}
+
+export function applyWebSearch({ chatId, messageId, search }: GenerationWebSearch) {
+  updateMessage(chatId, messageId, (message) => {
+    const known = message.webSearches.some((item) => item.id === search.id);
+    return {
+      ...message,
+      webSearches: known
+        ? message.webSearches.map((item) => (item.id === search.id ? search : item))
+        : [...message.webSearches, search],
+    };
+  });
 }
 
 export const useLiveReply = (messageId: Id) => useStore(live, (replies) => replies[messageId]);

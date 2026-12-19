@@ -90,7 +90,11 @@ export interface FakeOauth {
 export const COMMIT = 'a'.repeat(40);
 
 /** Allows plain HTTP to 127.0.0.1 only; tests never touch the real network. */
-export const LOCAL_ONLY: NetworkPolicy = { allows: (url) => url.protocol === 'http:' && url.hostname === '127.0.0.1' };
+export const LOCAL_ONLY: NetworkPolicy = {
+  service: 'Hugging Face',
+  purpose: 'downloads from Hugging Face',
+  allows: (url) => url.protocol === 'http:' && url.hostname === '127.0.0.1',
+};
 
 export interface FakeHf {
   origin: string;

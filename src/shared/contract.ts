@@ -16,6 +16,7 @@ import type {
   GenerationFinished,
   GenerationMemorySaved,
   GenerationRecall,
+  GenerationWebSearch,
   HfAccountStatus,
   HfPage,
   HfResolveResult,
@@ -227,6 +228,7 @@ export interface EventMap {
   'generation:delta': GenerationDelta;
   'generation:recall': GenerationRecall;
   'generation:memory-saved': GenerationMemorySaved;
+  'generation:web-search': GenerationWebSearch;
   'generation:finished': GenerationFinished;
 
   'search:status': SearchIndexStatus;
@@ -336,6 +338,7 @@ export const EVENT_CHANNELS = Object.keys({
   'generation:delta': 1,
   'generation:recall': 1,
   'generation:memory-saved': 1,
+  'generation:web-search': 1,
   'generation:finished': 1,
   'search:status': 1,
 } satisfies Record<EventChannel, 1>) as EventChannel[];

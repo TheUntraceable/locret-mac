@@ -70,6 +70,14 @@ export function newChatProject(): Id | null {
 /** Whether the chosen model thinks before answering in this chat. */
 export const thinkingOn = (settings: ChatSettings) => settings.thinking !== false;
 
+export const webSearchOn = (settings: ChatSettings) => settings.webSearch === true;
+
+/** For a chat made incognito or sealed: it never searches the web, and main refuses one that asks to. */
+export function withoutWebSearch(settings: Partial<ChatSettings>): Partial<ChatSettings> {
+  const { webSearch: _webSearch, ...rest } = settings;
+  return rest;
+}
+
 /**
  * A new chat exists only once something needs it to: a message sent or a file attached. Its draft,
  * chosen settings and incognito switch move to it, and the view switches to it.
@@ -77,11 +85,9 @@ export const thinkingOn = (settings: ChatSettings) => settings.thinking !== fals
 export async function ensureChat(chatId: Id | null, extra: Partial<ChatSettings> = {}): Promise<Id | null> {
   if (chatId) return chatId;
   const projectId = newChatProject();
-  const chat = await createChat(
-    { ...newChatSettings.get(), ...extra },
-    incognito.get().pending && !projectId,
-    projectId ?? undefined,
-  );
+  const ghost = incognito.get().pending && !projectId;
+  const settings = { ...newChatSettings.get(), ...extra };
+  const chat = await createChat(ghost ? withoutWebSearch(settings) : settings, ghost, projectId ?? undefined);
   if (!chat) return null;
   if (chat.incognito) holdIncognito(chat.id);
   newChatSettings.set({});

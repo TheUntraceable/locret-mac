@@ -43,6 +43,7 @@ import { type KeyAgreementProvider, SecureEnclaveKeyProvider } from './vault/key
 import { Recovery } from './vault/recovery';
 import { transferDialogs } from './vault/transfer-dialogs';
 import { Vault, vaultFiles } from './vault/vault';
+import { exaSearch } from './web/exa';
 import {
   bringForward,
   createMainWindow,
@@ -166,6 +167,7 @@ async function start(): Promise<void> {
     emit: (event, payload) => router.emit(event, payload),
     search,
     memories,
+    searchWeb: exaSearch(),
     manner: () => (settings.get().speakReplies && speaker.canSpeak() ? voices.manner() : ''),
     onChatEnd: (chatId) => speaker.chatEnded(chatId),
     onPhase: (progress) => island.replyPhase(progress),

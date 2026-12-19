@@ -17,6 +17,8 @@ import {
   PROJECT_LIMITS,
   type Project,
   type RecallSource,
+  type WebSearch,
+  type WebSearchResult,
 } from '../../shared/types';
 import { AppError } from '../errors';
 import { type MemoryRow, toMemoryItem } from '../search/memories';
@@ -51,6 +53,7 @@ interface ChatRow {
   context_length: number | null;
   recall_enabled: number;
   thinking: number | null;
+  web_search: number;
   active_leaf_id: string | null;
   created_at: number;
   updated_at: number;
@@ -93,6 +96,15 @@ interface AttachmentRow {
   extracted_chars: number | null;
   page_count: number | null;
   created_at: number;
+}
+
+interface WebSearchRow {
+  id: string;
+  query: string;
+  finished_at: number | null;
+  results: string | null;
+  error: string | null;
+  message_status: MessageStatus;
 }
 
 const ATTACHMENT_META_COLUMNS =
@@ -215,8 +227,11 @@ export class ChatStore {
   findChat(chatId: Id): Chat | null {
     const row = this.db().prepare('SELECT * FROM chats WHERE id = ?').get(chatId) as ChatRow | undefined;
     if (!row) return null;
-    if (this.incognito) return { ...toChat(row), incognito: true };
-    return this.sealed ? { ...toChat(row), sealed: true } : toChat(row);
+    const chat = toChat(row);
+    if (this.kind === 'vault') return chat;
+    // Never searches the web, whatever a row carried in says.
+    const local = { ...chat, settings: { ...chat.settings, webSearch: false } };
+    return this.incognito ? { ...local, incognito: true } : { ...local, sealed: true };
   }
 
   getChat(chatId: Id): Chat {
@@ -230,8 +245,8 @@ export class ChatStore {
     this.db()
       .prepare(
         `INSERT INTO chats (id, title, model_id, system_prompt, temperature, max_tokens, context_length,
-           recall_enabled, thinking, created_at, updated_at, project_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           recall_enabled, thinking, web_search, created_at, updated_at, project_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -243,6 +258,7 @@ export class ChatStore {
         settings.contextLength,
         settings.recallEnabled ? 1 : 0,
         thinkingColumn(settings.thinking),
+        this.#webSearchColumn(settings.webSearch),
         now,
         now,
         projectId,
@@ -267,7 +283,8 @@ export class ChatStore {
       const db = this.db();
       db.prepare(
         `UPDATE chats SET starred = ?, archived = ?, project_id = ?, model_id = ?, system_prompt = ?,
-           temperature = ?, max_tokens = ?, context_length = ?, recall_enabled = ?, thinking = ? WHERE id = ?`,
+           temperature = ?, max_tokens = ?, context_length = ?, recall_enabled = ?, thinking = ?, web_search = ?
+         WHERE id = ?`,
       ).run(
         (patch.starred ?? chat.starred) ? 1 : 0,
         (patch.archived ?? chat.archived) ? 1 : 0,
@@ -279,6 +296,7 @@ export class ChatStore {
         settings.contextLength,
         settings.recallEnabled ? 1 : 0,
         thinkingColumn(settings.thinking),
+        this.#webSearchColumn(settings.webSearch),
         chatId,
       );
       if (typeof patch.title === 'string') {
@@ -509,6 +527,32 @@ export class ChatStore {
       )
       .all(JSON.stringify(ids)) as { source_seq: number }[];
     return new Set(rows.map((row) => row.source_seq));
+  }
+
+  /** Written before the query leaves, so a search is on record whether or not an answer comes back. */
+  addWebSearch(chatId: Id, messageId: Id, query: string): Id {
+    const id = randomUUID();
+    this.db()
+      .prepare('INSERT INTO web_searches (id, chat_id, message_id, query, sent_at) VALUES (?, ?, ?, ?, ?)')
+      .run(id, chatId, messageId, query, this.stamp());
+    return id;
+  }
+
+  finishWebSearch(searchId: Id, outcome: { results: WebSearchResult[]; error: string | null }): void {
+    this.db()
+      .prepare('UPDATE web_searches SET finished_at = ?, results = ?, error = ? WHERE id = ?')
+      .run(this.stamp(), JSON.stringify(outcome.results), outcome.error, searchId);
+  }
+
+  webSearches(messageId: Id): WebSearch[] {
+    const rows = this.db()
+      .prepare(
+        `SELECT w.id, w.query, w.finished_at, w.results, w.error, m.status AS message_status
+         FROM web_searches w JOIN messages m ON m.id = w.message_id
+         WHERE w.message_id = ? ORDER BY w.sent_at, w.id`,
+      )
+      .all(messageId) as WebSearchRow[];
+    return rows.map(toWebSearch);
   }
 
   /** On unlock: a reply that was being written when the app died ends as stopped, with what had been saved. */
@@ -794,7 +838,13 @@ export class ChatStore {
         }),
       ),
       savedMemories: memories.map(toMemoryItem),
+      webSearches: this.webSearches(row.id),
     };
+  }
+
+  // A store other than the vault's never turns it on, so a chat moved into the vault later starts without it.
+  #webSearchColumn(webSearch: boolean | undefined): number {
+    return this.kind === 'vault' && webSearch === true ? 1 : 0;
   }
 }
 
@@ -833,8 +883,20 @@ function toChat(row: ChatRow): Chat {
       contextLength: row.context_length,
       recallEnabled: row.recall_enabled === 1,
       thinking: row.thinking === null ? null : row.thinking === 1,
+      webSearch: row.web_search === 1,
     },
     activeLeafId: row.active_leaf_id,
+  };
+}
+
+function toWebSearch(row: WebSearchRow): WebSearch {
+  const answered = row.finished_at !== null;
+  return {
+    id: row.id,
+    query: row.query,
+    results: row.results ? (JSON.parse(row.results) as WebSearchResult[]) : [],
+    error: answered || row.message_status === 'streaming' ? row.error : 'The reply ended before an answer came back.',
+    pending: !answered && row.message_status === 'streaming',
   };
 }
 

@@ -39,6 +39,7 @@ const reply = (extra: Partial<Message> = {}): Message => ({
   stats: stats(),
   recall: [],
   savedMemories: [],
+  webSearches: [],
   ...extra,
 });
 
@@ -94,6 +95,12 @@ describe('replyNotes', () => {
       },
     ]);
     expect(replyNotes(reply({ stats: stats({ omittedMessages: 0 }) }), settings, true)).toEqual([]);
+  });
+
+  test('a reply written without the web search the chat asked for says why', () => {
+    expect(texts(reply({ stats: stats({ webSearchUnavailable: true }) }))).toEqual([
+      'Web search is on for this chat, but Model can’t use tools, so it answered without searching.',
+    ]);
   });
 
   test('a failure gives main’s reason as a sentence', () => {

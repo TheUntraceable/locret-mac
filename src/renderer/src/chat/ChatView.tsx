@@ -28,6 +28,7 @@ import { navigate } from '../state/ui';
 import { attachFiles } from './attach';
 import { ChatSettingsPopover } from './ChatSettingsPopover';
 import { Composer } from './Composer';
+import { effectiveSettings, newChatSettings, webSearchOn } from './chat-settings';
 import { INCOGNITO_NOTE, MessageList } from './MessageList';
 import { DeleteSealedDialog, SEALED_NOTE, SealDialog, SealedChatClosed, SealedPill, UnsealDialog } from './sealing';
 
@@ -36,6 +37,7 @@ export function ChatView({ chatId, projectId }: { chatId: Id | null; projectId: 
   const conversation = useStore(conversations, (state) => (chatId ? state[chatId] : undefined));
   const summary = useStore(chats, (state) => (chatId ? state.byId[chatId] : undefined));
   const pendingIncognito = useStore(incognito, (state) => state.pending);
+  const pendingSettings = useStore(newChatSettings, (state) => state);
   const inProject = chatId === null ? projectId : (conversation?.chat?.projectId ?? summary?.projectId ?? null);
   const project = useStore(projects, (state) => state.items.find((item) => item.id === inProject));
   const closedSeal = useStore(
@@ -55,6 +57,7 @@ export function ChatView({ chatId, projectId }: { chatId: Id | null; projectId: 
   const empty = chatId === null || (conversation?.status === 'ready' && conversation.messages.length === 0);
   const ghost = chatId === null ? pendingIncognito && !projectId : Boolean(chat?.incognito);
   const locked = Boolean(chat?.sealed);
+  const web = webSearchOn(effectiveSettings(chat, pendingSettings));
 
   if (chatId !== null && closedSeal) return <SealedChatClosed chatId={chatId} />;
 
@@ -121,7 +124,13 @@ export function ChatView({ chatId, projectId }: { chatId: Id | null; projectId: 
         <div className="flex flex-1 flex-col justify-center overflow-y-auto pb-[12vh]">
           <div className="mx-auto w-full max-w-[768px] px-6">
             <p className="mb-6 text-balance text-center font-serif text-[22px] text-fg-2 leading-8">
-              {ghost ? INCOGNITO_NOTE : locked ? SEALED_NOTE : 'Everything stays on this Mac.'}
+              {ghost
+                ? INCOGNITO_NOTE
+                : locked
+                  ? SEALED_NOTE
+                  : web
+                    ? 'Web search is on. The searches the model writes go to Exa; everything else stays on this Mac.'
+                    : 'Everything stays on this Mac.'}
             </p>
             <Composer chatId={chatId} chat={chat} />
           </div>

@@ -35,6 +35,7 @@ import {
   VOICE_FORMAT,
   VOICE_MODEL,
   type VoiceRecording,
+  type WebSearch,
 } from '../../../shared/types';
 import { encodeWav } from '../chat/wav';
 import { PASSAGES } from '../settings/voice-files';
@@ -117,6 +118,12 @@ function tone(seconds: number, wav: boolean): Uint8Array {
 const MEMORY_BYTES = 36 * 1024 ** 3;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 let idCounter = 0;
+const CANNED_PAGES = [
+  { title: 'Lisbon tram network: routes and timetables', url: 'https://example.com/lisbon/trams' },
+  { title: 'Weekend weather for Lisbon', url: 'https://example.org/weather/lisbon' },
+  { title: 'What changed in the latest release', url: 'https://example.net/blog/release-notes' },
+];
+
 const newId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${++idCounter}`;
 
 export async function installMock(params: URLSearchParams): Promise<void> {
@@ -411,6 +418,23 @@ export async function installMock(params: URLSearchParams): Promise<void> {
       emit('generation:recall', { ...run, sources });
     }
 
+    // As main does: only a vault chat with the switch on searches, and only titles and URLs are kept.
+    if (chat.settings.webSearch && !chat.incognito && !chat.sealed) {
+      const search: WebSearch = {
+        id: newId('web'),
+        query: userText.replace(/\s+/g, ' ').trim().slice(0, 80) || 'search',
+        results: [],
+        error: null,
+        pending: true,
+      };
+      message.webSearches = [search];
+      emit('generation:web-search', { ...run, search });
+      await sleep(900 * pace);
+      const done: WebSearch = { ...search, pending: false, results: CANNED_PAGES };
+      message.webSearches = [done];
+      emit('generation:web-search', { ...run, search: done });
+    }
+
     const emitDelta = (contentDelta: string, reasoningDelta: string) => {
       message.content += contentDelta;
       message.reasoning = reasoningDelta || message.reasoning ? (message.reasoning ?? '') + reasoningDelta : null;
@@ -521,6 +545,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
       stats: null,
       recall: [],
       savedMemories: [],
+      webSearches: [],
     };
     messages.set(assistant.id, assistant);
     chats.set(chat.id, { ...chat, activeLeafId: assistant.id });
@@ -553,6 +578,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
       stats: null,
       recall: [],
       savedMemories: [],
+      webSearches: [],
     };
     messages.set(user.id, user);
     return user;
@@ -1104,6 +1130,9 @@ export async function installMock(params: URLSearchParams): Promise<void> {
     },
     'chats:get': ({ chatId }) => requireChat(chatId),
     'chats:create': async ({ settings: chatSettings, incognito, sealed, projectId }) => {
+      if (chatSettings?.webSearch && (incognito || sealed)) {
+        throw new MockError('invalid-request', `A${sealed ? ' sealed' : 'n incognito'} chat can’t search the web`);
+      }
       if (projectId && incognito) throw new MockError('invalid-request', 'An incognito chat can’t be in a project');
       if (projectId && sealed) throw new MockError('invalid-request', 'A sealed chat can’t be in a project');
       if (projectId) requireProject(projectId);
@@ -1149,10 +1178,18 @@ export async function installMock(params: URLSearchParams): Promise<void> {
           );
         }
         if (patch.sealed) await askTouchId();
-        const moved: Chat = { ...chat, incognito: undefined, sealed: patch.sealed || undefined };
+        const moved: Chat = {
+          ...chat,
+          incognito: undefined,
+          sealed: patch.sealed || undefined,
+          settings: { ...chat.settings, webSearch: false },
+        };
         chats.set(chatId, moved);
         openSealedId = patch.sealed ? chatId : null;
         return moved;
+      }
+      if (patch.settings?.webSearch && (chat.incognito || chat.sealed || patch.incognito)) {
+        throw new MockError('invalid-request', 'An incognito or sealed chat can’t search the web');
       }
       if (chat.sealed && (patch.starred || patch.archived || patch.projectId)) {
         throw new MockError('invalid-request', 'A sealed chat can’t be starred, archived or in a project');
@@ -1174,7 +1211,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
         ...(patch.title !== undefined ? { title: patch.title, titleIsCustom: true } : {}),
         ...(patch.starred !== undefined ? { starred: patch.starred } : {}),
         ...(patch.archived !== undefined ? { archived: patch.archived } : {}),
-        settings: { ...chat.settings, ...patch.settings },
+        settings: { ...chat.settings, ...patch.settings, ...(patch.incognito ? { webSearch: false } : {}) },
       };
       chats.set(chatId, next);
       if (chat.activeLeafId !== null && !chat.incognito) {
@@ -1216,7 +1253,14 @@ export async function installMock(params: URLSearchParams): Promise<void> {
     'sealed:seal': async ({ chatId }) => {
       const chat = requireChat(chatId);
       await askTouchId();
-      const next: Chat = { ...chat, sealed: true, starred: false, archived: false, projectId: null };
+      const next: Chat = {
+        ...chat,
+        sealed: true,
+        starred: false,
+        archived: false,
+        projectId: null,
+        settings: { ...chat.settings, webSearch: false },
+      };
       chats.set(chatId, next);
       emit('sealed:changed', { chatId, change: 'created', chat: sealedOut(next) });
       emit('chats:changed', { chatId, change: 'deleted', chat: null });

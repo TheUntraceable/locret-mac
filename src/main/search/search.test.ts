@@ -35,6 +35,7 @@ describe('migration', () => {
     // Rewind the file to exactly what version 2 shipped: same tables, same chats columns, no search data.
     const raw = openRaw(h.vault.files.database, key);
     raw.exec(`
+      DROP TABLE web_searches; ALTER TABLE chats DROP COLUMN web_search;
       DROP TABLE chunks_fts; DROP TABLE chunk_vectors; DROP TABLE recalls; DROP TABLE memories; DROP TABLE chunks;
       ALTER TABLE chats DROP COLUMN thinking;
       DROP INDEX chats_project; ALTER TABLE chats DROP COLUMN project_id; DROP TABLE projects;

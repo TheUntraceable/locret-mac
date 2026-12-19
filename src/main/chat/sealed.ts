@@ -158,7 +158,10 @@ export class SealedChats {
       const { created_at, updated_at } = this.#vaultChat(chatId);
       db.transaction(() => {
         copyChat(vault, db, chatId);
-        db.prepare('UPDATE chats SET starred = 0, archived = 0, project_id = NULL WHERE id = ?').run(chatId);
+        // Unsealed later, it comes back to the vault searching nothing until the owner turns that on again.
+        db.prepare('UPDATE chats SET starred = 0, archived = 0, project_id = NULL, web_search = 0 WHERE id = ?').run(
+          chatId,
+        );
       })();
       const plain = db.serialize();
       let blob: { nonce: Buffer; ciphertext: Buffer };
@@ -398,21 +401,22 @@ function newestSeq(db: VaultDatabase): number {
 
 /**
  * One chat's rows between two databases at the same schema version: the chat, its messages oldest first
- * (`seq` is the target's to assign, and keeps siblings in order) and its attachments. Recall records,
- * chunks and vectors stay behind: they are the vault's index. The chat row names its active leaf before
- * that message exists, so foreign keys are checked when the caller's transaction commits.
+ * (`seq` is the target's to assign, and keeps siblings in order), its attachments and the record of its web
+ * searches. Recall records, chunks and vectors stay behind: they are the vault's index. The chat row names
+ * its active leaf before that message exists, so foreign keys are checked when the caller's transaction commits.
  */
 function copyChat(from: VaultDatabase, to: VaultDatabase, chatId: Id): void {
   to.pragma('defer_foreign_keys = ON');
   copyRows(from, to, 'chats', chatId, 'id', []);
   copyRows(from, to, 'messages', chatId, 'seq', ['seq']);
   copyRows(from, to, 'attachments', chatId, 'created_at, id', []);
+  copyRows(from, to, 'web_searches', chatId, 'sent_at, id', []);
 }
 
 function copyRows(
   from: VaultDatabase,
   to: VaultDatabase,
-  table: 'chats' | 'messages' | 'attachments',
+  table: 'chats' | 'messages' | 'attachments' | 'web_searches',
   chatId: Id,
   order: string,
   omit: string[],

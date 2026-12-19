@@ -3,6 +3,10 @@ import { request as httpsRequest } from 'node:https';
 import { AppError } from '../errors';
 
 export interface NetworkPolicy {
+  /** Who the owner knows this traffic goes to; errors name it. */
+  service: string;
+  /** Completes "Locret only …", for the error when a request or a redirect is refused. */
+  purpose: string;
   allows(url: URL): boolean;
 }
 
@@ -12,12 +16,21 @@ function isHostOrSubdomain(host: string, domain: string): boolean {
 
 /** Hugging Face and the CDN/storage hosts it redirects downloads to; HTTPS only, default port, no credentials. */
 export const HUGGING_FACE_ONLY: NetworkPolicy = {
+  service: 'Hugging Face',
+  purpose: 'downloads from Hugging Face',
   allows: (url) =>
     url.protocol === 'https:' &&
     url.port === '' &&
     url.username === '' &&
     url.password === '' &&
     (isHostOrSubdomain(url.hostname, 'huggingface.co') || isHostOrSubdomain(url.hostname, 'hf.co')),
+};
+
+/** Exa's hosted search endpoint and nothing else: not its other hosts, paths or ports, nor anything with a query. */
+export const EXA_SEARCH_ONLY: NetworkPolicy = {
+  service: 'Exa',
+  purpose: 'searches the web through Exa',
+  allows: (url) => url.href === 'https://mcp.exa.ai/mcp',
 };
 
 // Generic, so nothing about the person or the machine goes out with a request.
@@ -42,6 +55,8 @@ export interface OpenOptions {
   form?: Record<string, string>;
   json?: unknown;
   signal?: AbortSignal;
+  /** Resolve and connect over IPv4 only. */
+  family?: 4;
 }
 
 /**
@@ -56,7 +71,7 @@ export async function openUrl(url: string, options: OpenOptions): Promise<Incomi
   let bearer = options.bearer;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     if (!options.policy.allows(current)) {
-      throw new AppError('unavailable', `Locret only downloads from Hugging Face; refused ${current.host}`);
+      throw new AppError('unavailable', `Locret only ${options.policy.purpose}; refused ${current.host}`);
     }
     if (current.origin !== origin) bearer = undefined;
     const response = await send(current, options, bearer);
@@ -66,14 +81,14 @@ export async function openUrl(url: string, options: OpenOptions): Promise<Incomi
       response.resume();
       // A POST carries a device code or a refresh token; it is never replayed somewhere else.
       if (options.form || options.json !== undefined) {
-        throw new AppError('unavailable', 'Hugging Face sent a reply Locret could not read');
+        throw new AppError('unavailable', `${options.policy.service} sent a reply Locret could not read`);
       }
       current = new URL(location, current);
       continue;
     }
     return response;
   }
-  throw new AppError('unavailable', 'Hugging Face redirected too many times');
+  throw new AppError('unavailable', `${options.policy.service} redirected too many times`);
 }
 
 function send(url: URL, options: OpenOptions, bearer: string | undefined): Promise<IncomingMessage> {
@@ -90,37 +105,53 @@ function send(url: URL, options: OpenOptions, bearer: string | undefined): Promi
   }
   if (body !== null) headers['content-length'] = String(Buffer.byteLength(body));
   return new Promise((resolve, reject) => {
-    const req = request(url, { method: body === null ? 'GET' : 'POST', headers, signal: options.signal });
+    const req = request(url, {
+      method: body === null ? 'GET' : 'POST',
+      headers,
+      signal: options.signal,
+      ...(options.family ? { family: options.family } : {}),
+    });
     req.on('response', resolve);
-    req.on('error', (error: NodeJS.ErrnoException) => reject(networkError(error, options.signal)));
+    req.on('error', (error: NodeJS.ErrnoException) =>
+      reject(networkError(error, options.signal, options.policy.service)),
+    );
     req.setTimeout(30_000, () => req.destroy(Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' })));
     req.end(body ?? undefined);
   });
 }
 
-export function networkError(error: NodeJS.ErrnoException, signal?: AbortSignal): Error {
+export function networkError(
+  error: NodeJS.ErrnoException,
+  signal?: AbortSignal,
+  service = HUGGING_FACE_ONLY.service,
+): Error {
   if (signal?.aborted || error.name === 'AbortError') return new AppError('cancelled', 'Cancelled');
   if (error instanceof AppError) return error;
   if (error.code && OFFLINE_CODES.has(error.code)) {
-    return new AppError('unavailable', "Can't reach Hugging Face. Check your internet connection and try again.");
+    return new AppError('unavailable', `Can't reach ${service}. Check your internet connection and try again.`);
   }
   return error;
 }
 
 export async function readJson(response: IncomingMessage, limitBytes = 64 * 1024 * 1024): Promise<unknown> {
+  const text = await readText(response, limitBytes, HUGGING_FACE_ONLY.service);
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new AppError('unavailable', 'Hugging Face sent a reply Locret could not read');
+  }
+}
+
+export async function readText(response: IncomingMessage, limitBytes: number, service: string): Promise<string> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of response) {
     size += (chunk as Buffer).length;
     if (size > limitBytes) {
       response.destroy();
-      throw new AppError('unavailable', 'Hugging Face sent an unexpectedly large reply');
+      throw new AppError('unavailable', `${service} sent an unexpectedly large reply`);
     }
     chunks.push(chunk as Buffer);
   }
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
-  } catch {
-    throw new AppError('unavailable', 'Hugging Face sent a reply Locret could not read');
-  }
+  return Buffer.concat(chunks).toString('utf8');
 }

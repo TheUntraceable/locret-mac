@@ -4,6 +4,8 @@ import {
   BrainOff,
   Check,
   CornerDownRight,
+  Globe,
+  GlobeOff,
   Mic,
   Paperclip,
   SlidersHorizontal,
@@ -23,6 +25,7 @@ import { useStore } from '../lib/store';
 import { composerFocus } from '../shell/commands';
 import { chats, updateChat } from '../state/chats';
 import { sendMessage } from '../state/conversations';
+import { incognito } from '../state/incognito';
 import { generationFor, live, useGenerating } from '../state/live';
 import { loadInstalled, models, useChatModels } from '../state/models';
 import { replyQueue } from '../state/queue';
@@ -34,9 +37,11 @@ import {
   changeChatSettings,
   effectiveSettings,
   ensureChat,
+  newChatProject,
   newChatSettings,
   thinkingOn,
   useChosenModel,
+  webSearchOn,
 } from './chat-settings';
 import { ModelPicker } from './ModelPicker';
 import { cancelRecording, type RecordingState, recording } from './recorder';
@@ -61,6 +66,7 @@ export function Composer({ chatId, chat }: { chatId: Id | null; chat: Chat | nul
   const installedState = useStore(models, (state) => state.installed);
   const installed = useChatModels();
   const pending = useStore(newChatSettings, (state) => state);
+  const pendingIncognito = useStore(incognito, (state) => state.pending);
   const focusRequest = useStore(composerFocus, (n) => n);
   const field = useRef<HTMLTextAreaElement>(null);
 
@@ -186,6 +192,9 @@ export function Composer({ chatId, chat }: { chatId: Id | null; chat: Chat | nul
   }
 
   const thinking = thinkingOn(current);
+  const web = webSearchOn(current);
+  // An incognito or sealed chat never searches the web, so it is not offered the switch.
+  const local = chat ? Boolean(chat.incognito || chat.sealed) : pendingIncognito && !newChatProject();
 
   return (
     <div className="flex flex-col gap-2">
@@ -320,6 +329,17 @@ export function Composer({ chatId, chat }: { chatId: Id | null; chat: Chat | nul
               onClick={() => changeChatSettings(chat, { thinking: !thinking })}
             >
               {thinking ? <Brain {...ICON} /> : <BrainOff {...ICON} />}
+            </IconButton>
+          )}
+          {!local && (
+            <IconButton
+              label={web ? 'Web search is on' : 'Web search is off'}
+              size="sm"
+              aria-pressed={web}
+              active={web}
+              onClick={() => changeChatSettings(chat, { webSearch: !web })}
+            >
+              {web ? <Globe {...ICON} /> : <GlobeOff {...ICON} />}
             </IconButton>
           )}
           {recordingHere ? <RecordingStatus state={recordingHere} /> : <div className="flex-1" />}

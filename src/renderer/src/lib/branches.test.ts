@@ -18,6 +18,7 @@ function message(id: string, parentId: string | null, siblings: string[] = [id],
     stats: null,
     recall: [],
     savedMemories: [],
+    webSearches: [],
   } satisfies Message;
 }
 

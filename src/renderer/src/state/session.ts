@@ -1,7 +1,7 @@
 import { call, on } from '../ipc';
 import { applyChatChanged, chats, loadChatList } from './chats';
 import { activeGenerations, conversations } from './conversations';
-import { applyMemorySaved, applyRecall, finishReply, live, pushDelta, resumeReply } from './live';
+import { applyMemorySaved, applyRecall, applyWebSearch, finishReply, live, pushDelta, resumeReply } from './live';
 import {
   applyDownloadChanged,
   applyDownloadProgress,
@@ -37,6 +37,7 @@ export function subscribeToMain(): () => void {
     on('generation:delta', pushDelta),
     on('generation:recall', applyRecall),
     on('generation:memory-saved', applyMemorySaved),
+    on('generation:web-search', applyWebSearch),
     on('generation:finished', finishReply),
     // After finishReply, so the reply no longer counts as being written when the next message goes.
     on('generation:finished', ({ chatId, message }) => replyQueue.finished(chatId, message.status)),

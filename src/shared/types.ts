@@ -338,6 +338,11 @@ export interface ChatSettings {
   recallEnabled: boolean;
   /** Whether a model that can reason does so for this chat; null or absent means it does. */
   thinking?: boolean | null;
+  /**
+   * The model may search the web while replying in this chat: the searches it writes go to Exa. Absent or
+   * false means off; always off for an incognito or sealed chat.
+   */
+  webSearch?: boolean;
 }
 
 export interface Chat extends ChatSummary {
@@ -420,6 +425,8 @@ export interface MessageStats {
    * context. They are still in the chat. 0 or absent when the model saw everything.
    */
   omittedMessages?: number;
+  /** Web search was on for the chat, but the model could not call tools, so it replied without searching. */
+  webSearchUnavailable?: boolean;
 }
 
 export interface MessageSiblings {
@@ -446,6 +453,25 @@ export interface Message {
   recall: RecallSource[];
   /** Memories the model saved while writing this reply. */
   savedMemories: MemoryItem[];
+  /** The web searches the model ran for this reply, in the order they were sent. */
+  webSearches: WebSearch[];
+}
+
+/** A query the model sent to the web search service, and what came back. The pages' text is never kept. */
+export interface WebSearch {
+  id: Id;
+  query: string;
+  /** In the order the service ranked them; empty while out, after a failure, or when nothing was found. */
+  results: WebSearchResult[];
+  /** Why no results came back, for the owner; null while out and when the search worked. */
+  error: string | null;
+  /** Sent, and the reply is still waiting for it. */
+  pending: boolean;
+}
+
+export interface WebSearchResult {
+  title: string;
+  url: string;
 }
 
 /** A slice of the active path, oldest first. Long chats load from the end backwards. */
@@ -495,6 +521,14 @@ export interface GenerationMemorySaved {
   chatId: Id;
   messageId: Id;
   memory: MemoryItem;
+}
+
+/** Sent once as the search leaves, and again with its outcome. */
+export interface GenerationWebSearch {
+  generationId: Id;
+  chatId: Id;
+  messageId: Id;
+  search: WebSearch;
 }
 
 export interface GenerationFinished {

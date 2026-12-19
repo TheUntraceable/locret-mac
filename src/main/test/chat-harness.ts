@@ -33,6 +33,7 @@ import type { KeyAgreementProvider } from '../vault/key-provider';
 import { Recovery } from '../vault/recovery';
 import { softwareKeyProvider } from '../vault/software-key';
 import { Vault, vaultFiles } from '../vault/vault';
+import type { WebPage } from '../web/exa';
 
 export function modelRecord(id: Id, displayName: string, vision: boolean, audio = false): ModelRecord {
   return {
@@ -314,6 +315,40 @@ export class ScriptedRuntime implements ModelRuntime {
   }
 }
 
+/**
+ * Stands in for Exa. Each query waits for the test to answer it (`answer`/`fail`), or is answered at once with
+ * `auto` when that is set. An abort rejects it with 'cancelled', as the real client does, unless `ignoreAbort`.
+ */
+export class FakeWebSearch {
+  readonly queries: string[] = [];
+  /** Searches sent and not answered yet, oldest first. */
+  readonly waiting: { query: string; resolve: (pages: WebPage[]) => void; reject: (error: Error) => void }[] = [];
+  auto: WebPage[] | null = null;
+  ignoreAbort = false;
+  /** Runs as a search is sent, before anything is answered. */
+  onSearch: ((query: string) => void) | null = null;
+
+  readonly search = (query: string, signal: AbortSignal): Promise<WebPage[]> => {
+    this.queries.push(query);
+    this.onSearch?.(query);
+    if (this.auto) return Promise.resolve(this.auto);
+    return new Promise((resolve, reject) => {
+      this.waiting.push({ query, resolve, reject });
+      if (!this.ignoreAbort) {
+        signal.addEventListener('abort', () => reject(new AppError('cancelled', 'Cancelled')), { once: true });
+      }
+    });
+  };
+
+  answer(pages: WebPage[]): void {
+    this.waiting.shift()?.resolve(pages);
+  }
+
+  fail(error: Error): void {
+    this.waiting.shift()?.reject(error);
+  }
+}
+
 const trustedFrame = {} as WebFrameMain;
 
 /** The real image and audio helpers, as `bun run build:native` leaves them. */
@@ -428,6 +463,7 @@ export async function chatHarness(
   );
   /** What the generation code reported of each reply's progress. */
   const phases: ReplyProgress[] = [];
+  const web = new FakeWebSearch();
   const generations = new Generations({
     store,
     incognito,
@@ -443,6 +479,7 @@ export async function chatHarness(
     },
     search,
     memories,
+    searchWeb: web.search,
     deltaIntervalMs: options.deltaIntervalMs ?? 20,
     saveIntervalMs: options.saveIntervalMs ?? 100,
     recallWaitMs: options.recallWaitMs ?? 500,
@@ -560,6 +597,7 @@ export async function chatHarness(
     paths,
     search,
     memories,
+    web,
     embedder,
     indexed,
     generations,

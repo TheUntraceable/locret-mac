@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import { LOCAL_ONLY } from '../test/fake-hf';
-import { HUGGING_FACE_ONLY, openUrl } from './net';
+import { EXA_SEARCH_ONLY, HUGGING_FACE_ONLY, networkError, openUrl } from './net';
 
 describe('HUGGING_FACE_ONLY', () => {
   it.each([
@@ -25,8 +25,46 @@ describe('HUGGING_FACE_ONLY', () => {
     'https://github.com/x',
     'https://s3.amazonaws.com/x',
     'https://127.0.0.1/x',
+    'https://mcp.exa.ai/mcp',
   ])('refuses %s', (url) => {
     expect(HUGGING_FACE_ONLY.allows(new URL(url))).toBe(false);
+  });
+});
+
+describe('EXA_SEARCH_ONLY', () => {
+  it.each(['https://mcp.exa.ai/mcp', 'https://MCP.EXA.AI:443/mcp'])('allows %s', (url) => {
+    expect(EXA_SEARCH_ONLY.allows(new URL(url))).toBe(true);
+  });
+
+  it.each([
+    'http://mcp.exa.ai/mcp',
+    'https://mcp.exa.ai:8443/mcp',
+    'https://user:pass@mcp.exa.ai/mcp',
+    'https://mcp.exa.ai/mcp?q=1',
+    'https://mcp.exa.ai/mcp?',
+    'https://mcp.exa.ai/mcp#x',
+    'https://mcp.exa.ai/mcp/',
+    'https://mcp.exa.ai/',
+    'https://mcp.exa.ai/other',
+    'https://mcp.exa.ai./mcp',
+    'https://exa.ai/mcp',
+    'https://api.exa.ai/mcp',
+    'https://x.mcp.exa.ai/mcp',
+    'https://mcp.exa.ai.evil.com/mcp',
+    'https://huggingface.co/mcp',
+    'https://127.0.0.1/mcp',
+  ])('refuses %s', (url) => {
+    expect(EXA_SEARCH_ONLY.allows(new URL(url))).toBe(false);
+  });
+
+  it('names its own service in errors, while Hugging Face callers see what they always did', () => {
+    const offline = Object.assign(new Error('getaddrinfo ENOTFOUND'), { code: 'ENOTFOUND' });
+    expect(networkError(offline).message).toBe(
+      "Can't reach Hugging Face. Check your internet connection and try again.",
+    );
+    expect(networkError(offline, undefined, EXA_SEARCH_ONLY.service).message).toBe(
+      "Can't reach Exa. Check your internet connection and try again.",
+    );
   });
 });
 
@@ -77,8 +115,21 @@ describe('openUrl', () => {
 
   it('refuses the first request too, not only redirects', async () => {
     await expect(openUrl('https://example.com/', { policy: HUGGING_FACE_ONLY })).rejects.toMatchObject({
-      message: expect.stringContaining('refused example.com'),
+      message: 'Locret only downloads from Hugging Face; refused example.com',
     });
+    await expect(openUrl('https://huggingface.co/', { policy: EXA_SEARCH_ONLY })).rejects.toMatchObject({
+      message: 'Locret only searches the web through Exa; refused huggingface.co',
+    });
+  });
+
+  it('connects over IPv4 only when asked', async () => {
+    const origin = await listen((_req, res) => res.end('ok'));
+    const named = origin.replace('127.0.0.1', 'localhost');
+    const anyHost = { ...LOCAL_ONLY, allows: () => true };
+    const response = await openUrl(`${named}/`, { policy: anyHost, family: 4 });
+    expect(response.statusCode).toBe(200);
+    response.resume();
+    expect(response.socket.remoteFamily).toBe('IPv4');
   });
 
   it('sends the token only to the origin it started at, never across a redirect, even back again', async () => {

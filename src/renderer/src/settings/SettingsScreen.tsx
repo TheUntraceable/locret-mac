@@ -588,7 +588,7 @@ const passages = (n: number) => `${formatCount(n)} ${n === 1 ? 'passage' : 'pass
 const FACTS: [string, string][] = [
   ['Encryption', 'AES-256, whole database'],
   ['Key', 'Secure Enclave, Touch ID or Mac password'],
-  ['Network', 'Hugging Face downloads only'],
+  ['Network', 'Hugging Face downloads, and web search only in chats where you turn it on'],
 ];
 
 function Vault() {
@@ -1061,7 +1061,8 @@ function About() {
         <Fact label="Locret" value={`Version ${version}`} />
       </div>
       <p className="mt-4 text-muted text-sm leading-5">
-        No accounts, no telemetry, no cloud. Models run on this Mac, and your chats never leave it.
+        No accounts, no telemetry, no cloud. Models run on this Mac, and your chats never leave it, except the searches
+        the model writes in a chat where you turn on web search.
       </p>
     </>
   );

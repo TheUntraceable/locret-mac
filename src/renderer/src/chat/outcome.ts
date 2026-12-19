@@ -43,6 +43,15 @@ export function replyNotes(message: Message, settings: ChatSettings, canThink: b
     notes.push({ tone: 'muted', text, retry: true, thinkingOff: offerThinkingOff });
   }
 
+  if (message.stats?.webSearchUnavailable) {
+    notes.push({
+      tone: 'muted',
+      text: `Web search is on for this chat, but ${message.stats.modelName} can’t use tools, so it answered without searching.`,
+      retry: false,
+      thinkingOff: false,
+    });
+  }
+
   const omitted = message.stats?.omittedMessages ?? 0;
   if (omitted > 0) {
     notes.push({

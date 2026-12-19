@@ -165,6 +165,7 @@ function thread(chatId: Id, endsAt: number, turns: Turn[], prefix = chatId): See
       stats: null,
       recall: [],
       savedMemories: [],
+      webSearches: [],
     };
     at += MINUTE;
     const assistant: SeedMessage = {
@@ -185,6 +186,7 @@ function thread(chatId: Id, endsAt: number, turns: Turn[], prefix = chatId): See
       ),
       recall: [],
       savedMemories: [],
+      webSearches: [],
     };
     at += 3 * MINUTE;
     messages.push(user, assistant);
@@ -387,6 +389,7 @@ function branchThread(): SeedMessage[] {
     stats: null,
     recall: [],
     savedMemories: [],
+    webSearches: [],
   }));
   const replies = [
     {
@@ -412,6 +415,7 @@ function branchThread(): SeedMessage[] {
     stats: stats(reply.model, 140),
     recall: [],
     savedMemories: [],
+    webSearches: [],
   }));
   const earlier: SeedMessage = {
     id: 'chat-branches-edit0-reply',
@@ -427,6 +431,7 @@ function branchThread(): SeedMessage[] {
     stats: stats(MODELS.qwen, 20),
     recall: [],
     savedMemories: [],
+    webSearches: [],
   };
   return [...base, ...users, earlier, ...assistants];
 }

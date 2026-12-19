@@ -14,11 +14,13 @@ import type {
 import { AppError } from '../errors';
 import { hearsAudio, type ModelRecord, seesImages } from '../models/registry';
 import { DEFAULT_CONTEXT_LENGTH } from '../runtime/llama-runtime';
-import type { ChatMessage, ChatStats, ModelRuntime, ToolCall } from '../runtime/types';
+import type { ChatMessage, ChatStats, ModelRuntime, ToolCall, ToolDefinition } from '../runtime/types';
 import { MEMORY_BUDGET_CHARS, type MemoryStore, SAVE_MEMORY_TOOL } from '../search/memories';
 import type { SearchIndex } from '../search/search-index';
+import type { SearchWeb, WebPage } from '../web/exa';
+import { MAX_QUERY_CHARS, MAX_WEB_SEARCHES, searchQuery, WEB_SEARCH_TOOL } from '../web/tool';
 import type { IncognitoChats } from './incognito';
-import { buildPrompt, type Prompt } from './prompt';
+import { buildPrompt, fitWebResults, type Prompt } from './prompt';
 import type { SealedChats } from './sealed';
 import type { ChatStore, NewRecall } from './store';
 
@@ -36,6 +38,8 @@ export interface GenerationOptions {
   emit: <E extends EventChannel>(event: E, payload: EventMap[E]) => void;
   search: SearchIndex;
   memories: MemoryStore;
+  /** Reached only from a vault chat whose owner turned web search on, with a model that can call tools. */
+  searchWeb: SearchWeb;
   /** How replies are to be worded while they are read aloud; empty when they are not. */
   manner?: () => string;
   /** A chat is being deleted or closed: whatever else is being done with its text must end too. */
@@ -98,6 +102,10 @@ interface Running {
   /** The last request's stats; `earlier` holds those of requests that ended in tool calls. */
   stats: ChatStats | null;
   earlier: ChatStats[];
+  /** Set when web search is offered: the most tokens a request may take with results in it, and searches sent. */
+  web: { limit: number; sent: number } | null;
+  /** Web search is on for the chat, but the model cannot call tools. */
+  webUnavailable: boolean;
 }
 
 interface UserTurn {
@@ -122,6 +130,13 @@ function mayBeEmptyThink(text: string): boolean {
 }
 
 const DEFAULT_REPLY_RESERVE = 4096;
+/** Room for web search results across one reply: at most this, and never over a quarter of the context. */
+const WEB_RESULTS_TOKENS = 4096;
+/**
+ * Tool definitions reach the model through its chat template, which countTokens does not apply to them: their
+ * JSON is counted as text, and this much more is allowed for the template's own words around it.
+ */
+const TOOL_FRAMING_TOKENS = 256;
 /** Requests per reply: tool calls get answered at most twice before the model must reply in words. */
 const MAX_ROUNDS = 3;
 const MAX_CALLS_PER_ROUND = 3;
@@ -382,6 +397,8 @@ export class Generations {
       omitted: 0,
       stats: null,
       earlier: [],
+      web: null,
+      webUnavailable: false,
     };
     this.#running = running;
     this.options.onPhase?.({ phase: 'started', private: store.kind !== 'vault' });
@@ -427,6 +444,21 @@ export class Generations {
       if (!capabilities.audio && has('audio')) {
         throw new AppError('invalid-request', `${running.model.displayName} cannot hear audio in this conversation`);
       }
+      // Only a vault chat searches, whatever a setting read from another store says.
+      const webOn = store.kind === 'vault' && running.settings.webSearch === true;
+      running.webUnavailable = webOn && !capabilities.tools;
+      const tools: ToolDefinition[] =
+        capabilities.tools && store.kind === 'vault' ? [SAVE_MEMORY_TOOL, ...(webOn ? [WEB_SEARCH_TOOL] : [])] : [];
+      const reserve = replyReserve(capabilities.contextLength, running.settings.maxTokens);
+      let webRoom = 0;
+      if (tools.includes(WEB_SEARCH_TOOL)) {
+        const toolTokens =
+          (await runtime.countTokens([{ role: 'system', content: JSON.stringify(tools) }])).tokens +
+          TOOL_FRAMING_TOKENS;
+        if (this.#over(running)) return;
+        webRoom = toolTokens + Math.min(WEB_RESULTS_TOKENS, Math.floor(capabilities.contextLength / 4));
+        running.web = { limit: capabilities.contextLength - reserve - toolTokens, sent: 0 };
+      }
       const { vector, recall } = await context;
       if (this.#over(running)) return;
       // A sealed chat reads them but has no query vector: its text never reaches the embedding model.
@@ -449,7 +481,8 @@ export class Generations {
           async (messages) => (await runtime.countTokens(messages)).tokens,
           {
             contextLength: capabilities.contextLength,
-            reserve: replyReserve(capabilities.contextLength, running.settings.maxTokens),
+            reserve,
+            ...(webRoom > 0 ? { webSearch: webRoom } : {}),
           },
         );
       let shown = recall;
@@ -481,8 +514,13 @@ export class Generations {
       }
 
       running.requestAt = performance.now();
-      await this.#converse(running, prompt.messages, capabilities.tools && store.kind === 'vault');
+      await this.#converse(running, prompt.messages, tools);
       if (this.#over(running)) return;
+      // Stopped while a tool call was out: no request was streaming to end as stopped.
+      if (running.stats === null && running.abort.signal.aborted) {
+        this.#finish(running, 'stopped', null);
+        return;
+      }
       const stopReason = running.stats?.stopReason;
       if (!stopReason) throw new AppError('unavailable', 'The model server ended the reply without finishing it');
       if (stopReason === 'tool-calls' && !running.content.trim()) {
@@ -542,10 +580,10 @@ export class Generations {
   }
 
   /**
-   * Streams the reply. When the model calls save_memory, the call is carried out and answered and the
-   * model continues, at most MAX_ROUNDS requests in all; the text of every request is one reply.
+   * Streams the reply. When the model calls a tool, the call is carried out and answered and the model
+   * continues, at most MAX_ROUNDS requests in all; the text of every request is one reply.
    */
-  async #converse(running: Running, messages: ChatMessage[], tools: boolean): Promise<void> {
+  async #converse(running: Running, messages: ChatMessage[], tools: ToolDefinition[]): Promise<void> {
     const { runtime } = this.options;
     let history = messages;
     for (let round = 1; ; round++) {
@@ -567,7 +605,7 @@ export class Generations {
         messages: history,
         temperature: running.settings.temperature ?? undefined,
         maxTokens: running.settings.maxTokens ?? undefined,
-        ...(tools ? { tools: [SAVE_MEMORY_TOOL] } : {}),
+        ...(tools.length > 0 ? { tools } : {}),
         reasoning: running.settings.thinking !== false,
         signal: running.abort.signal,
       })) {
@@ -596,26 +634,40 @@ export class Generations {
       if (this.#over(running) || stats?.stopReason !== 'tool-calls' || round >= MAX_ROUNDS) return;
       running.earlier.push(stats);
       const calls = stats.toolCalls.map((call, index) => ({ ...call, id: call.id || `call-${round}-${index}` }));
-      history = [
+      const answered: ChatMessage[] = [
         ...history,
         { role: 'assistant', content, ...(reasoning ? { reasoning } : {}), toolCalls: calls },
-        ...calls.map(
-          (call, index): ChatMessage => ({
-            role: 'tool',
-            toolCallId: call.id,
-            content:
-              index < MAX_CALLS_PER_ROUND
-                ? this.#toolCall(running, call)
-                : `Not run: at most ${MAX_CALLS_PER_ROUND} tool calls at a time.`,
-          }),
-        ),
       ];
+      for (const [index, call] of calls.entries()) {
+        const result =
+          index < MAX_CALLS_PER_ROUND
+            ? await this.#toolCall(running, call, tools, answered)
+            : `Not run: at most ${MAX_CALLS_PER_ROUND} tool calls at a time.`;
+        if (this.#over(running)) return;
+        answered.push({ role: 'tool', toolCallId: call.id, content: result });
+      }
+      history = answered;
+      if (running.abort.signal.aborted) {
+        running.stats = null;
+        return;
+      }
     }
   }
 
-  #toolCall(running: Running, call: ToolCall): string {
+  /** `history` is the request so far, ending with this round's tool calls and the answers given to them. */
+  async #toolCall(running: Running, call: ToolCall, tools: ToolDefinition[], history: ChatMessage[]): Promise<string> {
+    // `web` is set exactly when the tool was offered.
+    const { web } = running;
+    if (call.name === WEB_SEARCH_TOOL.name && web) return this.#webSearch(running, web, call, history);
     if (call.name !== SAVE_MEMORY_TOOL.name) {
-      return `There is no tool named "${call.name}". The only tool is ${SAVE_MEMORY_TOOL.name}.`;
+      const names = tools.map((tool) => tool.name);
+      const offered =
+        names.length === 0
+          ? 'There are no tools.'
+          : names.length === 1
+            ? `The only tool is ${names[0]}.`
+            : `The tools are ${names.join(' and ')}.`;
+      return `There is no tool named "${call.name}". ${offered}`;
     }
     const outcome = this.options.memories.saveFromTool(
       call.arguments,
@@ -631,6 +683,63 @@ export class Generations {
       });
     }
     return outcome.result;
+  }
+
+  /**
+   * Records the query, then sends it: the row is written before anything leaves, so what was sent is on record
+   * even if the vault locks before the answer, after which nothing more is written. The pages are cut to the
+   * room set aside when the prompt was built; only their titles and URLs are stored.
+   */
+  async #webSearch(
+    running: Running,
+    web: NonNullable<Running['web']>,
+    call: ToolCall,
+    history: ChatMessage[],
+  ): Promise<string> {
+    const { store } = running;
+    const query = searchQuery(call.arguments);
+    if (query === null) return `Not run: the query must be text of 1 to ${MAX_QUERY_CHARS} characters.`;
+    if (web.sent >= MAX_WEB_SEARCHES) {
+      return `Not run: at most ${MAX_WEB_SEARCHES} web searches per reply. Answer now with what you have.`;
+    }
+    web.sent++;
+    const searchId = store.addWebSearch(running.chatId, running.messageId, query);
+    this.#emitWebSearch(running, searchId);
+    let pages: WebPage[];
+    try {
+      pages = await this.options.searchWeb(query, running.abort.signal);
+    } catch (error) {
+      if (this.#over(running)) return '';
+      const reason = running.abort.signal.aborted
+        ? 'Stopped before the results came back.'
+        : error instanceof AppError
+          ? error.message
+          : 'The web search failed.';
+      store.finishWebSearch(searchId, { results: [], error: reason });
+      this.#emitWebSearch(running, searchId);
+      return `The web search failed: ${reason} Answer with what you know, and tell the user the search did not work.`;
+    }
+    if (this.#over(running)) return '';
+    store.finishWebSearch(searchId, { results: pages.map(({ title, url }) => ({ title, url })), error: null });
+    this.#emitWebSearch(running, searchId);
+    const { runtime } = this.options;
+    return fitWebResults(
+      { query, fetchedAt: new Date(), pages },
+      async (text) =>
+        (await runtime.countTokens([...history, { role: 'tool', toolCallId: call.id, content: text }])).tokens,
+      web.limit,
+    );
+  }
+
+  #emitWebSearch(running: Running, searchId: Id): void {
+    const search = running.store.webSearches(running.messageId).find((item) => item.id === searchId);
+    if (!search) return;
+    this.options.emit('generation:web-search', {
+      generationId: running.id,
+      chatId: running.chatId,
+      messageId: running.messageId,
+      search,
+    });
   }
 
   /** Uses the loaded model when it is the one needed, else loads it; the UI follows along through models:runtime. */
@@ -791,6 +900,7 @@ export class Generations {
             ? 'stopped'
             : 'error',
       omittedMessages: running.omitted,
+      ...(running.webUnavailable ? { webSearchUnavailable: true } : {}),
     };
   }
 

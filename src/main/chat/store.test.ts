@@ -27,8 +27,8 @@ describe('schema migration', () => {
     v1.close();
 
     const db = openVaultDatabase(path, key, { create: false });
-    expect(SCHEMA_VERSION).toBe(7);
-    expect(db.pragma('user_version', { simple: true })).toBe(7);
+    expect(SCHEMA_VERSION).toBe(8);
+    expect(db.pragma('user_version', { simple: true })).toBe(8);
     expect(db.prepare("SELECT value FROM meta WHERE key = 'created_at'").get()).toEqual({ value: '1796000000000' });
     const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all();
     expect(tables.map((table) => (table as { name: string }).name)).toEqual([
@@ -48,6 +48,7 @@ describe('schema migration', () => {
       'recalls',
       'sealed_chats',
       'voice_recordings',
+      'web_searches',
     ]);
     expect(db.pragma('foreign_key_check')).toEqual([]);
 
@@ -72,9 +73,47 @@ describe('schema migration', () => {
     db.close();
 
     const again = openVaultDatabase(path, key, { create: false });
-    expect(again.pragma('user_version', { simple: true })).toBe(7);
+    expect(again.pragma('user_version', { simple: true })).toBe(8);
     expect(again.prepare('SELECT count(*) AS n FROM messages').get()).toEqual({ n: 1 });
     again.close();
+  });
+});
+
+describe('migration to web search', () => {
+  it('adds the switch off to every chat in a version-7 vault, and the record of searches, losing nothing', async () => {
+    const h = await chatHarness(tempDir());
+    const chat = await h.chatWith(['Hello there']);
+    const key = h.vault.withMasterKey((masterKey) => Buffer.from(masterKey));
+    h.vault.lock();
+    const raw = new Database(h.vault.files.database);
+    raw.pragma("cipher = 'sqlcipher'");
+    raw.pragma('legacy = 4');
+    raw.key(Buffer.concat([Buffer.from('raw:bin:'), key]));
+    raw.exec('DROP TABLE web_searches; ALTER TABLE chats DROP COLUMN web_search;');
+    raw.pragma('user_version = 7');
+    const shipped = new Database(':memory:');
+    for (const step of MIGRATIONS.slice(0, 7)) step(shipped);
+    const shape = (db: Database.Database) => ({
+      tables: db.prepare("SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name").all(),
+      chats: db.pragma('table_info(chats)'),
+    });
+    expect(shape(raw)).toEqual(shape(shipped));
+    const before = raw.prepare('SELECT * FROM chats').all();
+    const messages = raw.prepare('SELECT * FROM messages ORDER BY seq').all();
+    raw.close();
+
+    await h.vault.unlock();
+    const db = h.vault.database;
+    expect(db.pragma('user_version', { simple: true })).toBe(8);
+    expect(db.prepare('SELECT * FROM chats').all()).toEqual(
+      (before as object[]).map((row) => ({ ...row, web_search: 0 })),
+    );
+    expect(db.prepare('SELECT * FROM messages ORDER BY seq').all()).toEqual(messages);
+    expect(db.prepare('SELECT count(*) AS n FROM web_searches').get()).toEqual({ n: 0 });
+    expect(db.pragma('foreign_key_check')).toEqual([]);
+    expect((await h.call('chats:get', { chatId: chat.id })).settings.webSearch).toBe(false);
+    const path = await h.call('messages:path', { chatId: chat.id });
+    expect(path.messages.map((message) => message.webSearches)).toEqual([[], []]);
   });
 });
 

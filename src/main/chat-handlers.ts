@@ -34,6 +34,8 @@ const INCOGNITO_PROJECT = 'An incognito chat can’t be in a project';
 const SEALED_PROJECT = 'A sealed chat can’t be in a project';
 const SEALED_LISTED = 'A sealed chat can’t be starred or archived';
 const BOTH = 'A chat can’t be both incognito and sealed';
+const INCOGNITO_WEB = 'An incognito chat can’t search the web';
+const SEALED_WEB = 'A sealed chat can’t search the web';
 const FILTERS: readonly ChatListFilter[] = ['recents', 'starred', 'archived'];
 
 export function registerChatHandlers(router: IpcRouter, services: ChatServices): void {
@@ -79,6 +81,8 @@ export function registerChatHandlers(router: IpcRouter, services: ChatServices):
       // was off recalls once it is back on.
       recallEnabled: true,
       thinking: null,
+      // The network is reached only from a chat the owner turned this on for.
+      webSearch: false,
       ...patch,
     };
     const projectId = optional(request, 'projectId', (value) => string(value, 'projectId', MAX_ID));
@@ -88,6 +92,7 @@ export function registerChatHandlers(router: IpcRouter, services: ChatServices):
     if (projectId !== undefined && (wantsIncognito || wantsSealed)) {
       throw invalid(wantsSealed ? SEALED_PROJECT : INCOGNITO_PROJECT);
     }
+    if (settings.webSearch && (wantsIncognito || wantsSealed)) throw invalid(wantsSealed ? SEALED_WEB : INCOGNITO_WEB);
     if (projectId !== undefined) store.getProject(projectId);
     // Starting any new chat leaves the sealed one that was open.
     sealed.close();
@@ -126,6 +131,7 @@ export function registerChatHandlers(router: IpcRouter, services: ChatServices):
     if (kind === 'incognito' && inProject) throw invalid(INCOGNITO_PROJECT);
     if (kind === 'sealed' && inProject) throw invalid(SEALED_PROJECT);
     if (kind === 'sealed' && (starred || archived)) throw invalid(SEALED_LISTED);
+    if (settings?.webSearch && kind !== 'vault') throw invalid(kind === 'sealed' ? SEALED_WEB : INCOGNITO_WEB);
     if (projectId) store.getProject(projectId);
     if (kind !== target.kind) {
       if (before.activeLeafId !== null) {
@@ -391,6 +397,7 @@ function chatSettings(value: unknown, registry: Pick<ModelRegistry, 'get'>): Par
     'contextLength',
     'recallEnabled',
     'thinking',
+    'webSearch',
   ];
   for (const key of Object.keys(value)) {
     if (!known.includes(key as keyof ChatSettings)) throw invalid(`Unknown chat setting ${key}`);
@@ -421,6 +428,8 @@ function chatSettings(value: unknown, registry: Pick<ModelRegistry, 'get'>): Par
   if (recall !== undefined) settings.recallEnabled = recall;
   const thinking = optional(value, 'thinking', (raw) => nullable(raw, () => boolean(raw, 'thinking')));
   if (thinking !== undefined) settings.thinking = thinking;
+  const webSearch = optional(value, 'webSearch', (raw) => boolean(raw, 'webSearch'));
+  if (webSearch !== undefined) settings.webSearch = webSearch;
   return settings;
 }
 

@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Copy,
   Gauge,
+  Globe,
   History,
   LoaderCircle,
   Pencil,
@@ -15,7 +16,7 @@ import {
   Volume2,
 } from 'lucide-react';
 import { memo, useState } from 'react';
-import type { Id, MemoryItem, Message, RecallSource } from '../../../shared/types';
+import type { Id, MemoryItem, Message, RecallSource, WebSearch } from '../../../shared/types';
 import { Button, IconButton } from '../components/ui/button';
 import { ICON_SM } from '../components/ui/icon';
 import { MenuContent, MenuGroup, MenuItem, MenuRoot, MenuTrigger } from '../components/ui/menu';
@@ -31,6 +32,7 @@ import { thinkingTimes, useLiveReply } from '../state/live';
 import { models, useChatModels } from '../state/models';
 import { readAloud, speech, stopSpeech, useCanSpeak } from '../state/speech';
 import { openChat } from '../state/ui';
+import { TypesetLink } from '../typeset/link';
 import { Markdown } from '../typeset/markdown';
 import { MessageAttachments } from './attachments';
 import { DEFAULT_CHAT_SETTINGS, useChosenModel } from './chat-settings';
@@ -97,6 +99,9 @@ function AssistantMessage({ message, latest }: MessageProps) {
           ms={streaming ? null : thoughtMs(message, thinkingTimes.get(message.id))}
         />
       )}
+      {message.webSearches.map((search) => (
+        <WebSearchChip key={search.id} search={search} />
+      ))}
       {answering && (
         <div className="selectable font-serif text-fg text-prose leading-(--text-prose--line-height)">
           <Markdown markdown={content} />
@@ -359,6 +364,58 @@ function RecallChip({ sources }: { sources: RecallSource[] }) {
             <span className="block truncate font-medium text-fg text-sm">{source.chatTitle}</span>
             <span className="mt-0.5 line-clamp-2 block text-muted text-sm">{source.snippet}</span>
           </button>
+        ))}
+      </PopoverContent>
+    </PopoverRoot>
+  );
+}
+
+/** What left the Mac for this reply: the query, word for word, and what came back. Pages are shown, never opened. */
+function WebSearchChip({ search }: { search: WebSearch }) {
+  const query = `“${search.query}”`;
+  if (search.pending || search.error || search.results.length === 0) {
+    return (
+      <div className="mb-2 flex min-h-7 items-start gap-1.5 py-1 text-sm">
+        {search.pending ? (
+          <LoaderCircle {...ICON_SM} className="mt-[3px] shrink-0 animate-spin text-faint" />
+        ) : (
+          <Globe {...ICON_SM} className="mt-[3px] shrink-0 text-faint" />
+        )}
+        <span className="selectable min-w-0 break-words text-muted">
+          {search.pending
+            ? `Searching the web for ${query}…`
+            : search.error
+              ? `Searched the web for ${query}. ${search.error}`
+              : `Searched the web for ${query}. Nothing was found.`}
+        </span>
+      </div>
+    );
+  }
+  const count = search.results.length;
+  return (
+    <PopoverRoot>
+      <PopoverTrigger className="-ml-1 mb-2 flex h-7 max-w-full items-center gap-1.5 rounded-control px-1.5 text-muted text-sm hover:bg-surface hover:text-fg data-popup-open:bg-surface data-popup-open:text-fg">
+        <Globe {...ICON_SM} className="shrink-0" />
+        <span className="truncate">
+          Searched the web for {query} · {count} {count === 1 ? 'page' : 'pages'}
+        </span>
+      </PopoverTrigger>
+      <PopoverContent className="w-96 py-1" label="Web search results">
+        <p className="selectable px-3 pt-2 pb-1.5 text-faint text-xs">
+          Locret sent {query} to Exa, and gave the model these pages’ text for this reply.
+        </p>
+        {search.results.map((result) => (
+          <div key={result.url} className="mx-1 rounded-[7px] px-2 py-2">
+            <span className="selectable block truncate font-medium text-fg text-sm">{result.title}</span>
+            <span className="mt-0.5 block truncate text-muted text-sm">
+              <TypesetLink
+                href={result.url}
+                className="underline decoration-border-strong underline-offset-2 hover:text-fg"
+              >
+                {result.url}
+              </TypesetLink>
+            </span>
+          </div>
         ))}
       </PopoverContent>
     </PopoverRoot>

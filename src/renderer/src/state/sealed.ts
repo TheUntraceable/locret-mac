@@ -1,6 +1,6 @@
 import type { Chat, Id, SealedChatChanged, SealedChatSummary } from '../../../shared/types';
 import { setAttachProblem } from '../chat/attach';
-import { newChatSettings } from '../chat/chat-settings';
+import { newChatSettings, withoutWebSearch } from '../chat/chat-settings';
 import { toast } from '../components/ui/toast';
 import { call, errorCode, errorMessage } from '../ipc';
 import { drafts, NEW_CHAT_DRAFT } from '../lib/drafts';
@@ -198,7 +198,7 @@ export async function setSealed(chat: Chat | null, on: boolean) {
   try {
     const made = chat
       ? await call('chats:update', { chatId: chat.id, patch: { sealed: true } })
-      : await call('chats:create', { settings: newChatSettings.get(), sealed: true });
+      : await call('chats:create', { settings: withoutWebSearch(newChatSettings.get()), sealed: true });
     incognito.set((state) => ({ ...state, pending: false, chatId: chat?.incognito ? null : state.chatId }));
     held(made);
     conversations.set((state) => {

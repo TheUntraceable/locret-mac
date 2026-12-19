@@ -70,7 +70,7 @@ describe('migration to projects', () => {
     raw.pragma('legacy = 4');
     raw.key(Buffer.concat([Buffer.from('raw:bin:'), key]));
     raw.exec(
-      'DROP TABLE voice_recordings; DROP TABLE sealed_chats; DROP INDEX chats_project; ALTER TABLE chats DROP COLUMN project_id; DROP TABLE projects;',
+      'DROP TABLE web_searches; ALTER TABLE chats DROP COLUMN web_search; DROP TABLE voice_recordings; DROP TABLE sealed_chats; DROP INDEX chats_project; ALTER TABLE chats DROP COLUMN project_id; DROP TABLE projects;',
     );
     raw.pragma('user_version = 3');
     const shipped = new Database(':memory:');
@@ -92,7 +92,9 @@ describe('migration to projects', () => {
     const db = h.vault.database;
     expect(db.pragma('user_version', { simple: true })).toBe(MIGRATIONS.length);
     const after = dump(db);
-    expect(after.chats).toEqual((before.chats as object[]).map((chat) => ({ ...chat, project_id: null })));
+    expect(after.chats).toEqual(
+      (before.chats as object[]).map((chat) => ({ ...chat, project_id: null, web_search: 0 })),
+    );
     for (const table of tables.filter((name) => name !== 'chats')) expect(after[table]).toEqual(before[table]);
     expect(db.pragma('foreign_key_check')).toEqual([]);
     db.exec("INSERT INTO chunks_fts (chunks_fts) VALUES ('integrity-check')");
