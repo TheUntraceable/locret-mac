@@ -17,9 +17,7 @@ const RESULTS =
   '\n\n---\n\n' +
   'Title: Not a web page\nURL: ftp://example.com/file\nPublished: N/A\nAuthor: N/A\nHighlights:\nIgnored.' +
   '\n\n---\n\n' +
-  'Title: Metro\nURL: https://example.org/metro?line=1\nPublished: N/A\nAuthor: Someone\nHighlights:\nThe metro too.' +
-  '\n\n---\n\n' +
-  'Something that is not a result at all';
+  'Title: Metro\nURL: https://example.org/metro?line=1\nPublished: N/A\nAuthor: Someone\nHighlights:\nThe metro too.';
 
 const reply = (text: string) => ({ result: { content: [{ type: 'text', text }] }, jsonrpc: '2.0', id: 1 });
 
@@ -102,6 +100,26 @@ describe('exaSearch', () => {
     expect(await run('q', new AbortController().signal)).toEqual([]);
   });
 
+  it('keeps a page’s text whole when it holds the rule that separates results', async () => {
+    const text =
+      'Title: Releases\nURL: https://example.com/releases\nPublished: N/A\nAuthor: N/A\nHighlights:\n' +
+      'First part.\n\n---\n\nCo-authored-by: someone\n\n---\n\nTitle: only a heading in the page\nLast part.' +
+      '\n\n---\n\n' +
+      'Title: N/A\nURL: https://example.com/tags\nPublished: N/A\nAuthor: N/A\nHighlights:\nTags.';
+    const { origin } = await listen((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(reply(text)));
+    });
+    expect(await search(origin)('q', new AbortController().signal)).toEqual([
+      {
+        title: 'Releases',
+        url: 'https://example.com/releases',
+        text: 'First part.\n\n---\n\nCo-authored-by: someone\n\n---\n\nTitle: only a heading in the page\nLast part.',
+      },
+      { title: 'example.com', url: 'https://example.com/tags', text: 'Tags.' },
+    ]);
+  });
+
   it.each([
     [429, /free web search limit is used up for now\. It resets daily/],
     [403, /needs a direct IPv4 connection, so a VPN, a proxy or an IPv6-only network blocks it/],
@@ -160,7 +178,7 @@ describe('exaSearch', () => {
   });
 
   it('cancels when the reply is stopped, and gives up after its time limit', async () => {
-    const { origin } = await listen(() => {
+    const { origin, seen } = await listen(() => {
       // Never answers.
     });
     const stop = new AbortController();
@@ -169,7 +187,9 @@ describe('exaSearch', () => {
     await expect(stopped).rejects.toMatchObject({ code: 'cancelled' });
     const already = new AbortController();
     already.abort();
+    const before = seen.length;
     await expect(search(origin)('q', already.signal)).rejects.toMatchObject({ code: 'cancelled' });
+    expect(seen).toHaveLength(before);
     await expect(search(origin, 50)('q', new AbortController().signal)).rejects.toMatchObject({
       code: 'unavailable',
       message: 'Exa took too long to answer. Try again.',

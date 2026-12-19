@@ -18,6 +18,8 @@ const TIMEOUT_MS = 25_000;
 const MAX_TITLE = 300;
 const MAX_URL = 2048;
 const SEPARATOR = '\n\n---\n\n';
+// A page's own text often holds the same rule, so a result starts only where its header does.
+const RESULT_START = /\n\n---\n\n(?=Title: [^\n]*\nURL: )/;
 
 /**
  * Exa's free hosted MCP endpoint: no key, no session, one `tools/call` per query. Only the query (and the
@@ -27,6 +29,8 @@ const SEPARATOR = '\n\n---\n\n';
 export function exaSearch(options: { endpoint?: string; policy?: NetworkPolicy; timeoutMs?: number } = {}): SearchWeb {
   const { endpoint = EXA_ENDPOINT, policy = EXA_SEARCH_ONLY, timeoutMs = TIMEOUT_MS } = options;
   return async (query, signal) => {
+    // Before any connection is opened: a reply already stopped sends nothing.
+    if (signal.aborted) throw new AppError('cancelled', 'Cancelled');
     const controller = new AbortController();
     let timedOut = false;
     const timer = setTimeout(() => {
@@ -35,7 +39,6 @@ export function exaSearch(options: { endpoint?: string; policy?: NetworkPolicy; 
     }, timeoutMs);
     const stop = () => controller.abort();
     signal.addEventListener('abort', stop, { once: true });
-    if (signal.aborted) controller.abort();
     try {
       const response = await openUrl(endpoint, {
         policy,
@@ -125,7 +128,7 @@ function pagesFrom(reply: unknown): WebPage[] {
     .map((part) => part.text)
     .join(SEPARATOR);
   const pages = new Map<string, WebPage>();
-  for (const block of text.split(SEPARATOR)) {
+  for (const block of text.split(RESULT_START)) {
     const page = pageFrom(block);
     if (page && !pages.has(page.url)) pages.set(page.url, page);
   }
@@ -134,7 +137,8 @@ function pagesFrom(reply: unknown): WebPage[] {
 
 /** `Title:`, `URL:`, optional `Published:` and `Author:` lines, then `Highlights:` and the page's text. */
 function pageFrom(block: string): WebPage | null {
-  const title = /^Title: ?(.*)$/m.exec(block)?.[1]?.trim() ?? '';
+  // Exa writes N/A for a page with no title; its host says more.
+  const title = (/^Title: ?(.*)$/m.exec(block)?.[1]?.trim() ?? '').replace(/^N\/A$/, '');
   const url = /^URL: ?(\S+)\s*$/m.exec(block)?.[1] ?? '';
   let parsed: URL;
   try {

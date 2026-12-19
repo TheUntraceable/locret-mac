@@ -266,6 +266,20 @@ describe('a search', () => {
     expect(h.holds()).toBe(0);
   });
 
+  it('sends no further search of the same round once Stop has come', async () => {
+    const h = await chatHarness(tempDir());
+    h.runtime.tools = true;
+    const chat = await h.call('chats:create', { settings: { modelId: 'seer', webSearch: true } });
+    h.runtime.next().done('tool-calls', { toolCalls: [searchCall('first', 'call-a'), searchCall('second', 'call-b')] });
+    const started = await h.call('messages:send', { chatId: chat.id, content: 'Find both', attachmentIds: [] });
+    await h.until(() => h.web.waiting.length === 1);
+    await h.call('generation:stop', { generationId: started.generationId });
+    const message = await h.finished(started.generationId);
+    expect(message.status).toBe('stopped');
+    expect(h.web.queries).toEqual(['first']);
+    expect(rows(h).map((row) => row.query)).toEqual(['first']);
+  });
+
   it('tells the model and the owner when it fails, and the reply goes on', async () => {
     const h = await chatHarness(tempDir());
     const chat = await searching(h, 'anything');

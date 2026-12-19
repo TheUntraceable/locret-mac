@@ -644,13 +644,14 @@ export class Generations {
             ? await this.#toolCall(running, call, tools, answered)
             : `Not run: at most ${MAX_CALLS_PER_ROUND} tool calls at a time.`;
         if (this.#over(running)) return;
+        // Stopped while this call was out: the round's other calls are not run, so no further query leaves.
+        if (running.abort.signal.aborted) {
+          running.stats = null;
+          return;
+        }
         answered.push({ role: 'tool', toolCallId: call.id, content: result });
       }
       history = answered;
-      if (running.abort.signal.aborted) {
-        running.stats = null;
-        return;
-      }
     }
   }
 

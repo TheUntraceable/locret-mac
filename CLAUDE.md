@@ -30,6 +30,8 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
 - `src/main/search` — chunking and Markdown-to-text (`text.ts`), the keyword (FTS5) and vector index with its
   background embedding loop, hybrid search and recall selection (`search-index.ts`), in-memory vectors
   (`vectors.ts`), saved memories and the `save_memory` tool (`memories.ts`); `handlers.ts` registers their IPC
+- `src/main/web` — web search for chats that turned it on: the `web_search` tool and its limits (`tool.ts`), the
+  Exa client behind `SearchWeb` (`exa.ts`). What the model reads of the results is built in `chat/prompt.ts`
 - `src/main/speech` — replies read aloud in the owner's voice: their recordings (`voices.ts`), Markdown to what is
   said (`spoken-text.ts`, `numbers.ts`), one reply at a time (`speaker.ts`), lines the model rushed slowed to the
   owner's own pace (`pace.ts`), the helper's caller
@@ -113,7 +115,7 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   or `cipher_integrity_check`, and `integrity_check` never reads free pages), then `integrity_check` and
   `foreign_key_check`. The page layout it assumes is SQLCipher 4's; tests fail if the library's changes.
 - Network: only huggingface.co, only from main, only for downloads the user asked for and a sign-in the user
-  started. No telemetry, update checks,
+  started; and `https://mcp.exa.ai/mcp`, only as the Web search rule below allows. No telemetry, update checks,
   remote fonts or assets. The renderer session cancels every request that is not `app://locret` (or Vite in dev); keep it
   that way. Every request and every redirect hop goes through `openUrl` with `HUGGING_FACE_ONLY` (HTTPS, default port,
   `huggingface.co`/`hf.co` and their subdomains); never `fetch` or `https` directly. Downloads are pinned to the commit
@@ -131,6 +133,20 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   renderer has no channel that takes a URL. Gated downloads already streaming carry on through a lock; any new
   request for one fails until unlock, its partial file kept. Sign-out forgets the tokens (Hugging Face has no
   revocation endpoint; its connected-applications page revokes) and keeps the client id.
+- Web search (`src/main/web`, opt-in per chat): `ChatSettings.webSearch`, off for every chat unless its owner
+  turns it on, and never on for an incognito or sealed chat (a store that is not the vault's reports and writes it
+  off; main refuses it; sealing clears it). The reply loop is the authority: `web_search` is offered only to a vault
+  chat with the setting on and a model that calls tools, and `exaSearch` has no other caller. Only the query the
+  model wrote leaves (collapsed to one line, at most 400 characters, at most 3 a reply), as one keyless JSON-RPC
+  POST through `openUrl` with `EXA_SEARCH_ONLY` (that exact URL: no other host, path, port or query string),
+  forced to IPv4, with no key, session, cookie, chat id or model name. Its row in `web_searches` is written before
+  it is sent and shown in the reply at once, so every query that left is on record; a lock while it is out writes
+  nothing more. Only titles and URLs of the results are stored; page text is in the prompt for that reply alone,
+  inside the `<web_results>` fence built in `prompt.ts` (fence tags neutralised, never the system text), cut to
+  the room `buildPrompt` set aside. Never add a tool that fetches a URL, and never send a URL the model or a page
+  wrote anywhere: it would let page text leak chat text to any server. Result URLs are shown and copied, never
+  opened; the renderer still has no channel that takes a URL. With the setting off every prompt is byte-identical
+  to what it was before web search.
 - llama-server: listens only on a UNIX socket in `<data>/run` (0700), falling back to 127.0.0.1 only when the socket
   path is too long; per-process API key passed through fd 3, never argv, env or a file. Spawned with a scrubbed env
   (it honours `LLAMA_ARG_*`, which could enable log files or slot saving) and `--no-webui --offline --no-slots
