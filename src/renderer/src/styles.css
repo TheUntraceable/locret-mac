@@ -365,16 +365,17 @@
   }
 }
 
-/* The window behind the page shows the sidebar material (window.ts) wherever the page is transparent:
-   only the sidebar, as the content pane paints its own black. It fades in once the lock screen has gone. */
+/* The window behind the page shows the system's sidebar (window.ts) wherever the page is transparent:
+   only the sidebar, as the content pane paints its own black. It fades in once the lock screen has gone,
+   and never before the shell is there to cover the rest of the window. */
 :root[data-appearance="macos"] {
   &,
   & body {
     transition: background-color var(--duration-base) var(--ease-out);
   }
 
-  &:not(:has([data-auth-screen])),
-  &:not(:has([data-auth-screen])) body {
+  &:has([data-shell]):not(:has([data-auth-screen])),
+  &:has([data-shell]):not(:has([data-auth-screen])) body {
     background: transparent;
   }
 
@@ -388,6 +389,33 @@
     --color-surface: rgb(255 255 255 / 0.1);
     --color-surface-2: rgb(255 255 255 / 0.1);
     --color-surface-3: rgb(255 255 255 / 0.14);
+  }
+}
+
+/* Where the system draws a sidebar as a glass panel, main says so and puts one under the page
+   (sidebar-glass.ts), set in from the window's edges. The sidebar keeps its width and moves its content
+   onto the panel. The window behind the page is see-through there, so the sidebar paints the gutter
+   around the panel itself: a ring of shadow, which also rounds off whatever reaches the panel's corners. */
+@container style(--system-sidebar: glass) {
+  :root[data-appearance="macos"] [data-shell] > aside {
+    position: relative;
+    overflow: clip;
+    padding: var(--system-sidebar-inset);
+    border-right-color: var(--color-bg);
+
+    &::after {
+      content: "";
+      position: absolute;
+      inset: var(--system-sidebar-inset);
+      border-radius: var(--system-sidebar-radius);
+      box-shadow: 0 0 0 calc(var(--system-sidebar-radius) * 2) var(--color-bg);
+      pointer-events: none;
+    }
+
+    /* The row beside the window controls stays level with them. */
+    & > :first-child {
+      margin-top: calc(-1 * var(--system-sidebar-inset));
+    }
   }
 }
 

@@ -12,6 +12,7 @@ import {
 } from 'electron';
 import { SYSTEM_FONTS } from '../shared/system-fonts';
 import { allowsMicrophone } from './microphone';
+import { hideSidebarGlass, showSidebarGlass, sidebarGlassCss } from './sidebar-glass';
 
 const APP_HOST = 'locret';
 // No "persist:" prefix: the renderer's storage, cache and cookies live in memory and never reach disk.
@@ -153,20 +154,24 @@ export function isMainFrameOf(window: BrowserWindow | null, frame: WebFrameMain 
 }
 
 /**
- * The macOS appearance shows the system's sidebar material through the parts of the page left
- * transparent. Only while the vault is open: whatever the setting, the window is opaque black before
- * a lock replaces the renderer, so neither the gap until the lock screen paints nor the lock screen
- * itself shows any of it.
+ * The macOS appearance shows the system's sidebar through the parts of the page left transparent: its
+ * glass panel where the system has one (sidebar-glass.ts), the older sidebar material across the window
+ * where it does not. Only while the vault is open: whatever the setting, the window is opaque black
+ * before a lock replaces the renderer, so neither the gap until the lock screen paints nor the lock
+ * screen itself shows any of it.
  */
 export function setTranslucent(window: BrowserWindow, translucent: boolean): void {
-  window.setVibrancy(translucent ? 'sidebar' : null);
+  const glass = translucent && showSidebarGlass(window);
+  if (!translucent) hideSidebarGlass(window);
+  window.setVibrancy(translucent && !glass ? 'sidebar' : null);
   window.setBackgroundColor(translucent ? '#00000000' : '#000000');
 }
 
 /**
  * The system accent colour as CSS variables, which styles.css uses only in the macOS appearance.
  * Chromium's `AccentColor` is its own fixed blue, not the owner's choice, so main puts the colour in
- * every page it loads, and again whenever it changes in System Settings.
+ * every page it loads, and again whenever it changes in System Settings. With it goes how the system
+ * draws a sidebar, which the page cannot find out either.
  */
 export function shareAccentColour(window: BrowserWindow): void {
   const contents = window.webContents;
@@ -174,7 +179,8 @@ export function shareAccentColour(window: BrowserWindow): void {
   const apply = async () => {
     const previous = sheet;
     sheet = await contents.insertCSS(
-      accentCss(systemPreferences.getAccentColor(), systemPreferences.getColor('selected-text-background')),
+      accentCss(systemPreferences.getAccentColor(), systemPreferences.getColor('selected-text-background')) +
+        sidebarGlassCss(),
     );
     if (previous) await contents.removeInsertedCSS(previous);
   };
