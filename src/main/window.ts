@@ -164,9 +164,10 @@ export function setTranslucent(window: BrowserWindow, translucent: boolean): voi
 }
 
 /**
- * The system accent colour as CSS variables, which styles.css uses only in the macOS appearance.
- * Chromium's `AccentColor` is its own fixed blue, not the owner's choice, so main puts the colour in
- * every page it loads, and again whenever it changes in System Settings.
+ * The system's accent and window colours as CSS variables, which styles.css uses only in the macOS
+ * appearance. Chromium's `AccentColor` is its own fixed blue, not the owner's choice, and it has no
+ * name for the window colour, so main puts them in every page it loads, and again whenever the accent
+ * changes in System Settings.
  */
 export function shareAccentColour(window: BrowserWindow): void {
   const contents = window.webContents;
@@ -174,7 +175,11 @@ export function shareAccentColour(window: BrowserWindow): void {
   const apply = async () => {
     const previous = sheet;
     sheet = await contents.insertCSS(
-      accentCss(systemPreferences.getAccentColor(), systemPreferences.getColor('selected-text-background')),
+      systemColoursCss(
+        systemPreferences.getAccentColor(),
+        systemPreferences.getColor('selected-text-background'),
+        systemPreferences.getColor('window-background'),
+      ),
     );
     if (previous) await contents.removeInsertedCSS(previous);
   };
@@ -196,7 +201,7 @@ export function shareAccentColour(window: BrowserWindow): void {
   });
 }
 
-function accentCss(accent: string, selection: string): string {
+function systemColoursCss(accent: string, selection: string, window: string): string {
   const [r, g, b] = rgb(accent);
   const linear = (channel: number) => {
     const c = channel / 255;
@@ -206,10 +211,10 @@ function accentCss(accent: string, selection: string): string {
   // White while it keeps 3:1 against the accent, as on the system's own buttons; dark text on the
   // lightest accents (yellow, orange, green), where white would not read.
   const fg = 1.05 / (luminance + 0.05) >= 3 ? '#ffffff' : '#18181b';
-  return `:root { --system-accent: rgb(${r} ${g} ${b}); --system-accent-fg: ${fg}; --system-selection: rgb(${rgb(selection).join(' ')}); }`;
+  return `:root { --system-accent: rgb(${r} ${g} ${b}); --system-accent-fg: ${fg}; --system-selection: rgb(${rgb(selection).join(' ')}); --system-window: rgb(${rgb(window).join(' ')}); }`;
 }
 
-/** Electron gives system colours as RRGGBBAA, with or without a leading #; both of these are opaque. */
+/** Electron gives system colours as RRGGBBAA, with or without a leading #; all of these are opaque. */
 function rgb(hex: string): [number, number, number] {
   const match = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})(?:[0-9a-f]{2})?$/i.exec(hex);
   if (!match) throw new Error(`Unexpected system colour ${hex}`);

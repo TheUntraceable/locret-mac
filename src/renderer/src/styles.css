@@ -323,6 +323,24 @@
   /* From main (window.ts), which follows System Settings; Locret's own if main could not supply them. */
   --color-accent: var(--system-accent, #fcfcfc);
   --color-accent-fg: var(--system-accent-fg, #18181b);
+  /* The system's window colour in place of Locret's black, and every other tone a step of white over it,
+     as the system's own fills, separators and labels are: 12% is its separator, 85% its label. They are
+     mixed here rather than left see-through, since popups and filled controls use the same tokens. */
+  --color-bg: var(--system-window, #1e1e1e);
+  --color-raised: color-mix(in srgb, #fff 5%, var(--color-bg));
+  --color-surface: color-mix(in srgb, #fff 7%, var(--color-bg));
+  --color-surface-2: color-mix(in srgb, #fff 11%, var(--color-bg));
+  --color-surface-3: color-mix(in srgb, #fff 14%, var(--color-bg));
+  --color-field: color-mix(in srgb, #fff 6%, var(--color-bg));
+  --color-border: color-mix(in srgb, #fff 12%, var(--color-bg));
+  --color-border-2: color-mix(in srgb, #fff 18%, var(--color-bg));
+  --color-border-strong: color-mix(in srgb, #fff 30%, var(--color-bg));
+  --color-fg: color-mix(in srgb, #fff 85%, var(--color-bg));
+  --color-fg-2: color-mix(in srgb, #fff 74%, var(--color-bg));
+  --color-muted: color-mix(in srgb, #fff 62%, var(--color-bg));
+  /* Still 4.5:1 on surface, which is lighter here. */
+  --color-faint: color-mix(in srgb, #fff 52%, var(--color-bg));
+  color: var(--color-fg);
   font-family: var(--font-sans);
   /* Inter's single-storey a; nothing for San Francisco. */
   font-feature-settings: normal;

@@ -1619,6 +1619,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
   root.setProperty('--system-accent', 'rgb(0 122 255)');
   root.setProperty('--system-accent-fg', '#ffffff');
   root.setProperty('--system-selection', 'rgb(63 99 139)');
+  root.setProperty('--system-window', 'rgb(30 30 30)');
 
   window.locret = api;
   window.__locretMock = {

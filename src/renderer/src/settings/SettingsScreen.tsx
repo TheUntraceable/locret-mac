@@ -206,7 +206,7 @@ function General() {
             onValueChange={(defaultModelId) => void updateSettings({ defaultModelId })}
           />
         </Row>
-        <Row label="Appearance" description="macOS uses the system’s sidebar, typefaces, accent colour and menus.">
+        <Row label="Appearance" description="macOS uses the system’s colours, sidebar, typefaces and menus.">
           <Select
             label="Appearance"
             value={value ? (value.appearance ?? 'locret') : null}
