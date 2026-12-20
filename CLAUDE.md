@@ -65,11 +65,6 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
   `resources/bin/locret-island/`. macOS takes Live Activities only from an app LaunchServices started, so
   `src/main/island/agent.ts` starts it with `open`; the extension must stay signed with the app sandbox
   (`widget.entitlements`). Lock now is a `Link` to its URL scheme, since App Intents need a team id
-- `native/locret-glass` — Objective-C Node-API addon (no headers: the few `napi_*` prototypes are declared in the
-  file), built by clang to `resources/bin/locret-glass/locret-glass.node` and loaded by `src/main/sidebar-glass.ts`.
-  It puts the system's glass panel (`NSGlassEffectView`, macOS 26+) under the page's sidebar for the macOS
-  appearance; where it is missing or will not load, the window uses the older sidebar material instead. The
-  panel's place is fixed in `sidebar-glass.ts`, and `styles.css` lays the sidebar out over it
 - `scripts/fetch-llama-server.mjs` — places a pinned llama.cpp release (tag + SHA-256) in `resources/bin/llama-server/`;
   part of `build:native`. Bump both constants together. `--local-build <checkout>` puts a build from source there
   instead, for development while no release has a change the app needs (stamped with its commit, announced on
@@ -253,9 +248,7 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
 - llama-server's PATH stays `/usr/bin:/bin`: it runs `ffmpeg`/`ffprobe` from PATH for media it cannot decode itself.
   Vision models load with `--image-max-tokens` so the runtime's per-image token estimate is an upper bound.
 - `Settings.appearance` (absent = `'locret'`) is in settings.json; the macOS look applies only in the unlocked shell,
-  and main keeps the window opaque black (no vibrancy, no glass panel) whenever the vault is not unlocked.
-  `locret-glass` is the only native code loaded into the main process besides SQLite: it is given the window's own
-  handle and four numbers, and must never be given anything else.
+  and main keeps the window opaque black (no vibrancy) whenever the vault is not unlocked.
 - `menu:popup` (`native-menu.ts`): a renderer-described system menu, validated and bounded in main; needs an unlocked
   vault, its open menu is closed on lock, and main keeps and logs nothing of it.
 - Dynamic Island (`src/main/island`, `native/locret-island`): opt-in (`dynamicIsland` in settings.json, absent = off),
