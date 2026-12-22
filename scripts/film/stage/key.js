@@ -19,8 +19,6 @@ const RESEED = 4;
 const REST = 0.3;
 const ADMIRED = 0.35;
 const LOOSE = 0.05;
-// How far it turns to face us once it is home, from its pose at the clunk to the one it breaks in (radians).
-const HERO_TURN = 0.521844;
 
 export class Key {
   /**
@@ -139,9 +137,10 @@ export class Key {
     return pose;
   }
 
+  /** All of its yaw, so it breaks square to us; the pitch stays, which is what still shows its depth. */
   admiredTurn(t) {
     if (!this.schedule.admire) return 0;
-    return HERO_TURN * snap(span(t, ...this.schedule.admire));
+    return this.format.key.yaw * snap(span(t, ...this.schedule.admire));
   }
 
   /**

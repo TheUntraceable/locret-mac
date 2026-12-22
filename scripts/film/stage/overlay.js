@@ -2,10 +2,12 @@ import { clamp01, easeInOut, easeOut, mix, smooth, span } from './camera.js';
 import { hash2, seeded } from './random.js';
 import { T } from './shots.js';
 
-// [from, to, text, extra]: the wording is fixed; each is up for at least two seconds.
+// [from, to, text, extra]: the wording is fixed; each is up for at least two seconds, except the model's,
+// which has only the gap between the name leaving and the Wi-Fi glyph arriving on its line.
 const CAPTIONS = [
   [0, T.obliterate[0], 'Scan your fingerprint.'],
   [T.face + 0.25, T.hush[0] - 0.3, 'Every chat, encrypted.'],
+  [T.drop + 1.75, T.wifi - 0.55, 'You pick the model.'],
   [T.wifi, T.works - 0.03, 'Turn off the Wi-Fi.'],
   [T.works, T.recall - 0.03, 'It still works.'],
   [T.recall, T.search - 0.02, 'It remembers.'],
@@ -30,6 +32,7 @@ const WIFI = { on: T.wifi - 0.5, off: T.wifi, gone: T.recall - 0.03 };
 // macOS's arrow, drawn at the size it has in a window, in app CSS px.
 const ARROW =
   '<svg viewBox="0 0 17 25" width="17" height="25"><path d="M1.5 1.5v19.2l4.6-4.4 3 7 3-1.3-3-6.9h6.4z" fill="#000" stroke="#fff" stroke-width="1.4" stroke-linejoin="round"/></svg>';
+const captionFrom = (at) => CAPTIONS.find(([from]) => from === at);
 const WIFI_ARCS = ['M3 9.2a13 13 0 0 1 18 0', 'M6.2 12.6a8.4 8.4 0 0 1 11.6 0', 'M9.4 16a3.8 3.8 0 0 1 5.2 0'];
 
 /** The words of `text` in `node`, one inline block each, so each can move on its own; set once per text. */
@@ -87,7 +90,7 @@ export class Overlay {
     this.title = element(
       root,
       'title',
-      '<div class="name">Locret</div><div class="tagline">Private AI that lives on your Mac.</div>',
+      '<div class="name">Locret</div><div class="tagline">Private chat for AI models on your Mac.</div>',
     );
     this.end = element(root, 'end', '<div class="name"></div><div class="tagline"></div>');
     this.voice = document.createElement('canvas');
@@ -142,7 +145,7 @@ export class Overlay {
    * (CSS px) of the words, and the frame columns they span, measured from the text in the caption's font.
    */
   band(t) {
-    const [from, to, text] = CAPTIONS[1];
+    const [from, to, text] = captionFrom(T.face + 0.25);
     const { caption, width } = this.format;
     const middle = caption.x * width;
     const half = this.captionWidth(text) / 2;
@@ -194,9 +197,9 @@ export class Overlay {
     // On the caption's line, just before its first word, so it never stands over the window above;
     // it slides on the beat the caption's width changes.
     const width = mix(
-      this.captionWidth(CAPTIONS[2][2]),
-      this.captionWidth(CAPTIONS[3][2]),
-      easeInOut(span(t, CAPTIONS[3][0], CAPTIONS[3][0] + 0.2)),
+      this.captionWidth(captionFrom(T.wifi)[2]),
+      this.captionWidth(captionFrom(T.works)[2]),
+      easeInOut(span(t, T.works, T.works + 0.2)),
     );
     const { gap, size } = this.format.wifi;
     this.wifi.style.transform = `translate(${-width / 2 - gap - size}px, ${(1 - rise) * 0.28 * size}px)`;
@@ -216,7 +219,7 @@ export class Overlay {
     this.hidden.style.opacity = String(on ? 1 - smooth(span(t, ...TITLE.hidden)) : 0);
   }
 
-  /** The reply read aloud, drawn in the film's grain: mirrored columns of cells, the sound spreading out from the middle. */
+  /** The reply read aloud: a short row of solid bars that stays in the middle, tallest there, dots at its ends. */
   drawVoice(t) {
     const shown = Math.min(easeOut(span(t, VOICE[0], VOICE[0] + 0.2)), 1 - span(t, VOICE[1] - 0.13, VOICE[1]));
     this.voice.style.opacity = String(t < VOICE[0] ? 0 : shown);
@@ -225,25 +228,28 @@ export class Overlay {
     const scale = this.scale;
     const context = this.voice.getContext('2d');
     context.clearRect(0, 0, this.voice.width, this.voice.height);
-    const cell = layout.cell;
-    const columns = Math.floor(layout.width / (cell * 2));
-    const rows = Math.floor(layout.height / 2 / cell);
+    context.fillStyle = '#fcfcfc';
+    const { bar, step } = layout;
+    const columns = Math.floor((layout.width - bar) / step) + 1;
+    const middle = (columns - 1) / 2;
+    const left = (layout.width - (columns - 1) * step - bar) / 2;
     for (let column = 0; column < columns; column++) {
-      const age = (Math.abs(column - (columns - 1) / 2) * cell * 2) / layout.speed;
-      const at = t - age;
-      if (at < VOICE[0]) continue;
-      const slot = Math.floor(at * 40);
-      const level = loudness(this.syllables, at - VOICE[0]) * (0.45 + 0.55 * hash2(column, slot));
-      const reach = Math.max(1, Math.round(level * rows));
-      const edge = Math.min(1, (column + 1) / 16, (columns - column) / 16);
-      for (let row = 0; row < reach; row++) {
-        for (const side of [-1, 1]) {
-          const tip = row === reach - 1 ? 0.55 : 1;
-          context.fillStyle = `rgb(252 252 252 / ${(0.6 + 0.4 * hash2(column * 131 + row * 7 + side, slot)) * tip * edge})`;
-          const y = layout.height / 2 + (side < 0 ? -(row + 1) : row) * cell;
-          context.fillRect(column * cell * 2 * scale, y * scale, cell * scale, cell * scale);
-        }
-      }
+      // Each bar drifts between levels drawn ten times a second, so it moves without flickering.
+      const slot = Math.floor(t * 10);
+      const wander = mix(hash2(column, slot), hash2(column, slot + 1), smooth(t * 10 - slot));
+      const level = held(this.syllables, t - VOICE[0]) * (0.45 + 0.55 * wander);
+      const taper = 1 - (Math.abs(column - middle) / (middle + 1)) ** 2;
+      // Whole px each way from the middle line, so every edge is sharp; never shorter than it is wide.
+      const half = Math.max(bar / 2, Math.round((level * taper * layout.reach) / 2)) * scale;
+      context.beginPath();
+      context.roundRect(
+        (left + column * step) * scale,
+        (layout.height / 2) * scale - half,
+        bar * scale,
+        half * 2,
+        (bar / 2) * scale,
+      );
+      context.fill();
     }
   }
 
@@ -256,7 +262,7 @@ export class Overlay {
 
   drawEnd(t) {
     riseWords(wordsOf(this.end.querySelector('.name'), 'Locret'), t, T.end);
-    riseWords(wordsOf(this.end.querySelector('.tagline'), 'Your AI. Your Mac. Your key.'), t, T.end + 0.25);
+    riseWords(wordsOf(this.end.querySelector('.tagline'), 'Your models. Your Mac. Your key.'), t, T.end + 0.25);
   }
 
   drawCursor(t, scene, view) {
@@ -323,6 +329,15 @@ function loudness(list, at) {
   for (const syllable of list) {
     const u = (at - syllable.at) / syllable.length;
     if (u > 0 && u < 1) level = Math.max(level, syllable.peak * Math.sin(Math.PI * u) ** 0.6);
+  }
+  return level;
+}
+
+/** Loudness as a meter holds it: up at once, down slowly, so the bars do not drop between syllables. */
+function held(list, at) {
+  let level = 0;
+  for (let back = 0; back < 0.3; back += 0.02) {
+    level = Math.max(level, loudness(list, at - back) * Math.exp(-back / 0.12));
   }
   return level;
 }

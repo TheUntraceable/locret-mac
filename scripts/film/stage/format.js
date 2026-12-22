@@ -19,8 +19,9 @@ export const FORMATS = {
     // dim: how much of the window still shows under the name; hide: the frame px (at the drop) of the
     // window's heading and composer, kept dark behind the name so nothing shows through its letters.
     title: { y: 0.5, size: 280, tagline: 52, dim: 0.16, hide: [560, 360, 1820, 700] },
-    // speed: CSS px a second the sound travels out from the middle.
-    voice: { gap: 24, width: 1920, height: 300, cell: 8, speed: 1500 },
+    // A box `height` tall above the caption with the bars in its middle: `bar` wide, one every `step`,
+    // `reach` tall at the loudest.
+    voice: { gap: 24, width: 476, height: 300, bar: 8, step: 18, reach: 170 },
     end: { title: 0.64, size: 150, tagline: 40 },
     // The key: its grain (frame px) and blocks (key units), how far its light is pushed towards white, and
     // its final pose with the turn it makes to get there. At the start it fills `height` of the frame,
@@ -95,7 +96,7 @@ export const FORMATS = {
           [T.search + 0.75, [[160, 72, 800, 350]]],
         ],
       },
-      // The reply's last lines and its buttons, large, centred over the voice, which is the frame's width.
+      // The reply's last lines and its buttons, large, centred over the voice.
       voice: { framing: { rect: [114, 330, 529, 456], clip: [[100, 323, 545, 462]], scale: 2.5, below: 330 } },
       sealed: {
         // The whole window, as large as it can be and stay clear above the caption while that is up;
