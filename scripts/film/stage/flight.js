@@ -419,6 +419,9 @@ export class Flight {
   /** Whether grain i of the key, on a face seen at a slant, is left out at t. */
   slanted(i, t) {
     const facing = this.field.start.facing[i];
+    // One that has turned from the camera by the burst is still in sight from further back, where the key
+    // hides its own far sides: left out here it would cut a side off square all the way in.
+    if (facing <= 0) return t >= BURST;
     return facing < SLANT && hash2(i, 34) * SLANT * span(t, CRACKS, CRACKS + 0.05) > facing;
   }
 
