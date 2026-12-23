@@ -109,8 +109,12 @@ export interface ModelRuntime {
    * is loaded, the request is invalid, or the server fails mid-reply.
    */
   chat(request: ChatRequest): AsyncGenerator<ChatEvent, void, undefined>;
-  /** Tokens the messages take once the chat template is applied, without generating anything. */
-  countTokens(messages: ChatMessage[]): Promise<TokenCount>;
+  /**
+   * Tokens the messages take once the chat template is applied, without generating anything; with `tools`,
+   * as a request that offers them. The messages must be ones a request could carry, a user message among
+   * them: templates fail on anything else (Qwen's on a system message alone).
+   */
+  countTokens(messages: ChatMessage[], tools?: ToolDefinition[]): Promise<TokenCount>;
 
   /** Unit-length vectors, one per text, in order. Applies the model's query/document prefixes itself. */
   embed(texts: string[], kind: EmbeddingKind): Promise<Float32Array[]>;

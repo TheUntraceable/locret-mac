@@ -23,6 +23,7 @@ import type {
   ModelRuntime,
   StopReason,
   TokenCount,
+  ToolDefinition,
 } from '../runtime/types';
 import { registerSearchHandlers } from '../search/handlers';
 import { MemoryStore } from '../search/memories';
@@ -129,9 +130,12 @@ export class ScriptedReply {
   }
 }
 
-/** Counts a character as a quarter token and an image as 1024, as the real runtime estimates images. */
-export function countTokens(messages: ChatMessage[]): number {
-  let tokens = 0;
+/**
+ * Counts a character as a quarter token and an image as 1024, as the real runtime estimates images. Tools
+ * offered cost their JSON and the words a template puts around them.
+ */
+export function countTokens(messages: ChatMessage[], tools: ToolDefinition[] = []): number {
+  let tokens = tools.length > 0 ? 200 + Math.ceil(JSON.stringify(tools).length / 4) : 0;
   for (const message of messages) {
     tokens += 4;
     if (typeof message.content === 'string') tokens += Math.ceil(message.content.length / 4);
@@ -183,6 +187,13 @@ export function fakeEmbedding(text: string): Float32Array {
   if (norm === 0) vector[700] = 1;
   else for (let index = 0; index < vector.length; index++) vector[index] = (vector[index] ?? 0) / Math.sqrt(norm);
   return vector;
+}
+
+/** Qwen's chat template, among others, fails on messages with no user turn, whether asked to count or to reply. */
+function requireUserMessage(messages: ChatMessage[]): void {
+  if (!messages.some((message) => message.role === 'user')) {
+    throw new AppError('unavailable', 'The model server failed: No user query found in messages.');
+  }
 }
 
 export class ScriptedRuntime implements ModelRuntime {
@@ -254,6 +265,7 @@ export class ScriptedRuntime implements ModelRuntime {
 
   async *chat(request: ChatRequest): AsyncGenerator<ChatEvent, void, undefined> {
     if (this.#state.status !== 'loaded') throw new AppError('unavailable', 'No model is loaded');
+    requireUserMessage(request.messages);
     this.requests.push(request);
     const reply = this.replies.shift() ?? new ScriptedReply().content('OK').done();
     const abort = new AbortController();
@@ -269,9 +281,10 @@ export class ScriptedRuntime implements ModelRuntime {
     }
   }
 
-  async countTokens(messages: ChatMessage[]): Promise<TokenCount> {
+  async countTokens(messages: ChatMessage[], tools?: ToolDefinition[]): Promise<TokenCount> {
     if (this.#state.status !== 'loaded') throw new AppError('unavailable', 'No model is loaded');
-    return { tokens: countTokens(messages), exact: true };
+    requireUserMessage(messages);
+    return { tokens: countTokens(messages, tools), exact: true };
   }
 
   /** Embedding requests wait until the returned function is called. */

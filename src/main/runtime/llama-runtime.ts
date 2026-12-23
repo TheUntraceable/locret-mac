@@ -15,6 +15,7 @@ import type {
   StopReason,
   TokenCount,
   ToolCall,
+  ToolDefinition,
 } from './types';
 
 /**
@@ -230,14 +231,7 @@ export class LlamaRuntime implements ModelRuntime {
         return_progress: true,
         ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
         ...(request.maxTokens !== undefined ? { max_tokens: request.maxTokens } : {}),
-        ...(request.tools?.length
-          ? {
-              tools: request.tools.map((tool) => ({
-                type: 'function',
-                function: { name: tool.name, description: tool.description, parameters: tool.parameters },
-              })),
-            }
-          : {}),
+        ...(request.tools?.length ? { tools: request.tools.map(toWireTool) } : {}),
         chat_template_kwargs: { enable_thinking: request.reasoning ?? true },
       };
       const response = await chat.server.request('POST', '/v1/chat/completions', body, abort.signal);
@@ -316,7 +310,7 @@ export class LlamaRuntime implements ModelRuntime {
     };
   }
 
-  async countTokens(messages: ChatMessage[]): Promise<TokenCount> {
+  async countTokens(messages: ChatMessage[], tools?: ToolDefinition[]): Promise<TokenCount> {
     const chat = this.#requireChat();
     chat.dirty = true;
     let images = 0;
@@ -335,9 +329,12 @@ export class LlamaRuntime implements ModelRuntime {
     const abort = new AbortController();
     this.#inflight.add(abort);
     try {
-      const applied = (await chat.server.json('POST', '/apply-template', { messages: textOnly }, abort.signal)) as {
-        prompt?: unknown;
-      };
+      const applied = (await chat.server.json(
+        'POST',
+        '/apply-template',
+        { messages: textOnly, ...(tools?.length ? { tools: tools.map(toWireTool) } : {}) },
+        abort.signal,
+      )) as { prompt?: unknown };
       if (typeof applied.prompt !== 'string')
         throw new AppError('unavailable', 'The model server did not apply its template');
       const tokenized = (await chat.server.json(
@@ -623,6 +620,13 @@ function toWireMessage(message: ChatMessage): Record<string, unknown> {
     case 'tool':
       return { role: 'tool', tool_call_id: message.toolCallId, content: message.content };
   }
+}
+
+function toWireTool(tool: ToolDefinition): Record<string, unknown> {
+  return {
+    type: 'function',
+    function: { name: tool.name, description: tool.description, parameters: tool.parameters },
+  };
 }
 
 /** Inline base64, as images are: the server is never given a path or a URL to read. */

@@ -240,21 +240,21 @@ describe.skipIf(process.env.LOCRET_E2E !== '1')('end to end with Hugging Face an
     );
     log('vision answer', JSON.stringify(seen.content), 'prompt tokens', seen.stats.promptTokens);
 
-    const tools = await collect(
-      runtime.chat({
-        messages: [{ role: 'user', content: 'What is the weather in Paris right now? Use the tool.' }],
-        tools: [
-          {
-            name: 'get_weather',
-            description: 'Current weather for a city',
-            parameters: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] },
-          },
-        ],
-        reasoning: false,
-        maxTokens: 200,
-      }),
-    );
+    const weather: ChatMessage[] = [{ role: 'user', content: 'What is the weather in Paris right now? Use the tool.' }];
+    const offered = [
+      {
+        name: 'get_weather',
+        description: 'Current weather for a city',
+        parameters: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] },
+      },
+    ];
+    const tools = await collect(runtime.chat({ messages: weather, tools: offered, reasoning: false, maxTokens: 200 }));
     log('tool call result', tools.stats.stopReason, tools.stats.toolCalls, JSON.stringify(tools.content));
+    // The reply loop sets room aside by this count; it must be the size of the request the server then gets.
+    // The few tokens between them are the closed think block a request with thinking off ends on.
+    const counted = (await runtime.countTokens(weather, offered)).tokens;
+    log('counted with tools', counted, 'without', (await runtime.countTokens(weather)).tokens);
+    expect(Math.abs(counted - tools.stats.promptTokens)).toBeLessThanOrEqual(4);
 
     t = performance.now();
     const [paraphrase, unrelated] = await runtime.embed(

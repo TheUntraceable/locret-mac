@@ -341,19 +341,20 @@ describe('a search', () => {
       (await h.call('messages:send', { chatId: on.id, content: 'Search', attachmentIds: [] })).generationId,
     );
     const [first, second] = h.runtime.requests.slice(-2);
-    const toolTokens = countTokens([{ role: 'system', content: JSON.stringify(first?.tools) }]) + 256;
-    const reserve = replyReserve(4096, null);
-    const limit = 4096 - reserve - toolTokens;
-    expect(countTokens(first?.messages ?? [])).toBeLessThanOrEqual(limit - 1024);
+    // The whole request, tool definitions included, with the reply's room still free.
+    const limit = 4096 - replyReserve(4096, null);
+    const size = (request: typeof first) => countTokens(request?.messages ?? [], request?.tools);
+    expect(first?.tools).toContainEqual(expect.objectContaining({ name: 'web_search' }));
+    expect(size(first)).toBeLessThanOrEqual(limit - 1024);
     expect(first?.messages.length).toBeLessThan(withoutRoom.length);
     expect(first?.messages.at(-1)).toEqual(withoutRoom.at(-1));
 
     const results = toolMessages(second?.messages)[0] ?? '';
     expect(results).toContain('[5] Page 5');
     expect(results).toContain('…');
-    expect(countTokens(second?.messages ?? [])).toBeLessThanOrEqual(limit);
+    expect(size(second)).toBeLessThanOrEqual(limit);
     // Most of the room is used, not thrown away.
-    expect(countTokens(second?.messages ?? [])).toBeGreaterThan(limit - 200);
+    expect(size(second)).toBeGreaterThan(limit - 200);
   });
 
   it('cannot close its fence early or pose as recalled text', async () => {

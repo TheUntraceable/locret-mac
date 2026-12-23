@@ -132,11 +132,6 @@ function mayBeEmptyThink(text: string): boolean {
 const DEFAULT_REPLY_RESERVE = 4096;
 /** Room for web search results across one reply: at most this, and never over a quarter of the context. */
 const WEB_RESULTS_TOKENS = 4096;
-/**
- * Tool definitions reach the model through its chat template, which countTokens does not apply to them: their
- * JSON is counted as text, and this much more is allowed for the template's own words around it.
- */
-const TOOL_FRAMING_TOKENS = 256;
 /** Requests per reply: tool calls get answered at most twice before the model must reply in words. */
 const MAX_ROUNDS = 3;
 const MAX_CALLS_PER_ROUND = 3;
@@ -452,9 +447,11 @@ export class Generations {
       const reserve = replyReserve(capabilities.contextLength, running.settings.maxTokens);
       let webRoom = 0;
       if (tools.includes(WEB_SEARCH_TOOL)) {
-        const toolTokens =
-          (await runtime.countTokens([{ role: 'system', content: JSON.stringify(tools) }])).tokens +
-          TOOL_FRAMING_TOKENS;
+        // What offering the tools adds to a request: the model's template writes the definitions out with
+        // words of its own, a few hundred tokens that differ from one template to the next.
+        const probe: ChatMessage[] = [{ role: 'user', content: 'a' }];
+        const offered = (await runtime.countTokens(probe, tools)).tokens;
+        const toolTokens = offered - (await runtime.countTokens(probe)).tokens;
         if (this.#over(running)) return;
         webRoom = toolTokens + Math.min(WEB_RESULTS_TOKENS, Math.floor(capabilities.contextLength / 4));
         running.web = { limit: capabilities.contextLength - reserve - toolTokens, sent: 0 };
