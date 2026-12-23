@@ -496,7 +496,7 @@ export function render(sheet) {
     }
   }
 
-  // The push reaches the key, which turns, opening, and bursts into its own grains past us on both sides.
+  // The push reaches the key, which cracks across and bursts into its own grains past us on both sides.
   {
     const rng = seeded('burst');
     const face = at('face');
