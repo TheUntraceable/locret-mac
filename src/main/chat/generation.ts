@@ -445,17 +445,10 @@ export class Generations {
       const tools: ToolDefinition[] =
         capabilities.tools && store.kind === 'vault' ? [SAVE_MEMORY_TOOL, ...(webOn ? [WEB_SEARCH_TOOL] : [])] : [];
       const reserve = replyReserve(capabilities.contextLength, running.settings.maxTokens);
-      let webRoom = 0;
-      if (tools.includes(WEB_SEARCH_TOOL)) {
-        // What offering the tools adds to a request: the model's template writes the definitions out with
-        // words of its own, a few hundred tokens that differ from one template to the next.
-        const probe: ChatMessage[] = [{ role: 'user', content: 'a' }];
-        const offered = (await runtime.countTokens(probe, tools)).tokens;
-        const toolTokens = offered - (await runtime.countTokens(probe)).tokens;
-        if (this.#over(running)) return;
-        webRoom = toolTokens + Math.min(WEB_RESULTS_TOKENS, Math.floor(capabilities.contextLength / 4));
-        running.web = { limit: capabilities.contextLength - reserve - toolTokens, sent: 0 };
-      }
+      const webRoom = tools.includes(WEB_SEARCH_TOOL)
+        ? Math.min(WEB_RESULTS_TOKENS, Math.floor(capabilities.contextLength / 4))
+        : 0;
+      if (webRoom > 0) running.web = { limit: capabilities.contextLength - reserve, sent: 0 };
       const { vector, recall } = await context;
       if (this.#over(running)) return;
       // A sealed chat reads them but has no query vector: its text never reaches the embedding model.
@@ -475,7 +468,9 @@ export class Generations {
             turns,
             recall: withRecall,
           },
-          async (messages) => (await runtime.countTokens(messages)).tokens,
+          // With the tools, as the request will carry them: the model's template writes their definitions
+          // out with words of its own, a few hundred tokens that would otherwise come out of the reply's room.
+          async (messages) => (await runtime.countTokens(messages, tools)).tokens,
           {
             contextLength: capabilities.contextLength,
             reserve,
@@ -656,7 +651,7 @@ export class Generations {
   async #toolCall(running: Running, call: ToolCall, tools: ToolDefinition[], history: ChatMessage[]): Promise<string> {
     // `web` is set exactly when the tool was offered.
     const { web } = running;
-    if (call.name === WEB_SEARCH_TOOL.name && web) return this.#webSearch(running, web, call, history);
+    if (call.name === WEB_SEARCH_TOOL.name && web) return this.#webSearch(running, web, call, tools, history);
     if (call.name !== SAVE_MEMORY_TOOL.name) {
       const names = tools.map((tool) => tool.name);
       const offered =
@@ -692,6 +687,7 @@ export class Generations {
     running: Running,
     web: NonNullable<Running['web']>,
     call: ToolCall,
+    tools: ToolDefinition[],
     history: ChatMessage[],
   ): Promise<string> {
     const { store } = running;
@@ -724,7 +720,7 @@ export class Generations {
     return fitWebResults(
       { query, fetchedAt: new Date(), pages },
       async (text) =>
-        (await runtime.countTokens([...history, { role: 'tool', toolCallId: call.id, content: text }])).tokens,
+        (await runtime.countTokens([...history, { role: 'tool', toolCallId: call.id, content: text }], tools)).tokens,
       web.limit,
     );
   }

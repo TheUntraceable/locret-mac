@@ -60,7 +60,7 @@ export interface PromptBudget {
   contextLength: number;
   /** Tokens kept free for the reply. */
   reserve: number;
-  /** Tokens kept free for web search, when it is offered: the tool definitions and the results. */
+  /** Tokens kept free for the results of web searches, when web search is offered. */
   webSearch?: number;
 }
 

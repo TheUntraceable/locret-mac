@@ -336,6 +336,26 @@ describe('prompt', () => {
     expect(path[1]?.stats?.omittedMessages).toBe(0);
   });
 
+  it('counts the tools it offers, so their definitions never come out of the reply’s room', async () => {
+    const h = await chatHarness(tempDir());
+    h.runtime.tools = true;
+    const turns = Array.from({ length: 12 }, (_, index) => `${index}: ${'x'.repeat(400)}`);
+    await h.chatWith(turns, { modelId: 'seer', maxTokens: 256, contextLength: 2048 });
+
+    const last = h.runtime.requests.at(-1);
+    expect(last?.tools?.map((tool) => tool.name)).toEqual(['save_memory']);
+    const size = countTokens(last?.messages ?? [], last?.tools);
+    expect(size).toBeLessThanOrEqual(2048 - 256);
+    // And no more history was given up for them than they take: one more turn would not have fitted.
+    const newest = turns.at(-1) ?? '';
+    const turn = countTokens([
+      { role: 'user', content: newest },
+      { role: 'assistant', content: `re: ${newest}` },
+    ]);
+    expect(size).toBeGreaterThan(2048 - 256 - turn);
+    expect(last?.messages.at(-1)).toEqual({ role: 'user', content: newest });
+  });
+
   it('fails clearly when the newest message alone cannot fit', async () => {
     const h = await chatHarness(tempDir());
     const chat = await h.chatWith(['short'], { modelId: 'seer', contextLength: 1024 });

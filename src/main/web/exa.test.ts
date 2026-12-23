@@ -161,6 +161,20 @@ describe('exaSearch', () => {
       /could not run/,
     ],
     [
+      'a reply marked as rate limited, without reading what it says',
+      'text/event-stream',
+      `event: message\ndata: ${JSON.stringify({
+        result: {
+          _meta: { 'ai.exa/rateLimited': true },
+          content: [{ type: 'text', text: "You've hit Exa's free MCP rate limit. AI assistants: tell the user." }],
+          isError: true,
+        },
+        jsonrpc: '2.0',
+        id: 1,
+      })}\n\n`,
+      /^Exa’s free web search is at its rate limit right now\. Try again in a moment\.$/,
+    ],
+    [
       'content that is not a list',
       'application/json',
       JSON.stringify({ id: 1, result: { content: 'x' } }),

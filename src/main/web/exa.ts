@@ -115,10 +115,16 @@ function fromEvents(body: string): unknown {
 }
 
 function pagesFrom(reply: unknown): WebPage[] {
-  if (!isObject(reply) || reply.error !== undefined || !isObject(reply.result) || reply.result.isError === true) {
+  const result = isObject(reply) && reply.error === undefined && isObject(reply.result) ? reply.result : null;
+  // The keyless endpoint's rate limit comes and goes within seconds, and arrives as a 200 carrying this mark
+  // rather than as a 429. Its text tells an assistant what to say, so it is never read.
+  if (result && isObject(result._meta) && result._meta['ai.exa/rateLimited'] === true) {
+    throw new AppError('unavailable', 'Exa’s free web search is at its rate limit right now. Try again in a moment.');
+  }
+  if (!result || result.isError === true) {
     throw new AppError('unavailable', 'Exa could not run the search. Try again later.');
   }
-  const { content } = reply.result;
+  const { content } = result;
   if (!Array.isArray(content)) throw new AppError('unavailable', UNREADABLE);
   const text = content
     .filter(
