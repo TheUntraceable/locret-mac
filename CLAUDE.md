@@ -72,7 +72,7 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
   part of `build:native`. Bump both constants together. `--local-build <checkout>` puts a build from source there
   instead, for development while no release has a change the app needs (stamped with its commit, announced on
   every run, the pinned copy set aside in `node_modules/.cache`); `--restore-pinned` goes back, and
-  `bun run package` refuses a local build (`--pinned-only`)
+  `bun run package` refuses a local build, or any file whose SHA-256 is not the one in `HASHES` (`--pinned-only`)
 - `scripts/entitlements.mjs` — what each packaged executable may hold; `after-pack.mjs` signs the ones no build.sh of
   ours does and takes Electron's unused keys out of Info.plist, and `verify-package.mjs` fails the packaging on any
   difference. A new executable must be listed there
