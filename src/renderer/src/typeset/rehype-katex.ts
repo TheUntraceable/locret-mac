@@ -17,8 +17,13 @@ const textOf = (node: HastNode): string =>
  * with `template.innerHTML`, and under the renderer's `style-src 'self'` Chromium drops every
  * `style` attribute that parse meets, so formulas lost their layout. Here the styles stay in the
  * tree and React applies them through the CSSOM, which the policy allows.
+ *
+ * `affords` is asked for each formula, by its length: one it turns down stays as code, source showing.
  */
-export function rehypeKatex(options: katex.KatexOptions & { errorColor?: string }) {
+export function rehypeKatex(
+  options: katex.KatexOptions & { errorColor?: string },
+  affords: (length: number) => boolean = () => true,
+) {
   const visit = (parent: HastNode) => {
     const children = parent.children ?? [];
     for (let i = 0; i < children.length; i++) {
@@ -35,6 +40,7 @@ export function rehypeKatex(options: katex.KatexOptions & { errorColor?: string 
       const onlyChild = element.children?.length === 1 ? element.children[0] : undefined;
       const fenced = element.tagName === 'pre' && onlyChild?.tagName === 'code';
       const value = textOf(element);
+      if (!affords(value.length)) continue;
       const displayMode = mathDisplay || fenced;
       let html: string;
       try {

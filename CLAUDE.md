@@ -280,5 +280,10 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
 - A packaged app exits at once if any argument starts with `-` (`launch.ts`), whatever it is: Chromium's switches can
   open a debugging port or run another program in place of its own. Only what macOS itself passes is let through
   (`-psn_…`, `-NS…`, `-Apple…`). Never add a command-line option.
+- Typesetting a reply is bounded, because some Markdown and code takes time in the square of its length and the last
+  chat opens again on unlock (`src/renderer/src/typeset`). A block whose estimated cost (`cost.ts`) is over the limit,
+  or that comes after the text has used up its time, is shown as it was written; the estimate may only ever be too
+  high. Code over 2,000 characters is highlighted in a worker that is ended after a second. `plainText` takes long
+  lines in pieces for the same reason.
 - Renderer stays `contextIsolation`, `sandbox`, no `nodeIntegration`, strict CSP in `src/renderer/index.html`,
   navigation and `window.open` denied.

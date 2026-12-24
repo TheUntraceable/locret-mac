@@ -7,8 +7,8 @@ export interface Block {
 const fenceOpen = /^\s{0,3}(`{3,}|~{3,}|\$\$)/;
 const listItem = /^\s{0,3}(?:[-*+]|\d{1,9}[.)])\s/;
 // A footnote or link reference definition can be used anywhere in the text, so text holding one is
-// typeset as a whole.
-const definition = /^\s{0,3}\[[^\]]+\]:/m;
+// typeset as a whole. A label is never longer than this, which spares looking for its end through all the rest.
+const definition = /^\s{0,3}\[[^\]]{1,999}\]:/m;
 
 /**
  * Splits Markdown into top-level blocks at blank lines, so a streaming reply re-typesets only its
@@ -51,13 +51,16 @@ export function splitBlocks(markdown: string): Block[] {
   close();
 
   const blocks: Block[] = [];
+  let previousHasItem = false;
   for (const chunk of chunks) {
     const previous = blocks.at(-1);
-    const continues = /^\s/.test(chunk.text) || (listItem.test(chunk.text) && previous && hasListItem(previous.text));
+    const continues = /^\s/.test(chunk.text) || (listItem.test(chunk.text) && previousHasItem);
     if (previous && continues) {
       previous.text = markdown.slice(previous.start, chunk.start + chunk.text.length);
+      previousHasItem ||= hasListItem(chunk.text);
     } else {
       blocks.push({ ...chunk });
+      previousHasItem = hasListItem(chunk.text);
     }
   }
   return blocks;

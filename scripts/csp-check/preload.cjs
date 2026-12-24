@@ -36,6 +36,7 @@ const message = (id, parentId, role, content) => ({
   stats: null,
   recall: [],
   savedMemories: [],
+  webSearches: [],
 });
 const reply = [
   'Inline $e^{i\\pi} + 1 = 0$ and a fraction $\\frac{a}{b}$.',
@@ -50,6 +51,11 @@ const reply = [
   '',
   '```ts',
   'const answer: number = 42; // the answer',
+  '```',
+  '',
+  // Long enough to be highlighted in a worker, which the policy has to allow.
+  '```py',
+  ...Array.from({ length: 100 }, (_, i) => `def step_${i}(value): return value + ${i}`),
   '```',
 ].join('\n');
 
