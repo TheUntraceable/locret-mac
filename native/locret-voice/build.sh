@@ -4,10 +4,11 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 out_dir="$here/../../resources/bin/locret-voice"
 out="$out_dir/locret-voice"
+entitlements="$here/../../build/entitlements.libraries.plist"
 
 fresh() {
   for source in "$here/Package.swift" "$here/Package.resolved" "$here/Sources/locret-voice/main.swift" \
-    "$here/../shared/Sandbox.swift" "$0"; do
+    "$here/../shared/Sandbox.swift" "$entitlements" "$0"; do
     [ "$out" -nt "$source" ] || return 1
   done
 }
@@ -41,8 +42,9 @@ if [ ! -x "$out" ] || ! fresh; then
   done
   strip -x "$out"
   cp -f "$here/.build/checkouts/mlx-audio-swift/LICENSE" "$out_dir/LICENSE"
-  [ ! -f "$out_dir/libswiftCompatibilitySpan.dylib" ] || codesign --force --sign - "$out_dir/libswiftCompatibilitySpan.dylib"
-  codesign --force --sign - --identifier app.locret.desktop.voice "$out"
+  [ ! -f "$out_dir/libswiftCompatibilitySpan.dylib" ] ||
+    codesign --force --sign - --options runtime "$out_dir/libswiftCompatibilitySpan.dylib"
+  codesign --force --sign - --options runtime --entitlements "$entitlements" --identifier app.locret.desktop.voice "$out"
   chmod 0755 "$out"
   touch "$out"
   echo "built $out"

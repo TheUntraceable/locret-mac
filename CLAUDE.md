@@ -7,7 +7,8 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
 - `bun run dev` — app with the Secure Enclave key, data in `~/Library/Application Support/Locret-dev`
 - `bun run dev:insecure` — same, with a software key (no Touch ID), data in `Locret-dev-insecure`
 - `bun run typecheck` / `lint` (Biome, warnings fail) / `test` (Vitest) / `build`
-- `bun run package` — `dist/mac-arm64/Locret.app`, arm64, ad-hoc signed, fuses flipped
+- `bun run package` — `dist/mac-arm64/Locret.app`, arm64, ad-hoc signed, fuses flipped, and checked by
+  `scripts/verify-package.mjs`
 - `bun run check` — typecheck + lint + test + build; must pass before handing work back
 
 ## Layout
@@ -72,6 +73,9 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
   instead, for development while no release has a change the app needs (stamped with its commit, announced on
   every run, the pinned copy set aside in `node_modules/.cache`); `--restore-pinned` goes back, and
   `bun run package` refuses a local build (`--pinned-only`)
+- `scripts/entitlements.mjs` — what each packaged executable may hold; `after-pack.mjs` signs the ones no build.sh of
+  ours does and takes Electron's unused keys out of Info.plist, and `verify-package.mjs` fails the packaging on any
+  difference. A new executable must be listed there
 - `resources/bin/<tool>/` — bundled executables (and their dylibs), shipped outside the asar; find them with
   `bundledBinary(tool, executable)` from `src/main/paths.ts`
 - Schema changes: append to `MIGRATIONS` in `src/main/vault/database.ts`; never edit a shipped entry
@@ -273,5 +277,8 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   the setting on: its lock hook is the first, sends the ends, then stops it, and nothing more goes until the next
   unlock. The agent ends every activity on quit, end of input and SIGTERM, and any an earlier run left at start; one
   it stops refreshing goes stale within three minutes and shows the key alone. Nothing about the island is logged.
+- Entitlements (`scripts/entitlements.mjs`): only Locret and its Electron helpers hold JIT and the microphone.
+  llama-server and locret-voice hold `disable-library-validation` alone (their dylibs, while signing is ad hoc), the
+  key, image, audio and island helpers nothing. All keep the hardened runtime.
 - Renderer stays `contextIsolation`, `sandbox`, no `nodeIntegration`, strict CSP in `src/renderer/index.html`,
   navigation and `window.open` denied.

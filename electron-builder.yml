@@ -22,6 +22,7 @@ extraResources:
     to: bin
 # The SQLite addon is an N-API prebuild that already loads in Electron; nothing to compile.
 npmRebuild: false
+afterPack: ./scripts/after-pack.mjs
 electronLanguages:
   - en
 mac:
@@ -34,11 +35,14 @@ mac:
   hardenedRuntime: true
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist
-  # The Dynamic Island agent keeps the signatures native/locret-island/build.sh gave it: re-signed with the app's
-  # entitlements, it would gain the app's (JIT, the microphone) and its widget extension would lose the sandbox
-  # macOS requires of one.
+  # electron-builder signs whatever it finds with the app's entitlements (JIT, the microphone), so what needs less
+  # is signed before it gets there, by its own build.sh or scripts/after-pack.mjs. The Dynamic Island agent's widget
+  # extension would lose the sandbox macOS requires of one, too. scripts/entitlements.mjs says what holds what.
   signIgnore:
-    - /Contents/Resources/bin/locret-island/
+    - /Contents/Resources/bin/
+    # Also reached through the frameworks' own symlinks.
+    - /Electron Framework\.framework/(Versions/[^/]+/)?Helpers/
+    - /Squirrel\.framework/(Versions/[^/]+/)?Resources/ShipIt$
   gatekeeperAssess: false
   extendInfo:
     LSApplicationCategoryType: public.app-category.productivity
