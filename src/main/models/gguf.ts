@@ -1,4 +1,5 @@
 import { closeSync, openSync, readSync } from 'node:fs';
+import { AppError } from '../errors';
 
 export interface GgufSummary {
   name: string | null;
@@ -20,7 +21,25 @@ export interface ProjectorInputs {
 }
 
 const MAGIC = 0x46554747; // "GGUF" little-endian
-const MAX_STRING = 16 * 1024 * 1024;
+// The header is read in the main process, so a crafted one must not take long or much memory. Real ones have under
+// a hundred keys, templates under 200 KB, and in the largest vocabularies a few hundred thousand tokens and as many
+// merges: tens of megabytes in all.
+const MAX_HEADER = 256 * 1024 * 1024;
+const MAX_KEYS = 4096;
+const MAX_ARRAY_STRINGS = 8_000_000;
+
+/** The strings the summary is made from, with the longest worth keeping. */
+const TEXTS = new Map([
+  ['general.architecture', 256],
+  ['general.name', 1024],
+  ['general.type', 256],
+  ['tokenizer.chat_template', 4 * 1024 * 1024],
+]);
+/** Its numbers and flags; the architecture stands before the first two. */
+const SCALARS = /\.(?:context_length|pooling_type)$|^clip\.has_(?:vision|audio)_encoder$/;
+const MAX_KEY = 512;
+
+const damaged = (message: string) => new AppError('corrupt', message);
 
 enum T {
   U8 = 0,
@@ -57,6 +76,7 @@ class Reader {
   #start = 0;
   #end = 0;
   #position = 0;
+  #arrayStrings = 0;
 
   constructor(private readonly fd: number) {}
 
@@ -73,10 +93,15 @@ class Reader {
     this.#start = this.#position;
     const read = readSync(this.fd, this.#buffer, keep, this.#buffer.length - keep, this.#start + keep);
     this.#end = this.#start + keep + read;
-    if (this.#end - this.#position < bytes) throw new Error('GGUF header is truncated');
+    if (this.#end - this.#position < bytes) throw damaged('GGUF header is truncated');
+  }
+
+  #limit(bytes: number): void {
+    if (this.#position + bytes > MAX_HEADER) throw damaged('GGUF header is too large');
   }
 
   #view(bytes: number): number {
+    this.#limit(bytes);
     this.#ensure(bytes);
     const offset = this.#position - this.#start;
     this.#position += bytes;
@@ -89,18 +114,23 @@ class Reader {
 
   u64(): number {
     const value = this.#buffer.readBigUInt64LE(this.#view(8));
-    if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('GGUF value out of range');
+    if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw damaged('GGUF value out of range');
     return Number(value);
   }
 
-  string(): string {
+  /** Null for one longer than `max`, which is passed over unread. */
+  string(max: number): string | null {
     const length = this.u64();
-    if (length > MAX_STRING) throw new Error('GGUF string too long');
+    if (length > max) {
+      this.skip(length);
+      return null;
+    }
     const offset = this.#view(length);
     return this.#buffer.toString('utf8', offset, offset + length);
   }
 
   skip(bytes: number): void {
+    this.#limit(bytes);
     const buffered = this.#end - this.#position;
     this.#position += bytes;
     if (bytes > buffered) {
@@ -110,9 +140,7 @@ class Reader {
   }
 
   scalar(type: T): unknown {
-    const size = FIXED_SIZE[type];
-    if (size === undefined) throw new Error(`Unknown GGUF type ${type}`);
-    const offset = this.#view(size);
+    const offset = this.#view(sizeOf(type));
     const b = this.#buffer;
     switch (type) {
       case T.U8:
@@ -140,23 +168,31 @@ class Reader {
     }
   }
 
-  /** Arrays (the tokenizer's vocabulary) are skipped, never materialised. */
-  value(type: T): unknown {
-    if (type === T.STRING) return this.string();
-    if (type !== T.ARRAY) return this.scalar(type);
-    const itemType = this.u32() as T;
-    const count = this.u64();
-    if (itemType === T.STRING) {
-      for (let i = 0; i < count; i++) this.skip(this.u64());
-    } else if (itemType === T.ARRAY) {
-      throw new Error('Nested GGUF arrays are not supported');
+  /** Arrays (the tokenizer's vocabulary) and values nobody asks for are passed over, never materialised. */
+  skipValue(type: T): void {
+    if (type === T.STRING) {
+      this.skip(this.u64());
+    } else if (type !== T.ARRAY) {
+      this.skip(sizeOf(type));
     } else {
-      const size = FIXED_SIZE[itemType];
-      if (size === undefined) throw new Error(`Unknown GGUF type ${itemType}`);
-      this.skip(size * count);
+      const itemType = this.u32() as T;
+      const count = this.u64();
+      if (itemType === T.ARRAY) throw damaged('Nested GGUF arrays are not supported');
+      if (itemType !== T.STRING) {
+        this.skip(sizeOf(itemType) * count);
+        return;
+      }
+      this.#arrayStrings += count;
+      if (this.#arrayStrings > MAX_ARRAY_STRINGS) throw damaged('GGUF header is too large');
+      for (let i = 0; i < count; i++) this.skip(this.u64());
     }
-    return undefined;
   }
+}
+
+function sizeOf(type: T): number {
+  const size = FIXED_SIZE[type];
+  if (size === undefined) throw damaged(`Unknown GGUF type ${type}`);
+  return size;
 }
 
 /** Reads only the metadata block at the start of a GGUF file; the weights are never touched. */
@@ -164,16 +200,20 @@ export function readGgufSummary(path: string): GgufSummary {
   const fd = openSync(path, 'r');
   try {
     const reader = new Reader(fd);
-    if (reader.u32() !== MAGIC) throw new Error('Not a GGUF file');
+    if (reader.u32() !== MAGIC) throw damaged('Not a GGUF file');
     const version = reader.u32();
-    if (version < 2 || version > 3) throw new Error(`Unsupported GGUF version ${version}`);
+    if (version < 2 || version > 3) throw damaged(`Unsupported GGUF version ${version}`);
     reader.u64();
     const kvCount = reader.u64();
+    if (kvCount > MAX_KEYS) throw damaged('GGUF header has too many keys');
     const kv = new Map<string, unknown>();
     for (let i = 0; i < kvCount; i++) {
-      const key = reader.string();
-      const value = reader.value(reader.u32() as T);
-      if (value !== undefined) kv.set(key, value);
+      const key = reader.string(MAX_KEY) ?? '';
+      const type = reader.u32() as T;
+      const longest = TEXTS.get(key);
+      if (type === T.STRING && longest !== undefined) kv.set(key, reader.string(longest));
+      else if (type !== T.STRING && type !== T.ARRAY && SCALARS.test(key)) kv.set(key, reader.scalar(type));
+      else reader.skipValue(type);
     }
     const text = (key: string) => (typeof kv.get(key) === 'string' ? (kv.get(key) as string) : null);
     const architecture = text('general.architecture');

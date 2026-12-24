@@ -18,7 +18,8 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
   split in `shares.ts`, the BIP39 list in `bip39-english.ts`), `ipc.ts` (router + locked guard), `core-handlers.ts` (vault and settings handlers), `window.ts` (window, `app://`
   protocol, renderer session), `paths.ts`
 - `src/main/models` — Hugging Face resolution (`hf.ts`), sign-in with Hugging Face (`hf-auth.ts`), network
-  allowlist (`net.ts`), downloads, installed-model registry (`models.json`), GGUF header reader;
+  allowlist (`net.ts`), downloads, installed-model registry (`models.json`; every install has a folder of its own,
+  older ones share one per repo), GGUF header reader (bounded, it runs in main on unvetted files);
   `model-handlers.ts` registers their IPC
 - `src/main/runtime` — `ModelRuntime` (`types.ts`) and its llama-server implementation: one chat server, one embedding
   server started on first use. Generation code programs against `ModelRuntime`, never against llama-server directly
@@ -65,6 +66,10 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
   `resources/bin/locret-island/`. macOS takes Live Activities only from an app LaunchServices started, so
   `src/main/island/agent.ts` starts it with `open`; the extension must stay signed with the app sandbox
   (`widget.entitlements`). Lock now is a `Link` to its URL scheme, since App Intents need a team id
+- `native/locret-server` — C++ host for llama-server, built to `resources/bin/locret-server/locret-server`: the program
+  the app starts. It watches for the app's exit, enters its sandbox, then calls the `llama_server()` that
+  llama-server's own `main` calls, in `../llama-server/libllama-server-impl.dylib` (so a local build of llama.cpp has
+  to be one with shared libraries). Built after `fetch-llama-server.mjs`, which places that library
 - `scripts/fetch-llama-server.mjs` — places a pinned llama.cpp release (tag + SHA-256) in `resources/bin/llama-server/`;
   part of `build:native`. Bump both constants together. `--local-build <checkout>` puts a build from source there
   instead, for development while no release has a change the app needs (stamped with its commit, announced on
@@ -158,12 +163,19 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   wrote anywhere: it would let page text leak chat text to any server. Result URLs are shown and copied, never
   opened; the renderer still has no channel that takes a URL. With the setting off every prompt is byte-identical
   to what it was before web search.
-- llama-server: listens only on a UNIX socket in `<data>/run` (0700), falling back to 127.0.0.1 only when the socket
-  path is too long; per-process API key passed through fd 3, never argv, env or a file. Spawned with a scrubbed env
+- llama-server: listens only on a UNIX socket in `<data>/run` (0700), or when that path is too long for one, in a new
+  0700 folder in the user's temp directory (`socketDirectory`), never on a port; per-process API key passed through fd 3, never argv, env or a file. Spawned with an empty env
   (it honours `LLAMA_ARG_*`, which could enable log files or slot saving) and `--no-webui --offline --no-slots
   --cache-ram 0`; never add `--slot-save-path`, `--log-file`, `--log-prompts-dir`, `--webui`, `--tools`, `--connect`,
   `--media-path` or http(s) image URLs (images go as data: URLs). Its output is kept only until the model is ready and
   then dropped, so nothing captured can hold conversation text.
+- llama-server's process is `native/locret-server`: one process, not a supervisor and a child, so nothing is left to
+  run on when either is killed. A kqueue `NOTE_EXIT` on the app ends it when the app dies, SIGKILL included;
+  `cleanupStaleServers` is only the backstop. Its sandbox starts from `deny default`: it reads its model's folder
+  and its own, writes only macOS's cache of compiled Metal shaders and its socket, and has no other network, process,
+  signal, or service (LaunchServices, Apple events, logging and the keychain included). In that profile a deny takes
+  back an imported allow only if it has a filter; `locret-server.test.ts` asks the real binary what it can do. A
+  model's paths are given with symlinks resolved (`ModelRegistry.folderOf`), as the sandbox sees them.
 - Lock hook: `ModelRuntime.wipeConversationState` (registered with `vault.onLock`) aborts requests, kills the embedding
   server and kills any chat server that has seen conversation text, then reloads the model. Slot erase is not enough:
   llama-server keeps the last prompt and reply for debugging after an erase. Shutdown runs before the lock on quit.
@@ -259,7 +271,7 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   in a sandbox that denies every file write and all network before reading input, and checks the same size and
   pixel limits as `ATTACHMENT_LIMITS` (keep the two in step) before decoding. Main re-sniffs what comes back.
   PDF text comes from pdf.js in main, given bytes only: no URLs, no WebAssembly, no rendering, no scripting.
-- llama-server's PATH stays `/usr/bin:/bin`: it runs `ffmpeg`/`ffprobe` from PATH for media it cannot decode itself.
+- llama-server starts `ffmpeg`/`ffprobe` only for video, which the app never sends; its sandbox refuses it any program.
   Vision models load with `--image-max-tokens` so the runtime's per-image token estimate is an upper bound.
 - `Settings.appearance` (absent = `'locret'`) is in settings.json; the macOS look applies only in the unlocked shell,
   and main keeps the window opaque black (no vibrancy) whenever the vault is not unlocked.

@@ -1,24 +1,35 @@
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import {
+  existsSync,
+  lstatSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { request as httpRequest, type IncomingMessage } from 'node:http';
-import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Writable } from 'node:stream';
 import { AppError } from '../errors';
 import { ensurePrivateDir } from '../private-files';
 
 export interface ServerOptions {
+  /** native/locret-server, which runs llama-server inside itself, sandboxed, and ends when this process does. */
   binary: string;
   /** Private (0700) directory for the socket and pid file. */
   runDir: string;
   name: 'chat' | 'embedding';
+  /** The one folder of the user's the server may read, with every symlink resolved. */
+  modelDir: string;
   /** Model and tuning flags; transport, key and privacy flags are added here. */
   args: string[];
   readyTimeoutMs?: number;
 }
-
-type Transport = { socketPath: string } | { host: '127.0.0.1'; port: number };
 
 // macOS limits sun_path to 104 bytes including the terminator.
 const MAX_SOCKET_PATH = 103;
@@ -53,7 +64,7 @@ export class LlamaServer {
 
   private constructor(
     private readonly child: ChildProcess,
-    private readonly transport: Transport,
+    private readonly socketPath: string,
     private readonly key: string,
     private readonly files: string[],
   ) {
@@ -68,23 +79,21 @@ export class LlamaServer {
       throw new AppError('unavailable', 'The bundled llama-server is missing. Reinstall Locret.');
     }
     ensurePrivateDir(options.runDir);
-    const socketPath = join(options.runDir, `${options.name}.sock`);
+    const socket = `${options.name}.sock`;
+    const socketDir = socketDirectory(options.runDir, socket);
+    const socketPath = join(socketDir, socket);
     const pidFile = join(options.runDir, `${options.name}.pid`);
     rmSync(socketPath, { force: true });
-    const transport: Transport =
-      Buffer.byteLength(socketPath) <= MAX_SOCKET_PATH ? { socketPath } : { host: '127.0.0.1', port: await freePort() };
-    const host = 'socketPath' in transport ? `${options.name}.sock` : transport.host;
-    const port = 'port' in transport ? ['--port', String(transport.port)] : [];
     const key = randomBytes(32).toString('base64url');
 
     // The key reaches the server through an inherited pipe read as /dev/fd/3: never in argv (any user can
     // read argv with ps), never in a file.
     const child = spawn(
       options.binary,
-      [...options.args, ...PRIVACY_FLAGS, '--host', host, ...port, '--api-key-file', '/dev/fd/3'],
+      [options.modelDir, socket, ...options.args, ...PRIVACY_FLAGS, '--api-key-file', '/dev/fd/3'],
       {
-        cwd: options.runDir,
-        env: { HOME: process.env.HOME ?? '/', TMPDIR: process.env.TMPDIR ?? '/tmp', PATH: '/usr/bin:/bin' },
+        cwd: socketDir,
+        env: {},
         stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
       },
     );
@@ -104,7 +113,10 @@ export class LlamaServer {
     child.stdout?.on('data', collect);
     child.stderr?.on('data', collect);
 
-    const server = new LlamaServer(child, transport, key, [pidFile, socketPath]);
+    const server = new LlamaServer(child, socketPath, key, [
+      pidFile,
+      socketDir === options.runDir ? socketPath : socketDir,
+    ]);
     try {
       await server.#waitReady(options.readyTimeoutMs ?? 5 * 60_000);
     } catch (error) {
@@ -158,7 +170,7 @@ export class LlamaServer {
     const payload = body === undefined ? undefined : Buffer.from(JSON.stringify(body));
     return new Promise((resolve, reject) => {
       const req = httpRequest({
-        ...this.transport,
+        socketPath: this.socketPath,
         method,
         path,
         signal,
@@ -201,13 +213,46 @@ export class LlamaServer {
   }
 
   #cleanup(): void {
-    for (const file of this.files) rmSync(file, { force: true });
+    for (const file of this.files) rmSync(file, { force: true, recursive: true });
   }
 }
 
 /**
- * After a crash of the app, a server from the previous run may still be alive and its socket left
- * behind. Pid files are checked against the process name so a reused pid is never killed.
+ * Where the socket goes: `runDir`, or when that path is too long for one, a new folder in the user's temp
+ * directory. Its random name and 0700 mode come with its creation, so no other user can have made it first.
+ */
+export function socketDirectory(runDir: string, socket: string): string {
+  const fits = (dir: string) => Buffer.byteLength(join(dir, socket)) <= MAX_SOCKET_PATH;
+  if (fits(runDir)) return runDir;
+  for (const parent of shortParents()) {
+    const template = join(parent, shortPrefix(runDir));
+    if (fits(`${template}XXXXXX`)) return mkdtempSync(template);
+  }
+  throw new AppError('unavailable', 'Locret found no private folder for the model server’s socket.');
+}
+
+/** Folders in which no other user can rename or replace what this one makes. */
+function shortParents(): string[] {
+  return [tmpdir(), '/private/tmp'].flatMap((path) => {
+    try {
+      const { mode, uid } = statSync(path);
+      const ours = uid === 0 || uid === process.getuid?.();
+      return ours && ((mode & 0o022) === 0 || (mode & 0o1000) !== 0) ? [realpathSync(path)] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
+/** Names the data directory it stands in for, so what a crash left behind is found again. */
+function shortPrefix(runDir: string): string {
+  return `locret-${createHash('sha256').update(runDir).digest('hex').slice(0, 8)}-`;
+}
+
+/**
+ * The servers end with the app however it ends; this is for one that somehow did not, or that an older version
+ * left, and for the sockets of a crash. Pid files are checked against the process name so a reused pid is never
+ * killed.
  */
 export function cleanupStaleServers(runDir: string): void {
   ensurePrivateDir(runDir);
@@ -215,7 +260,7 @@ export function cleanupStaleServers(runDir: string): void {
     const path = join(runDir, entry);
     if (entry.endsWith('.pid')) {
       const pid = Number.parseInt(readFileSync(path, 'utf8'), 10);
-      if (Number.isInteger(pid) && pid > 1 && isLlamaServer(pid)) {
+      if (Number.isInteger(pid) && pid > 1 && isModelServer(pid)) {
         try {
           process.kill(pid, 'SIGKILL');
         } catch {
@@ -227,29 +272,26 @@ export function cleanupStaleServers(runDir: string): void {
       rmSync(path, { force: true });
     }
   }
-}
-
-function isLlamaServer(pid: number): boolean {
-  try {
-    return execFileSync('/bin/ps', ['-p', String(pid), '-o', 'comm='], { encoding: 'utf8' })
-      .trim()
-      .endsWith('llama-server');
-  } catch {
-    return false;
+  for (const parent of shortParents()) {
+    for (const entry of readdirSync(parent)) {
+      if (!entry.startsWith(shortPrefix(runDir))) continue;
+      const path = join(parent, entry);
+      try {
+        if (lstatSync(path).uid === process.getuid?.()) rmSync(path, { recursive: true, force: true });
+      } catch {
+        // Gone since it was listed.
+      }
+    }
   }
 }
 
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const probe = createServer();
-    probe.once('error', reject);
-    probe.listen(0, '127.0.0.1', () => {
-      const address = probe.address();
-      probe.close(() =>
-        typeof address === 'object' && address ? resolve(address.port) : reject(new Error('no port')),
-      );
-    });
-  });
+function isModelServer(pid: number): boolean {
+  try {
+    const name = execFileSync('/bin/ps', ['-p', String(pid), '-o', 'comm='], { encoding: 'utf8' }).trim();
+    return name.endsWith('locret-server') || name.endsWith('llama-server');
+  } catch {
+    return false;
+  }
 }
 
 function describeExit(code: number | null, signal: NodeJS.Signals | null): string {

@@ -106,6 +106,8 @@ export interface FakeHf {
   cutAfter: number | null;
   /** Delay between body chunks, so a test can pause mid-transfer. */
   chunkDelayMs: number;
+  /** Give no Content-Length, and after the file go on sending until the client hangs up. */
+  endless: boolean;
   close(): Promise<void>;
 }
 
@@ -129,6 +131,7 @@ export async function startFakeHf(repos: FakeRepo[]): Promise<FakeHf> {
     cdnOrigin: '',
     cutAfter: null,
     chunkDelayMs: 0,
+    endless: false,
     close: () => new Promise((resolve) => server.close(() => resolve())),
   };
 
@@ -238,7 +241,7 @@ export async function startFakeHf(repos: FakeRepo[]): Promise<FakeHf> {
       if (start >= file.bytes.length) return send(res, 416, {});
       const body = file.bytes.subarray(start);
       res.writeHead(range ? 206 : 200, {
-        'content-length': body.length,
+        ...(state.endless ? {} : { 'content-length': body.length }),
         ...(range ? { 'content-range': `bytes ${start}-${file.bytes.length - 1}/${file.bytes.length}` } : {}),
       });
       const cut = state.cutAfter;
@@ -252,6 +255,10 @@ export async function startFakeHf(repos: FakeRepo[]): Promise<FakeHf> {
         if (!res.write(body.subarray(offset, offset + step))) await new Promise((r) => res.once('drain', r));
         if (state.chunkDelayMs) await new Promise((r) => setTimeout(r, state.chunkDelayMs));
         if (res.destroyed) return;
+      }
+      while (state.endless && !res.destroyed) {
+        res.write(Buffer.alloc(step));
+        await new Promise((r) => setTimeout(r, 1));
       }
       return res.end();
     }

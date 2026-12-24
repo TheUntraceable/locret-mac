@@ -63,6 +63,17 @@ export function isRepoId(value: string): boolean {
   return rest.length === 0 && owner !== undefined && repo !== undefined && NAME.test(owner) && NAME.test(repo);
 }
 
+/** A path inside a repo that is only that: no way up, and a name at the end that can be used as one on disk. */
+export function isRepoPath(path: string): boolean {
+  return path.length <= 1000 && path.split('/').every(isPlainName);
+}
+
+/** One path component, safe to join to a directory. */
+export function isPlainName(name: string): boolean {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: they are what is being refused.
+  return name.length > 0 && name !== '.' && name !== '..' && !/[/\\\u0000-\u001f]/.test(name);
+}
+
 export interface HfTreeFile {
   path: string;
   size: number;

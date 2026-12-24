@@ -1,8 +1,9 @@
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import type { Id, InstalledModel, ModelKind } from '../../shared/types';
 import { writePrivateFile } from '../private-files';
 import { type ProjectorInputs, readGgufSummary } from './gguf';
+import { isPlainName, isRepoId, isRepoPath } from './hf';
 
 /** What main keeps per install; `InstalledModel` is the view the renderer gets. */
 export interface ModelRecord {
@@ -10,6 +11,11 @@ export interface ModelRecord {
   kind: ModelKind;
   repoId: string;
   revision: string;
+  /**
+   * The first file's path inside the repo. Absent in entries from before each install had a folder of its own:
+   * those know only the file's name, and share a folder with whatever else of the repo was installed then.
+   */
+  filePath?: string;
   /** Directory under the models root holding every file of this install. */
   dir: string;
   /** All shards in order; the first is what llama-server is given. */
@@ -66,12 +72,25 @@ export class ModelRegistry {
     return this.records().find((record) => record.id === id) ?? null;
   }
 
-  find(repoId: string, firstFile: string): ModelRecord | null {
-    return this.records().find((record) => record.repoId === repoId && record.files[0] === firstFile) ?? null;
+  /** The install of a file by its path in the repo; an entry that knows only a name is found by that. */
+  find(repoId: string, filePath: string): ModelRecord | null {
+    const candidates = this.records().filter((record) => record.repoId === repoId);
+    const name = filePath.split('/').pop();
+    return (
+      candidates.find((record) => record.filePath === filePath) ??
+      candidates.find((record) => record.filePath === undefined && record.files[0] === name) ??
+      null
+    );
   }
 
   pathOf(record: ModelRecord, file: string): string {
     return join(this.modelsRoot, record.dir, file);
+  }
+
+  /** An install's folder with symlinks resolved, as the server's sandbox sees it: people move models to other disks. */
+  folderOf(record: ModelRecord): string {
+    const folder = join(this.modelsRoot, record.dir);
+    return existsSync(folder) ? realpathSync(folder) : folder;
   }
 
   add(record: ModelRecord): void {
@@ -79,7 +98,7 @@ export class ModelRegistry {
     this.#save();
   }
 
-  /** Removes the entry and its directory. */
+  /** Removes the entry and its directory, or from a directory it shares only the files no other entry uses. */
   remove(id: Id): void {
     const record = this.#records.find((existing) => existing.id === id);
     if (!record) return;
@@ -88,10 +107,11 @@ export class ModelRegistry {
     const dir = resolve(this.modelsRoot, record.dir);
     const inside = relative(this.modelsRoot, dir);
     if (inside && !inside.startsWith('..')) {
-      const shared = this.#records.some((other) => resolve(this.modelsRoot, other.dir) === dir);
-      if (shared) {
+      const sharers = this.#records.filter((other) => isSameFile(resolve(this.modelsRoot, other.dir), dir));
+      if (sharers.length > 0) {
+        const kept = sharers.flatMap((other) => [...other.files, other.projector ?? []].flat());
         for (const file of [...record.files, record.projector]) {
-          if (file && !this.#records.some((other) => other.files.includes(file) || other.projector === file)) {
+          if (file && !kept.some((other) => isSameFile(join(dir, other), join(dir, file)))) {
             rmSync(join(dir, file), { force: true });
           }
         }
@@ -111,6 +131,12 @@ export class ModelRegistry {
     const models = this.#records.map(toInstalled);
     for (const listener of this.#listeners) listener(models);
   }
+}
+
+/** By identity and not by name: two spellings differing only in case are one file on most Macs. */
+function isSameFile(a: string, b: string): boolean {
+  const [first, second] = [a, b].map((path) => statSync(path, { throwIfNoEntry: false }));
+  return a === b || (first !== undefined && first.ino === second?.ino && first.dev === second.dev);
 }
 
 /** A projector whose header cannot be read is taken for a vision one, as every projector once was. */
@@ -163,11 +189,12 @@ function load(file: string): ModelRecord[] {
       typeof entry.id === 'string' &&
       (entry.kind === 'chat' || entry.kind === 'embedding' || entry.kind === 'voice') &&
       typeof entry.repoId === 'string' &&
-      typeof entry.dir === 'string' &&
-      !entry.dir.includes('..') &&
+      isRepoId(entry.repoId) &&
+      (entry.filePath === undefined || (typeof entry.filePath === 'string' && isRepoPath(entry.filePath))) &&
       Array.isArray(entry.files) &&
       entry.files.length > 0 &&
-      entry.files.every((file: unknown) => typeof file === 'string' && !file.includes('/') && !file.includes('..')) &&
-      (entry.projector === null || (typeof entry.projector === 'string' && !entry.projector.includes('/'))),
+      [entry.dir, ...entry.files, ...(entry.projector === null ? [] : [entry.projector])].every(
+        (name: unknown) => typeof name === 'string' && isPlainName(name),
+      ),
   );
 }

@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { AUDIO_BYTES_PER_SECOND, AUDIO_FORMAT, type Id, type ModelRuntimeState } from '../../shared/types';
 import { AppError } from '../errors';
 import { templateSupportsReasoning } from '../models/gguf';
@@ -118,12 +119,12 @@ export class LlamaRuntime implements ModelRuntime {
     this.#stopChat();
     this.#set({ status: 'loading', modelId, contextLength: context, error: null });
 
-    const registry = this.options.registry;
+    const modelDir = this.options.registry.folderOf(record);
     const args = [
       '--model',
-      registry.pathOf(record, record.files[0] ?? ''),
+      join(modelDir, record.files[0] ?? ''),
       ...(record.projector
-        ? ['--mmproj', registry.pathOf(record, record.projector), '--image-max-tokens', String(IMAGE_TOKEN_ESTIMATE)]
+        ? ['--mmproj', join(modelDir, record.projector), '--image-max-tokens', String(IMAGE_TOKEN_ESTIMATE)]
         : []),
       '--ctx-size',
       String(context),
@@ -141,6 +142,7 @@ export class LlamaRuntime implements ModelRuntime {
         binary: this.options.binary,
         runDir: this.options.runDir,
         name: 'chat',
+        modelDir,
         args,
         readyTimeoutMs: this.options.readyTimeoutMs,
       });
@@ -491,13 +493,15 @@ export class LlamaRuntime implements ModelRuntime {
     const record = this.#embeddingRecord();
     if (!record) return Promise.reject(new AppError('unavailable', 'The embedding model is not installed'));
     const generation = this.#embeddingGeneration;
+    const modelDir = this.options.registry.folderOf(record);
     const start = LlamaServer.start({
       binary: this.options.binary,
       runDir: this.options.runDir,
       name: 'embedding',
+      modelDir,
       args: [
         '--model',
-        this.options.registry.pathOf(record, record.files[0] ?? ''),
+        join(modelDir, record.files[0] ?? ''),
         '--embedding',
         '--ctx-size',
         String(EMBEDDING_CONTEXT),

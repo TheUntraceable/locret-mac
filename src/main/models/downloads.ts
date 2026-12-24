@@ -1,15 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import {
-  createReadStream,
-  createWriteStream,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  statSync,
-} from 'node:fs';
-import { join } from 'node:path';
+import { createReadStream, createWriteStream, existsSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import {
   type Download,
@@ -30,13 +21,14 @@ import {
   isDraftHead,
   isProjector,
   isRepoId,
+  isRepoPath,
   openGated,
   parseQuantization,
   resolveUrl,
   shardPaths,
 } from './hf';
 import { type NetworkPolicy, networkError, openUrl } from './net';
-import { type ModelRegistry, readProjectorInputs } from './registry';
+import { type ModelRecord, type ModelRegistry, readProjectorInputs } from './registry';
 
 export interface DownloadRequest {
   kind: ModelKind;
@@ -92,6 +84,8 @@ const DISK_MARGIN = 2 * 1024 ** 3;
 const HASH_MISMATCH =
   'The downloaded file did not match the checksum Hugging Face publishes, so it was deleted. Try downloading it again.';
 
+const UNEXPECTED_SIZE = 'Hugging Face sent a file of an unexpected size';
+
 /** What native/locret-voice reads of `VOICE_MODEL`, at its pinned commit; the weights are first, as in any install. */
 export const VOICE_MODEL_FILES = [
   {
@@ -116,6 +110,22 @@ export const VOICE_MODEL_FILES = [
   },
   { path: 'config.json', size: 5882, sha256: '6205fe41f5f7591e2f0d666b20464a79a983097f67e91341bfad159edca1d33e' },
 ] as const;
+
+/** The part of an entry that depends on what is in the files. */
+type ModelFacts = Omit<
+  ModelRecord,
+  'id' | 'repoId' | 'revision' | 'filePath' | 'dir' | 'files' | 'sizeBytes' | 'installedAt'
+>;
+
+const VOICE: ModelFacts = {
+  kind: 'voice',
+  projector: null,
+  quantization: null,
+  displayName: VOICE_MODEL.displayName,
+  architecture: null,
+  maxContextLength: null,
+  reasoning: false,
+};
 
 /**
  * One download runs at a time; others wait as queued. A download is the model (all shards) plus its
@@ -153,6 +163,9 @@ export class DownloadManager {
   async start(request: DownloadRequest): Promise<Download> {
     // The repo id becomes a directory name under the models root, so it must be exactly owner/name.
     if (!isRepoId(request.repoId)) throw new AppError('invalid-request', 'That is not a Hugging Face repository');
+    if (![request.filePath, request.projectorPath ?? 'none'].every(isRepoPath)) {
+      throw new AppError('invalid-request', 'That is not a file in a Hugging Face repository');
+    }
     const existing = this.#records.find(
       (record) => record.repoId === request.repoId && record.filePath === request.filePath,
     );
@@ -160,9 +173,8 @@ export class DownloadManager {
       if (existing.status === 'paused' || existing.status === 'failed') return this.resume(existing.id);
       return this.#view(existing);
     }
-    if (this.options.registry.find(request.repoId, request.filePath)) {
-      throw new AppError('invalid-request', 'This model is already installed');
-    }
+    const installed = this.options.registry.find(request.repoId, request.filePath);
+    if (installed?.filePath) throw new AppError('invalid-request', 'This model is already installed');
 
     const tree = await fetchRepoTree(
       request.repoId,
@@ -187,6 +199,15 @@ export class DownloadManager {
       isDraftHead(request.filePath)
     ) {
       throw new AppError('not-found', `${request.filePath} is not a GGUF model in ${request.repoId}`);
+    }
+    if (installed) {
+      // An old entry knows only the file's name, which a repo can have in two folders; the size then tells.
+      const name = installed.files[0] ?? '';
+      const namesakes = tree.files.filter((file) => basename(file.path) === name);
+      const { size } = statSync(this.options.registry.pathOf(installed, name));
+      if (namesakes.length < 2 || size === first.size) {
+        throw new AppError('invalid-request', 'This model is already installed');
+      }
     }
     const shardCount = Number(request.filePath.match(/-\d{5}-of-(\d{5})\.gguf$/i)?.[1] ?? 1);
     const files = shardPaths(request.filePath, shardCount).map((path) => describe(path, false));
@@ -221,14 +242,7 @@ export class DownloadManager {
     gated: boolean,
     files: DownloadFile[],
   ): Download {
-    const total = files.reduce((sum, file) => sum + file.size, 0);
-    const free = this.options.freeDiskBytes();
-    if (total + DISK_MARGIN > free) {
-      throw new AppError(
-        'unavailable',
-        `Not enough free disk space: this download needs ${formatGB(total)} plus ${formatGB(DISK_MARGIN)} to spare, and ${formatGB(free)} is free.`,
-      );
-    }
+    this.#checkDiskSpace(files.reduce((sum, file) => sum + file.size, 0));
 
     const record: DownloadRecord = {
       id: randomUUID(),
@@ -250,6 +264,20 @@ export class DownloadManager {
     return this.#view(record);
   }
 
+  /** Counts what the downloads already running or waiting have yet to write: none of it shows in the free space. */
+  #checkDiskSpace(needed: number): void {
+    const others = this.#records
+      .filter((record) => ['queued', 'downloading'].includes(record.status))
+      .reduce((sum, record) => sum + this.#total(record) - this.#partialBytes(record), 0);
+    const free = this.options.freeDiskBytes();
+    if (needed + others + DISK_MARGIN <= free) return;
+    const waiting = others > 0 ? `, the downloads before it another ${formatGB(others)},` : '';
+    throw new AppError(
+      'unavailable',
+      `Not enough free disk space: this download needs ${formatGB(needed)}${waiting} plus ${formatGB(DISK_MARGIN)} to spare, and ${formatGB(free)} is free.`,
+    );
+  }
+
   async pause(id: Id): Promise<Download> {
     const record = this.#get(id);
     if (record.status === 'queued' || record.status === 'downloading') {
@@ -262,6 +290,7 @@ export class DownloadManager {
   resume(id: Id): Download {
     const record = this.#get(id);
     if (record.status === 'paused' || record.status === 'failed') {
+      this.#checkDiskSpace(this.#total(record) - this.#partialBytes(record));
       record.error = null;
       this.#set(record, 'queued');
       this.#pump();
@@ -401,19 +430,31 @@ export class DownloadManager {
     const length = Number(response.headers['content-length'] ?? expected);
     if (length !== expected) {
       response.destroy();
-      throw new AppError('unavailable', 'Hugging Face sent a file of an unexpected size');
+      throw new AppError('unavailable', UNEXPECTED_SIZE);
     }
 
     const before = this.#partialBytes(record) - (existsSync(part) ? statSync(part).size : 0);
     let written = have;
-    response.on('data', (chunk: Buffer) => {
-      written += chunk.length;
-      meter.add(chunk.length);
-      this.#received.set(record.id, before + written);
-    });
+    const received = this.#received;
+    // Without a Content-Length only counting shows a server that sends more than the file, or never stops.
+    const counted = async function* (chunks: AsyncIterable<Buffer>) {
+      for await (const chunk of chunks) {
+        written += chunk.length;
+        if (written > file.size) throw new AppError('unavailable', UNEXPECTED_SIZE);
+        meter.add(chunk.length);
+        received.set(record.id, before + written);
+        yield chunk;
+      }
+    };
+    const output = createWriteStream(part, { flags: have > 0 ? 'a' : 'w', mode: 0o600 });
     try {
-      await pipeline(response, createWriteStream(part, { flags: have > 0 ? 'a' : 'w', mode: 0o600 }), { signal });
+      await pipeline(response, counted, output, { signal });
     } catch (error) {
+      if (written > file.size) {
+        // Whatever it was sending, it was not this file.
+        rmSync(part, { force: true });
+        received.set(record.id, before);
+      }
       throw networkError(error as NodeJS.ErrnoException, signal);
     }
     if (statSync(part).size !== file.size) {
@@ -424,72 +465,71 @@ export class DownloadManager {
     }
   }
 
+  /**
+   * Every install gets a folder of its own, named after the repo for whoever looks in Finder and after the download
+   * so that nothing else can be there. Nothing is moved before the files are known to be a model.
+   */
   #install(record: DownloadRecord, dir: string): void {
     const registry = this.options.registry;
-    const modelDir = record.repoId.replace('/', '__');
+    const names = record.files.map((file) => basename(file.path));
+    // Every voice file matched a hash pinned in this build, so there is nothing to find out about them.
+    const found = record.kind === 'voice' ? VOICE : this.#inspect(record, dir);
+
+    const modelDir = `${record.repoId.replace('/', '__')}-${record.id}`;
     const target = join(registry.modelsRoot, modelDir);
     ensurePrivateDir(registry.modelsRoot);
-    mkdirSync(target, { recursive: true, mode: 0o755 });
-    const names = record.files.map((file) => file.path.split('/').pop() ?? file.path);
-    for (const [index, name] of names.entries()) renameSync(join(dir, `${index}.part`), join(target, name));
-    rmSync(dir, { recursive: true, force: true });
+    // Only a crash between the move and the entry below can have left one.
+    rmSync(target, { recursive: true, force: true });
+    for (const [index, name] of names.entries()) renameSync(join(dir, `${index}.part`), join(dir, name));
+    renameSync(dir, target);
 
-    if (record.kind === 'voice') {
-      // Every file matched a hash pinned in this build, so there is nothing to find out about them.
-      registry.add({
-        id: randomUUID(),
-        kind: 'voice',
-        repoId: record.repoId,
-        revision: record.revision,
-        dir: modelDir,
-        files: names,
-        projector: null,
-        sizeBytes: this.#total(record),
-        quantization: null,
-        displayName: VOICE_MODEL.displayName,
-        architecture: null,
-        maxContextLength: null,
-        reasoning: false,
-        installedAt: Date.now(),
-      });
-      this.#completed(record);
-      return;
-    }
-    const modelFiles = names.filter((_, index) => !record.files[index]?.projector);
-    const projector = names.find((_, index) => record.files[index]?.projector) ?? null;
+    registry.add({
+      id: randomUUID(),
+      repoId: record.repoId,
+      revision: record.revision,
+      filePath: record.filePath,
+      dir: modelDir,
+      files: names.filter((_, index) => !record.files[index]?.projector),
+      sizeBytes: this.#total(record),
+      installedAt: Date.now(),
+      ...found,
+    });
+    this.#completed(record);
+  }
+
+  /** What the headers say of a downloaded model; throws, with the files deleted, when it is not one that can run. */
+  #inspect(record: DownloadRecord, dir: string): ModelFacts {
     let summary: ReturnType<typeof readGgufSummary>;
     try {
-      summary = readGgufSummary(join(target, modelFiles[0] ?? ''));
+      summary = readGgufSummary(join(dir, '0.part'));
     } catch {
-      for (const name of names) rmSync(join(target, name), { force: true });
+      this.#discard(record, dir);
       throw new AppError('corrupt', 'The downloaded file is not a readable GGUF model');
     }
     if (summary.isAdapter) {
-      for (const name of names) rmSync(join(target, name), { force: true });
+      this.#discard(record, dir);
       throw new AppError(
         'invalid-request',
         'The downloaded file is a LoRA adapter, not a model, so it can’t run on its own. It was deleted.',
       );
     }
     const kind: ModelKind = summary.isEmbedding ? 'embedding' : record.kind;
-    registry.add({
-      id: randomUUID(),
+    const projector = kind === 'chat' ? record.files.findIndex((file) => file.projector) : -1;
+    return {
       kind,
-      repoId: record.repoId,
-      revision: record.revision,
-      dir: modelDir,
-      files: modelFiles,
-      projector: kind === 'chat' ? projector : null,
-      ...(kind === 'chat' && projector ? { projectorInputs: readProjectorInputs(join(target, projector)) } : {}),
-      sizeBytes: record.files.reduce((sum, file) => sum + file.size, 0),
+      projector: projector < 0 ? null : basename(record.files[projector]?.path ?? ''),
+      ...(projector < 0 ? {} : { projectorInputs: readProjectorInputs(join(dir, `${projector}.part`)) }),
       quantization: parseQuantization(record.filePath),
       displayName: displayNameFor(record.repoId),
       architecture: summary.architecture,
       maxContextLength: summary.contextLength,
       reasoning: templateSupportsReasoning(summary.chatTemplate),
-      installedAt: Date.now(),
-    });
-    this.#completed(record);
+    };
+  }
+
+  #discard(record: DownloadRecord, dir: string): void {
+    rmSync(dir, { recursive: true, force: true });
+    this.#received.set(record.id, 0);
   }
 
   #completed(record: DownloadRecord): void {
@@ -595,18 +635,30 @@ function load(file: string): DownloadRecord[] {
     return [];
   }
   if (!Array.isArray(parsed)) return [];
+  // Checked as strictly as a new request is: these become URLs, and folders under the models root.
+  const isPath = (path: unknown): path is string => typeof path === 'string' && isRepoPath(path);
   return parsed.filter(
     (entry): entry is DownloadRecord =>
       typeof entry === 'object' &&
       entry !== null &&
       typeof entry.id === 'string' &&
       /^[0-9a-f-]{36}$/.test(entry.id) &&
+      (entry.kind === 'chat' || entry.kind === 'embedding' || entry.kind === 'voice') &&
       typeof entry.repoId === 'string' &&
+      isRepoId(entry.repoId) &&
       typeof entry.revision === 'string' &&
+      /^[0-9a-f]{40}$/.test(entry.revision) &&
+      isPath(entry.filePath) &&
+      (entry.projectorPath === null || isPath(entry.projectorPath)) &&
       Array.isArray(entry.files) &&
+      entry.files[0]?.path === entry.filePath &&
       entry.files.every(
         (file: DownloadFile) =>
-          typeof file?.path === 'string' && typeof file.size === 'number' && /^[0-9a-f]{64}$/.test(file.sha256),
+          isPath(file?.path) &&
+          Number.isSafeInteger(file.size) &&
+          file.size >= 0 &&
+          typeof file.sha256 === 'string' &&
+          /^[0-9a-f]{64}$/.test(file.sha256),
       ),
   );
 }

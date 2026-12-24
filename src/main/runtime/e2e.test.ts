@@ -22,7 +22,7 @@ const DATA_DIR = process.env.LOCRET_E2E_DIR ?? join(homedir(), 'Library', 'Appli
 // LOCRET_E2E_BINARY can point at the copy inside a packaged Locret.app to test it with the app's signature.
 const BINARY =
   process.env.LOCRET_E2E_BINARY ??
-  join(__dirname, '..', '..', '..', 'resources', 'bin', 'llama-server', 'llama-server');
+  join(__dirname, '..', '..', '..', 'resources', 'bin', 'locret-server', 'locret-server');
 const AUDIO_HELPER = join(__dirname, '..', '..', '..', 'resources', 'bin', 'locret-audio', 'locret-audio');
 const CHAT_REPO = 'https://huggingface.co/ggml-org/Qwen3.5-0.8B-GGUF';
 const CHAT_FILE = 'Qwen3.5-0.8B-Q4_0.gguf';
@@ -36,11 +36,11 @@ afterEach(() => {
   for (const runtime of runtimes.splice(0)) runtime.shutdown();
 });
 
-function llamaServerPids(): number[] {
+function modelServerPids(): number[] {
   const out = execFileSync('/bin/ps', ['-axo', 'pid=,comm='], { encoding: 'utf8' });
   return out
     .split('\n')
-    .filter((line) => line.trim().endsWith('/llama-server') || line.trim().endsWith(' llama-server'))
+    .filter((line) => line.trim().endsWith('/locret-server') || line.trim().endsWith(' locret-server'))
     .map((line) => Number.parseInt(line.trim(), 10));
 }
 
@@ -121,7 +121,7 @@ describe.skipIf(process.env.LOCRET_E2E !== '1')('end to end with Hugging Face an
     const runDir = join(DATA_DIR, 'run');
     cleanupStaleServers(runDir);
     log('data dir', DATA_DIR, 'binary', BINARY);
-    log('llama-server processes before', llamaServerPids());
+    log('model servers before', modelServerPids());
 
     const resolved = await resolveListing(CHAT_REPO, HUGGING_FACE_ONLY, totalmem());
     if (resolved.status !== 'found') throw new Error(`${CHAT_REPO} is gated`);
@@ -185,7 +185,7 @@ describe.skipIf(process.env.LOCRET_E2E !== '1')('end to end with Hugging Face an
     log('load', loaded, `${Math.round(performance.now() - t)} ms`, 'states', states);
     expect(loaded.status).toBe('loaded');
     log('capabilities', runtime.capabilities());
-    const firstPid = llamaServerPids()[0];
+    const firstPid = modelServerPids()[0];
     log('chat server pid', firstPid, 'socket', join(runDir, 'chat.sock'));
 
     const question: ChatMessage[] = [
@@ -286,7 +286,7 @@ describe.skipIf(process.env.LOCRET_E2E !== '1')('end to end with Hugging Face an
     log('before lock: repeat prompt cached tokens', warm.stats.cachedPromptTokens, 'of', warm.stats.promptTokens);
     expect(warm.stats.cachedPromptTokens).toBeGreaterThan(0);
 
-    const pidsBefore = llamaServerPids();
+    const pidsBefore = modelServerPids();
     t = performance.now();
     runtime.wipeConversationState();
     const killedAt = performance.now() - t;
@@ -307,7 +307,7 @@ describe.skipIf(process.env.LOCRET_E2E !== '1')('end to end with Hugging Face an
       runtime.state(),
       `${Math.round(performance.now() - t)} ms`,
       'new pids',
-      llamaServerPids(),
+      modelServerPids(),
     );
     expect(runtime.state().status).toBe('loaded');
     const cold = await collect(runtime.chat({ messages: secret, reasoning: false, maxTokens: 5 }));
@@ -316,9 +316,9 @@ describe.skipIf(process.env.LOCRET_E2E !== '1')('end to end with Hugging Face an
 
     const unloaded = await runtime.unload();
     await new Promise((resolve) => setTimeout(resolve, 200));
-    log('unload', unloaded, 'llama-server processes left', llamaServerPids());
+    log('unload', unloaded, 'model servers left', modelServerPids());
     expect(unloaded.status).toBe('unloaded');
-    expect(llamaServerPids()).toEqual([]);
+    expect(modelServerPids()).toEqual([]);
     expect(firstPid === undefined || !alive(firstPid)).toBe(true);
   });
 
@@ -350,9 +350,9 @@ describe.skipIf(process.env.LOCRET_E2E !== '1')('end to end with Hugging Face an
       expect(broken.status).toBe('error');
       expect(broken.error).toMatch(/GGUF|stopped while loading/);
 
-      const others = llamaServerPids();
+      const others = modelServerPids();
       expect((await runtime.load(good.id)).status).toBe('loaded');
-      const pid = llamaServerPids().find((candidate) => !others.includes(candidate));
+      const pid = modelServerPids().find((candidate) => !others.includes(candidate));
       if (!pid) throw new Error('no server started');
       process.kill(pid, 'SIGSEGV');
       while (runtime.state().status === 'loaded') await new Promise((resolve) => setTimeout(resolve, 20));
@@ -370,7 +370,7 @@ describe.skipIf(process.env.LOCRET_E2E !== '1')('end to end with Hugging Face an
       expect(again.status).toBe('loaded');
       runtime.shutdown();
       await new Promise((resolve) => setTimeout(resolve, 200));
-      expect(llamaServerPids()).toEqual([]);
+      expect(modelServerPids()).toEqual([]);
     } finally {
       rmSync(scratch, { recursive: true, force: true });
     }
