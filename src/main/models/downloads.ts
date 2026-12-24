@@ -21,6 +21,7 @@ import {
   isDraftHead,
   isProjector,
   isRepoId,
+  isRepoPath,
   openGated,
   parseQuantization,
   resolveUrl,
@@ -82,6 +83,8 @@ export interface DownloadManagerOptions {
 const DISK_MARGIN = 2 * 1024 ** 3;
 const HASH_MISMATCH =
   'The downloaded file did not match the checksum Hugging Face publishes, so it was deleted. Try downloading it again.';
+
+const UNEXPECTED_SIZE = 'Hugging Face sent a file of an unexpected size';
 
 /** What native/locret-voice reads of `VOICE_MODEL`, at its pinned commit; the weights are first, as in any install. */
 export const VOICE_MODEL_FILES = [
@@ -160,6 +163,9 @@ export class DownloadManager {
   async start(request: DownloadRequest): Promise<Download> {
     // The repo id becomes a directory name under the models root, so it must be exactly owner/name.
     if (!isRepoId(request.repoId)) throw new AppError('invalid-request', 'That is not a Hugging Face repository');
+    if (![request.filePath, request.projectorPath ?? 'none'].every(isRepoPath)) {
+      throw new AppError('invalid-request', 'That is not a file in a Hugging Face repository');
+    }
     const existing = this.#records.find(
       (record) => record.repoId === request.repoId && record.filePath === request.filePath,
     );
@@ -236,14 +242,7 @@ export class DownloadManager {
     gated: boolean,
     files: DownloadFile[],
   ): Download {
-    const total = files.reduce((sum, file) => sum + file.size, 0);
-    const free = this.options.freeDiskBytes();
-    if (total + DISK_MARGIN > free) {
-      throw new AppError(
-        'unavailable',
-        `Not enough free disk space: this download needs ${formatGB(total)} plus ${formatGB(DISK_MARGIN)} to spare, and ${formatGB(free)} is free.`,
-      );
-    }
+    this.#checkDiskSpace(files.reduce((sum, file) => sum + file.size, 0));
 
     const record: DownloadRecord = {
       id: randomUUID(),
@@ -265,6 +264,20 @@ export class DownloadManager {
     return this.#view(record);
   }
 
+  /** Counts what the downloads already running or waiting have yet to write: none of it shows in the free space. */
+  #checkDiskSpace(needed: number): void {
+    const others = this.#records
+      .filter((record) => ['queued', 'downloading'].includes(record.status))
+      .reduce((sum, record) => sum + this.#total(record) - this.#partialBytes(record), 0);
+    const free = this.options.freeDiskBytes();
+    if (needed + others + DISK_MARGIN <= free) return;
+    const waiting = others > 0 ? `, the downloads before it another ${formatGB(others)},` : '';
+    throw new AppError(
+      'unavailable',
+      `Not enough free disk space: this download needs ${formatGB(needed)}${waiting} plus ${formatGB(DISK_MARGIN)} to spare, and ${formatGB(free)} is free.`,
+    );
+  }
+
   async pause(id: Id): Promise<Download> {
     const record = this.#get(id);
     if (record.status === 'queued' || record.status === 'downloading') {
@@ -277,6 +290,7 @@ export class DownloadManager {
   resume(id: Id): Download {
     const record = this.#get(id);
     if (record.status === 'paused' || record.status === 'failed') {
+      this.#checkDiskSpace(this.#total(record) - this.#partialBytes(record));
       record.error = null;
       this.#set(record, 'queued');
       this.#pump();
@@ -416,19 +430,31 @@ export class DownloadManager {
     const length = Number(response.headers['content-length'] ?? expected);
     if (length !== expected) {
       response.destroy();
-      throw new AppError('unavailable', 'Hugging Face sent a file of an unexpected size');
+      throw new AppError('unavailable', UNEXPECTED_SIZE);
     }
 
     const before = this.#partialBytes(record) - (existsSync(part) ? statSync(part).size : 0);
     let written = have;
-    response.on('data', (chunk: Buffer) => {
-      written += chunk.length;
-      meter.add(chunk.length);
-      this.#received.set(record.id, before + written);
-    });
+    const received = this.#received;
+    // Without a Content-Length only counting shows a server that sends more than the file, or never stops.
+    const counted = async function* (chunks: AsyncIterable<Buffer>) {
+      for await (const chunk of chunks) {
+        written += chunk.length;
+        if (written > file.size) throw new AppError('unavailable', UNEXPECTED_SIZE);
+        meter.add(chunk.length);
+        received.set(record.id, before + written);
+        yield chunk;
+      }
+    };
+    const output = createWriteStream(part, { flags: have > 0 ? 'a' : 'w', mode: 0o600 });
     try {
-      await pipeline(response, createWriteStream(part, { flags: have > 0 ? 'a' : 'w', mode: 0o600 }), { signal });
+      await pipeline(response, counted, output, { signal });
     } catch (error) {
+      if (written > file.size) {
+        // Whatever it was sending, it was not this file.
+        rmSync(part, { force: true });
+        received.set(record.id, before);
+      }
       throw networkError(error as NodeJS.ErrnoException, signal);
     }
     if (statSync(part).size !== file.size) {
@@ -609,18 +635,30 @@ function load(file: string): DownloadRecord[] {
     return [];
   }
   if (!Array.isArray(parsed)) return [];
+  // Checked as strictly as a new request is: these become URLs, and folders under the models root.
+  const isPath = (path: unknown): path is string => typeof path === 'string' && isRepoPath(path);
   return parsed.filter(
     (entry): entry is DownloadRecord =>
       typeof entry === 'object' &&
       entry !== null &&
       typeof entry.id === 'string' &&
       /^[0-9a-f-]{36}$/.test(entry.id) &&
+      (entry.kind === 'chat' || entry.kind === 'embedding' || entry.kind === 'voice') &&
       typeof entry.repoId === 'string' &&
+      isRepoId(entry.repoId) &&
       typeof entry.revision === 'string' &&
+      /^[0-9a-f]{40}$/.test(entry.revision) &&
+      isPath(entry.filePath) &&
+      (entry.projectorPath === null || isPath(entry.projectorPath)) &&
       Array.isArray(entry.files) &&
+      entry.files[0]?.path === entry.filePath &&
       entry.files.every(
         (file: DownloadFile) =>
-          typeof file?.path === 'string' && typeof file.size === 'number' && /^[0-9a-f]{64}$/.test(file.sha256),
+          isPath(file?.path) &&
+          Number.isSafeInteger(file.size) &&
+          file.size >= 0 &&
+          typeof file.sha256 === 'string' &&
+          /^[0-9a-f]{64}$/.test(file.sha256),
       ),
   );
 }

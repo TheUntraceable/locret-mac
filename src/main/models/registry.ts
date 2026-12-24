@@ -3,6 +3,7 @@ import { join, relative, resolve } from 'node:path';
 import type { Id, InstalledModel, ModelKind } from '../../shared/types';
 import { writePrivateFile } from '../private-files';
 import { type ProjectorInputs, readGgufSummary } from './gguf';
+import { isPlainName, isRepoId, isRepoPath } from './hf';
 
 /** What main keeps per install; `InstalledModel` is the view the renderer gets. */
 export interface ModelRecord {
@@ -188,11 +189,12 @@ function load(file: string): ModelRecord[] {
       typeof entry.id === 'string' &&
       (entry.kind === 'chat' || entry.kind === 'embedding' || entry.kind === 'voice') &&
       typeof entry.repoId === 'string' &&
-      typeof entry.dir === 'string' &&
-      !entry.dir.includes('..') &&
+      isRepoId(entry.repoId) &&
+      (entry.filePath === undefined || (typeof entry.filePath === 'string' && isRepoPath(entry.filePath))) &&
       Array.isArray(entry.files) &&
       entry.files.length > 0 &&
-      entry.files.every((file: unknown) => typeof file === 'string' && !file.includes('/') && !file.includes('..')) &&
-      (entry.projector === null || (typeof entry.projector === 'string' && !entry.projector.includes('/'))),
+      [entry.dir, ...entry.files, ...(entry.projector === null ? [] : [entry.projector])].every(
+        (name: unknown) => typeof name === 'string' && isPlainName(name),
+      ),
   );
 }

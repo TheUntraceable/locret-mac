@@ -106,8 +106,20 @@ describe('ModelRegistry', () => {
 
     writeFileSync(file, '{not json');
     expect(new ModelRegistry(file, root).list()).toEqual([]);
-    writeFileSync(file, JSON.stringify([record({ dir: '../../etc' }), record({ id: 'm2', files: ['../x.gguf'] })]));
-    expect(new ModelRegistry(file, root).records()).toEqual([]);
+    mkdirSync(join(root, 'u__r', 'inner'), { recursive: true });
+    for (const name of ['m-Q4_0.gguf', 'a..b.gguf']) writeFileSync(join(root, 'u__r', name), 'x');
+    const hostile = [
+      { dir: '../../etc' },
+      { dir: '.' },
+      { dir: 'u__r/inner' },
+      { repoId: '../..' },
+      { filePath: '../m-Q4_0.gguf' },
+      { files: ['../x.gguf'] },
+      { projector: '..' },
+    ].map((bad) => record({ projector: null, ...bad }));
+    const good = record({ files: ['a..b.gguf'], filePath: 'x/a..b.gguf', projector: null });
+    writeFileSync(file, JSON.stringify([...hostile, good]));
+    expect(new ModelRegistry(file, root).records()).toEqual([good]);
   });
 
   it('knows a folder two old installs share by what it is, not how it is spelled', () => {

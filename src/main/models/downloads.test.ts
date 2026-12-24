@@ -72,7 +72,12 @@ afterEach(async () => {
 });
 
 async function setup(
-  options: { dir?: string; freeDisk?: number; credentials?: HfCredentials; voiceFiles?: typeof VOICE_FILES } = {},
+  options: {
+    dir?: string;
+    freeDisk?: number | (() => number);
+    credentials?: HfCredentials;
+    voiceFiles?: typeof VOICE_FILES;
+  } = {},
 ) {
   hf ??= await startFakeHf(REPOS);
   const dir = options.dir ?? tempDir();
@@ -86,7 +91,7 @@ async function setup(
     origin: hf.origin,
     credentials: options.credentials,
     voiceFiles: options.voiceFiles ?? VOICE_FILES,
-    freeDiskBytes: () => options.freeDisk ?? 1e12,
+    freeDiskBytes: () => (typeof options.freeDisk === 'function' ? options.freeDisk() : (options.freeDisk ?? 1e12)),
     onChanged: (download) => events.push(download),
     onProgress: () => {},
     progressIntervalMs: 20,
@@ -294,11 +299,89 @@ describe('DownloadManager', () => {
     expect(existsSync(join(dir, 'downloads.json')) && statSync(join(dir, 'downloads.json')).size).toBeLessThan(10);
   });
 
+  it('counts what other downloads have yet to write, and checks again on resume', async () => {
+    const margin = 2 * 1024 ** 3;
+    let free = margin + MODEL.length + PROJECTOR.length;
+    const { hf, manager } = await setup({ freeDisk: () => free });
+    hf.chunkDelayMs = 5;
+    const start = (filePath: string) =>
+      manager.start({ kind: 'chat', repoId: 'u/r', revision: 'main', filePath, projectorPath: null });
+    const first = await start('Tiny-Q4_0.gguf');
+    await expect(start('split/S-Q8_0-00001-of-00002.gguf')).rejects.toThrow(/before it another .* free/);
+    const small = await start('Embed-Q8_0.gguf');
+    expect(small.status).toBe('queued');
+
+    // A paused download takes nothing until it is resumed, and is then held to the room there is.
+    await manager.pause(small.id);
+    const { receivedBytes } = await manager.pause(first.id);
+    expect(receivedBytes).toBeGreaterThan(0);
+    free = margin + MODEL.length - receivedBytes - 1;
+    expect(() => manager.resume(first.id)).toThrow(/Not enough free disk space/);
+    expect(manager.list().map((download) => download.status)).toEqual(['paused', 'paused']);
+    free += 1;
+    expect(manager.resume(first.id).status).toBe('downloading');
+    expect(() => manager.resume(small.id)).toThrow(/before it another/);
+  });
+
+  it('stops a server that sends more than the file, which a missing Content-Length would hide', async () => {
+    const { dir, hf, registry, manager, settled } = await setup();
+    hf.endless = true;
+    const request = { kind: 'chat', repoId: 'u/r', revision: 'main', projectorPath: null } as const;
+    const started = await manager.start({ ...request, filePath: 'Tiny-Q4_0.gguf' });
+    expect(await settled(started.id)).toMatchObject({
+      status: 'failed',
+      receivedBytes: 0,
+      error: expect.stringContaining('unexpected size'),
+    });
+    expect(partials(dir).filter((file) => file.endsWith('.part'))).toEqual([]);
+    expect(registry.list()).toEqual([]);
+
+    hf.endless = false;
+    manager.resume(started.id);
+    expect(await settled(started.id)).toMatchObject({ status: 'completed' });
+  });
+
+  it('drops saved downloads that a request could not have made', async () => {
+    const saved = {
+      id: '0'.repeat(36),
+      kind: 'chat',
+      repoId: 'u/r',
+      revision: 'a'.repeat(40),
+      filePath: 'x/Tiny-Q4_0.gguf',
+      projectorPath: null,
+      files: [{ path: 'x/Tiny-Q4_0.gguf', size: 1, sha256: 'f'.repeat(64), projector: false }],
+      status: 'paused',
+      error: null,
+      startedAt: 1,
+    };
+    const at = (path: string) => ({ filePath: path, files: [{ ...saved.files[0], path }] });
+    const hostile = [
+      { repoId: '../..' },
+      { repoId: 'u/r/../../x' },
+      { revision: '../../../other/repo/resolve/main' },
+      { files: [] },
+      { files: [{ ...saved.files[0], size: -1 }] },
+      { files: [...saved.files, { ...saved.files[0], path: 'mmproj/..' }] },
+      { projectorPath: '../mmproj.gguf' },
+      at('../Tiny-Q4_0.gguf'),
+      at('/etc/x.gguf'),
+      at('x/..'),
+    ];
+    const dir = tempDir();
+    writeFileSync(
+      join(dir, 'downloads.json'),
+      JSON.stringify([...hostile.map((bad) => ({ ...saved, ...bad })), saved]),
+    );
+    const { manager } = await setup({ dir });
+    expect(manager.list()).toEqual([expect.objectContaining({ filePath: saved.filePath })]);
+  });
+
   it('rejects files that are not in the repo and projectors given as models', async () => {
     const { manager } = await setup();
     const start = (filePath: string, projectorPath: string | null = null) =>
       manager.start({ kind: 'chat', repoId: 'u/r', revision: 'main', filePath, projectorPath });
     await expect(start('missing.gguf')).rejects.toMatchObject({ code: 'not-found' });
+    await expect(start('../r/Tiny-Q4_0.gguf')).rejects.toMatchObject({ code: 'invalid-request' });
     await expect(start('mmproj-Tiny-Q8_0.gguf')).rejects.toMatchObject({ code: 'not-found' });
     await expect(start('Tiny-Q4_0.gguf', 'Embed-Q8_0.gguf')).rejects.toMatchObject({ code: 'invalid-request' });
     await expect(start('Tiny-LoRA-F16.gguf')).rejects.toMatchObject({ code: 'not-found' });
