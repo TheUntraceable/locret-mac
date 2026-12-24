@@ -19,10 +19,13 @@ import { AppError } from '../errors';
 import { ensurePrivateDir } from '../private-files';
 
 export interface ServerOptions {
+  /** native/locret-server, which runs llama-server inside itself, sandboxed, and ends when this process does. */
   binary: string;
   /** Private (0700) directory for the socket and pid file. */
   runDir: string;
   name: 'chat' | 'embedding';
+  /** The one folder of the user's the server may read, with every symlink resolved. */
+  modelDir: string;
   /** Model and tuning flags; transport, key and privacy flags are added here. */
   args: string[];
   readyTimeoutMs?: number;
@@ -87,10 +90,10 @@ export class LlamaServer {
     // read argv with ps), never in a file.
     const child = spawn(
       options.binary,
-      [...options.args, ...PRIVACY_FLAGS, '--host', socket, '--api-key-file', '/dev/fd/3'],
+      [options.modelDir, socket, ...options.args, ...PRIVACY_FLAGS, '--api-key-file', '/dev/fd/3'],
       {
         cwd: socketDir,
-        env: { HOME: process.env.HOME ?? '/', TMPDIR: process.env.TMPDIR ?? '/tmp', PATH: '/usr/bin:/bin' },
+        env: {},
         stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
       },
     );
@@ -247,8 +250,9 @@ function shortPrefix(runDir: string): string {
 }
 
 /**
- * After a crash of the app, a server from the previous run may still be alive and its socket left
- * behind. Pid files are checked against the process name so a reused pid is never killed.
+ * The servers end with the app however it ends; this is for one that somehow did not, or that an older version
+ * left, and for the sockets of a crash. Pid files are checked against the process name so a reused pid is never
+ * killed.
  */
 export function cleanupStaleServers(runDir: string): void {
   ensurePrivateDir(runDir);
@@ -256,7 +260,7 @@ export function cleanupStaleServers(runDir: string): void {
     const path = join(runDir, entry);
     if (entry.endsWith('.pid')) {
       const pid = Number.parseInt(readFileSync(path, 'utf8'), 10);
-      if (Number.isInteger(pid) && pid > 1 && isLlamaServer(pid)) {
+      if (Number.isInteger(pid) && pid > 1 && isModelServer(pid)) {
         try {
           process.kill(pid, 'SIGKILL');
         } catch {
@@ -281,11 +285,10 @@ export function cleanupStaleServers(runDir: string): void {
   }
 }
 
-function isLlamaServer(pid: number): boolean {
+function isModelServer(pid: number): boolean {
   try {
-    return execFileSync('/bin/ps', ['-p', String(pid), '-o', 'comm='], { encoding: 'utf8' })
-      .trim()
-      .endsWith('llama-server');
+    const name = execFileSync('/bin/ps', ['-p', String(pid), '-o', 'comm='], { encoding: 'utf8' }).trim();
+    return name.endsWith('locret-server') || name.endsWith('llama-server');
   } catch {
     return false;
   }

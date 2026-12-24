@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import type { Id, InstalledModel, ModelKind } from '../../shared/types';
 import { writePrivateFile } from '../private-files';
@@ -72,6 +72,12 @@ export class ModelRegistry {
 
   pathOf(record: ModelRecord, file: string): string {
     return join(this.modelsRoot, record.dir, file);
+  }
+
+  /** An install's folder with symlinks resolved, as the server's sandbox sees it: people move models to other disks. */
+  folderOf(record: ModelRecord): string {
+    const folder = join(this.modelsRoot, record.dir);
+    return existsSync(folder) ? realpathSync(folder) : folder;
   }
 
   add(record: ModelRecord): void {

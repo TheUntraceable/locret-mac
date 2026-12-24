@@ -107,7 +107,7 @@ async function start(): Promise<void> {
     onChanged: (download) => router.emit('downloads:changed', download),
     onProgress: (progress) => router.emit('downloads:progress', progress),
   });
-  const runtime = new LlamaRuntime({ binary: bundledBinary('llama-server', 'llama-server'), runDir, registry });
+  const runtime = new LlamaRuntime({ binary: bundledBinary('locret-server', 'locret-server'), runDir, registry });
   registerModelHandlers(router, { registry, downloads, runtime, policy: HUGGING_FACE_ONLY, account, dataDir });
   registry.onChange((models) => router.emit('models:changed', models));
   runtime.onState((state) => router.emit('models:runtime', state));
