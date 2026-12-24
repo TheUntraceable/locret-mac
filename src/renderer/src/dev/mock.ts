@@ -121,7 +121,11 @@ let idCounter = 0;
 const CANNED_PAGES = [
   { title: 'Lisbon tram network: routes and timetables', url: 'https://example.com/lisbon/trams' },
   { title: 'Weekend weather for Lisbon', url: 'https://example.org/weather/lisbon' },
-  { title: 'What changed in the latest release', url: 'https://example.net/blog/release-notes' },
+  // Goes to example.net, whatever its start says.
+  {
+    title: 'What changed in the latest release',
+    url: 'https://www.trusted.example.releases.and.downloads.for.every.system@example.net/blog/release-notes?from=search&page=1',
+  },
 ];
 
 const newId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${++idCounter}`;

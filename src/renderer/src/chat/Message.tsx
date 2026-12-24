@@ -32,7 +32,7 @@ import { thinkingTimes, useLiveReply } from '../state/live';
 import { models, useChatModels } from '../state/models';
 import { readAloud, speech, stopSpeech, useCanSpeak } from '../state/speech';
 import { openChat } from '../state/ui';
-import { TypesetLink } from '../typeset/link';
+import { siteFirst, TypesetLink } from '../typeset/link';
 import { Markdown } from '../typeset/markdown';
 import { MessageAttachments } from './attachments';
 import { DEFAULT_CHAT_SETTINGS, useChosenModel } from './chat-settings';
@@ -408,12 +408,12 @@ export function WebSearchChip({ search }: { search: WebSearch }) {
         {search.results.map((result) => (
           <div key={result.url} className="mx-1 rounded-[7px] px-2 py-2">
             <span className="selectable block truncate font-medium text-fg text-sm">{result.title}</span>
-            <span className="mt-0.5 block truncate text-muted text-sm">
+            <span className="wrap-anywhere mt-0.5 line-clamp-5 text-muted text-sm">
               <TypesetLink
                 href={result.url}
                 className="underline decoration-border-strong underline-offset-2 hover:text-fg"
               >
-                {result.url}
+                {siteFirst(result.url)}
               </TypesetLink>
             </span>
           </div>

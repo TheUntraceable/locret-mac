@@ -547,6 +547,12 @@ export const scenarios = [
       await page.key('Enter');
       await page.waitFor(`document.body.innerText.includes('Searched the web for')`);
       await page.wait(1200);
+      await page.shot('query');
+      await page.click({ text: 'Searched the web for', selector: 'main button', prefix: true });
+      await page.wait(300);
+      await page.shot('pages');
+      await page.click({ text: 'example.net', selector: 'a', prefix: true });
+      await page.wait(300);
     },
   },
   {

@@ -32,7 +32,8 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
   background embedding loop, hybrid search and recall selection (`search-index.ts`), in-memory vectors
   (`vectors.ts`), saved memories and the `save_memory` tool (`memories.ts`); `handlers.ts` registers their IPC
 - `src/main/web` — web search for chats that turned it on: the `web_search` tool and its limits (`tool.ts`), what a
-  query may not say (`query-guard.ts`, over the everyday words in `common-words.ts`), the Exa client behind `SearchWeb` (`exa.ts`). What the model reads of the results is built in `chat/prompt.ts`
+  query may not say (`query-guard.ts`, over the everyday words in `common-words.ts`), the Exa client behind
+  `SearchWeb` (`exa.ts`). What the model reads of the results is built in `chat/prompt.ts`
 - `src/main/speech` — replies read aloud in the owner's voice: their recordings (`voices.ts`), Markdown to what is
   said (`spoken-text.ts`, `numbers.ts`), one reply at a time (`speaker.ts`), lines the model rushed slowed to the
   owner's own pace (`pace.ts`), the helper's caller
@@ -153,7 +154,7 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   `prompt.ts` (through `untrusted`, never the system text), cut to
   the room `buildPrompt` set aside. Never add a tool that fetches a URL, and never send a URL the model or a page
   wrote anywhere: it would let page text leak chat text to any server. Result URLs are shown and copied, never
-  opened; the renderer still has no channel that takes a URL. With the setting off every prompt is byte-identical
+  opened, and every link shows its real host apart from the whole address, neither cut short; the renderer still has no channel that takes a URL. With the setting off every prompt is byte-identical
   to what it was before web search.
 - llama-server: listens only on a UNIX socket in `<data>/run` (0700), falling back to 127.0.0.1 only when the socket
   path is too long; per-process API key passed through fd 3, never argv, env or a file. Spawned with a scrubbed env
