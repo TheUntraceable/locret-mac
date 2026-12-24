@@ -1,9 +1,9 @@
 import { spawn } from 'node:child_process';
-import { copyFileSync, existsSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { copyFileSync, existsSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { tempDirs } from '../test/helpers';
-import { cleanupStaleServers, explainLoadFailure } from './server-process';
+import { cleanupStaleServers, explainLoadFailure, socketDirectory } from './server-process';
 
 const tempDir = tempDirs();
 
@@ -51,6 +51,39 @@ describe('cleanupStaleServers', () => {
       stale.kill('SIGKILL');
       bystander.kill('SIGKILL');
     }
+  });
+});
+
+describe('socketDirectory', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('is the run directory while its path is short enough for a socket', () => {
+    const runDir = join('/Users/someone/Library/Application Support/Locret', 'run');
+    expect(socketDirectory(runDir, 'embedding.sock')).toBe(runDir);
+  });
+
+  it('is otherwise a new private folder nobody can have made first, cleared at the next launch after a crash', () => {
+    const runDir = join(tempDir(), 'long'.repeat(20), 'run');
+    const elsewhere = tempDir();
+    // The user's own temp folder is watched by the image helper's test, which takes any new name in it for a leak.
+    vi.stubEnv('TMPDIR', '/private/tmp');
+    const left = socketDirectory(runDir, 'embedding.sock');
+    const another = socketDirectory(`${runDir}2`, 'embedding.sock');
+    writeFileSync(join(left, 'embedding.sock'), '');
+    expect(statSync(left).mode & 0o777).toBe(0o700);
+    expect(Buffer.byteLength(join(left, 'embedding.sock'))).toBeLessThanOrEqual(103);
+    expect(socketDirectory(runDir, 'embedding.sock')).not.toBe(left);
+
+    // One with the right name that leads elsewhere is removed, and what it leads to is not.
+    writeFileSync(join(elsewhere, 'kept'), '');
+    symlinkSync(elsewhere, `${left.slice(0, -6)}linked`);
+    cleanupStaleServers(runDir);
+    const prefix = basename(left).slice(0, -6);
+    expect(readdirSync(dirname(left)).filter((name) => name.startsWith(prefix))).toEqual([]);
+    expect(existsSync(join(elsewhere, 'kept'))).toBe(true);
+    expect(existsSync(another)).toBe(true);
+    cleanupStaleServers(`${runDir}2`);
+    expect(existsSync(another)).toBe(false);
   });
 });
 
