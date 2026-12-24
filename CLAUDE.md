@@ -7,7 +7,8 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
 - `bun run dev` — app with the Secure Enclave key, data in `~/Library/Application Support/Locret-dev`
 - `bun run dev:insecure` — same, with a software key (no Touch ID), data in `Locret-dev-insecure`
 - `bun run typecheck` / `lint` (Biome, warnings fail) / `test` (Vitest) / `build`
-- `bun run package` — `dist/mac-arm64/Locret.app`, arm64, ad-hoc signed, fuses flipped
+- `bun run package` — `dist/mac-arm64/Locret.app`, arm64, ad-hoc signed, fuses flipped, `THIRD_PARTY_NOTICES.txt`
+  rewritten, and the result checked by `scripts/verify-package.mjs`
 - `bun run check` — typecheck + lint + test + build; must pass before handing work back
 
 ## Layout
@@ -25,7 +26,8 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
   server started on first use. Generation code programs against `ModelRuntime`, never against llama-server directly
 - `src/main/chat` — chat and project storage (`store.ts`), the reply loop (`generation.ts`, one reply at a time), prompt assembly
   and context fitting (`prompt.ts`, the one place that decides what the model sees), attachment sniffing and limits
-  (`attachments.ts`), PDF text (`pdf.ts`), the image and audio helpers' callers (`image-helper.ts`,
+  (`attachments.ts`), PDF text (`pdf.ts`, over a process of its own: `pdf-process.ts` starts it, `pdf-worker.ts`
+  is what runs there), the image and audio helpers' callers (`image-helper.ts`,
   `audio-helper.ts`, both over `helper-process.ts`), the incognito chat (`incognito.ts`), sealed chats
   (`sealed.ts`); `chat-handlers.ts` registers their IPC
 - `src/main/search` — chunking and Markdown-to-text (`text.ts`), the keyword (FTS5) and vector index with its
@@ -47,6 +49,7 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
   `shell/Sidebar.tsx`. Sealed chats: `state/sealed.ts` (the list, the one open, Touch ID in progress) and
   `chat/sealing.tsx` (the closed view, seal/unseal/delete dialogs)
 - `src/shared` — `contract.ts` is the single source of truth for every IPC channel and event; `types.ts` its payloads
+- `native/shared` — the sandbox the image, audio and voice helpers put themselves in, compiled into each
 - `native/locret-key` — Swift Secure Enclave helper, built to `resources/bin/locret-key/Locret`: `create`/`agree`
   (P-256), `create-hybrid`/`agree-hybrid` (P-256 + ML-KEM-1024, macOS 26+, one `LAContext` for both keys). An agree
   request names its Touch ID reason from a fixed list (`AuthReason` in `key-provider.ts`); no text reaches the sheet
@@ -74,7 +77,12 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
   part of `build:native`. Bump both constants together. `--local-build <checkout>` puts a build from source there
   instead, for development while no release has a change the app needs (stamped with its commit, announced on
   every run, the pinned copy set aside in `node_modules/.cache`); `--restore-pinned` goes back, and
-  `bun run package` refuses a local build (`--pinned-only`)
+  `bun run package` refuses a local build, or any file whose SHA-256 is not the one in `HASHES` (`--pinned-only`)
+- `scripts/entitlements.mjs` — what each packaged executable may hold; `after-pack.mjs` signs the ones no build.sh of
+  ours does and takes Electron's unused keys out of Info.plist, and `verify-package.mjs` fails the packaging on any
+  difference. A new executable must be listed there
+- `scripts/third-party-notices.mjs` — writes `THIRD_PARTY_NOTICES.txt` from the licence files on disk, for what the
+  bundles' source maps and the linker's object list say is shipped; texts not on disk are listed in it as missing
 - `resources/bin/<tool>/` — bundled executables (and their dylibs), shipped outside the asar; find them with
   `bundledBinary(tool, executable)` from `src/main/paths.ts`
 - Schema changes: append to `MIGRATIONS` in `src/main/vault/database.ts`; never edit a shipped entry
@@ -243,8 +251,8 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   `projectorInputs` in `models.json`) are sent audio; a chat with a recording refuses any other model, as images
   do. A recording is stored only as `AUDIO_FORMAT` WAV: a file already exactly that is kept as it is, anything
   else goes through `locret-audio` and only its output is stored, so tags, cover art and location in the source
-  never are. Same rules as the image helper: stdin/stdout only, no argv, an empty env, a kill timer, a sandbox
-  that denies file writes and network before reading, and the same limits as `ATTACHMENT_LIMITS` (32 MB, ten
+  never are. Same rules as the image helper: stdin/stdout only, no argv, an empty env, a kill timer, the same
+  sandbox before reading (its one service is AudioToolbox's registry of decoders), and the same limits as `ATTACHMENT_LIMITS` (32 MB, ten
   minutes; keep the two in step). It goes to llama-server as an `input_audio` part with base64 in the request,
   never a path or URL. Recordings are not transcribed, indexed or embedded. A draft head (`mtp-*.gguf`) is never
   listed or installed as a model.
@@ -256,8 +264,9 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   CSP allows `media-src blob:` only so a stored recording can be played back. No new IPC channel.
 - Speech: the owner's recordings and the words said in them live only in vault.db (`voice_recordings`); they and the
   text being spoken reach `locret-voice` only over stdin, and sound comes back only over stdout. No argv, an empty
-  env, and a sandbox that denies network and file writes before reading, with one exception: macOS's own cache of
-  compiled Metal shaders (`com.apple.metal*` in the user cache folder), without which each start takes 12 s longer.
+  env, and the image helper's sandbox before reading, which here also allows reading its own folder and the voice
+  model's (`VOICE_MODEL`, by name in `main.swift`; keep the two in step), and macOS's own cache of compiled Metal
+  shaders (`com.apple.metal*` in the user cache folder), the one thing written, without which each start takes 12 s longer.
   Nothing spoken is stored. The helper holds conversation text, so it is killed on lock (the first lock hook), quit,
   the end of an incognito or sealed chat it read from, any change to the recordings or the model, and after two idle
   minutes (it uses about 3 GB). The renderer pulls passages; a minute without a pull ends the speech, so a stuck
@@ -268,9 +277,16 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
 - Image conversion: HEIC, AVIF, TIFF, and JPEGs carrying EXIF/XMP/IPTC, go through `locret-image` and only its
   output is stored: primary frame, upright, sRGB, at most 2048 px on the long edge, no source metadata (GPS
   included). Bytes travel only over stdin/stdout; no argv, an empty env, a 15 s kill timer. The helper puts itself
-  in a sandbox that denies every file write and all network before reading input, and checks the same size and
-  pixel limits as `ATTACHMENT_LIMITS` (keep the two in step) before decoding. Main re-sniffs what comes back.
-  PDF text comes from pdf.js in main, given bytes only: no URLs, no WebAssembly, no rendering, no scripting.
+  in a sandbox (`native/shared/Sandbox.swift`) before reading input: no file writes, no network, no reading outside
+  macOS's own folders, no starting or signalling processes, no LaunchServices or Apple events, and no system
+  service but those the helper names. `src/main/test/helper-sandbox.test.ts` asks the kernel; a new allowance needs
+  a line there. ImageIO is told the few types main sends, so camera RAW never reaches its decoders. The helper
+  checks the same size and pixel limits as `ATTACHMENT_LIMITS` (keep the two in step) before decoding. Main
+  re-sniffs what comes back.
+- PDF text comes from pdf.js, given bytes only: no URLs, no WebAssembly, no rendering, no scripting. It runs in a
+  utility process per PDF (`chat/pdf-process.ts`), never in main, where a 2 KB file could hold off auto-lock for
+  minutes: one at a time, an empty env, no output, SIGKILL after 20 s or 1 GB resident, and on lock and quit. A
+  worker thread would not do: its limits miss buffers outside V8's heap. It stops at the character limit mid-page.
 - llama-server starts `ffmpeg`/`ffprobe` only for video, which the app never sends; its sandbox refuses it any program.
   Vision models load with `--image-max-tokens` so the runtime's per-image token estimate is an upper bound.
 - `Settings.appearance` (absent = `'locret'`) is in settings.json; the macOS look applies only in the unlocked shell,
@@ -283,11 +299,14 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   thinking`/`writing`/`ready`, their `end`s, `quit`. Never a chat id, title, text, model name or count; an incognito
   or sealed reply shows nothing. The agent is started by `open -n -g` with stdin and stdout on two 0600 FIFOs with
   random names in `<data>/run`, removed once it has them open; nothing else in argv, no environment. It puts itself
-  in the helpers' sandbox (no file writes, no network). Click URLs (`locret-island://open|lock?n=<nonce>`) without
+  in a sandbox (no file writes, no network). Click URLs (`locret-island://open|lock?n=<nonce>`) without
   this run's nonce are dropped; main acts on `open` (`bringForward`, no navigation) and `lock` only while unlocked
   with the setting on, and kills an agent that says anything outside the protocol. It runs only while unlocked with
   the setting on: its lock hook is the first, sends the ends, then stops it, and nothing more goes until the next
   unlock. The agent ends every activity on quit, end of input and SIGTERM, and any an earlier run left at start; one
   it stops refreshing goes stale within three minutes and shows the key alone. Nothing about the island is logged.
+- Entitlements (`scripts/entitlements.mjs`): only Locret and its Electron helpers hold JIT and the microphone.
+  llama-server and locret-voice hold `disable-library-validation` alone (their dylibs, while signing is ad hoc), the
+  key, image, audio and island helpers nothing. All keep the hardened runtime, and no binary may carry a build path.
 - Renderer stays `contextIsolation`, `sandbox`, no `nodeIntegration`, strict CSP in `src/renderer/index.html`,
   navigation and `window.open` denied.

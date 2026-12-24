@@ -8,6 +8,7 @@
 // Dev only: it serves src/renderer through Vite with the project's renderer config, as the screenshots do.
 import { spawn } from 'node:child_process';
 import { createReadStream, existsSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { extname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import electron from 'electron';
@@ -17,7 +18,7 @@ import { createServer } from 'vite';
 const root = resolve(import.meta.dirname, '../..');
 const { values } = parseArgs({
   options: {
-    out: { type: 'string', default: '/private/tmp/claude-501/s/514716135255/scratchpad/film/picture' },
+    out: { type: 'string', default: join(tmpdir(), 'locret-film') },
     from: { type: 'string', default: '0' },
     to: { type: 'string' },
     fps: { type: 'string' },

@@ -292,6 +292,11 @@ describe('photos', () => {
     expect(sniff(prepared.bytes)).toEqual({ kind: 'image', mimeType: 'image/png', width: 400, height: 300 });
   });
 
+  it('never develops a camera RAW file, only reads the TIFF preview in it', async () => {
+    const prepared = await prepare('IMG.DNG', '', read(photos.raw));
+    expect(sniff(prepared.bytes)).toMatchObject({ width: 160, height: 120 });
+  });
+
   it('refuses damaged photos, saying so', async () => {
     const damaged = {
       code: 'invalid-request',

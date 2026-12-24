@@ -1,4 +1,5 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import Database from 'better-sqlite3-multiple-ciphers';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -61,6 +62,23 @@ function listChunk(text: string): Buffer {
   return Buffer.concat([head, info]);
 }
 
+// A quarter of a second of a tone, in the two formats macOS reads but has no encoder for.
+const MP3 =
+  '//MoxAAM8ALRv0EYAqkAZLh//+AD4Pg+D58EInB85dLg+D4P8EOD7//D/AjsoD+sHDmIAf1gQ5kAf4EOcP9Hv6F0mHf/+icy//MoxAcN6LKQAZ' +
+  't4AB+C/jJgQ6bAkBYgNkOQqEHJhYD2HKTkJKl9APCq7ErldB////evbWhfBUJA1+JToNKAXbQD///1lTbv//MoxAoPIGpQH90IADWhCAQsCRgQ' +
+  'DZiAZ5xYUR8ybxkiTRi0IJhkOo6E4cBLu0FrIn/+j//k//+3b/Tb/6v+uv///VK7y7S///MoxAgL+G4wAOe2gaFQIDAmYDFxhY3mWbcZNXlBqg' +
+  'jzGCMC6Y6CHDWZlZqCkZEVp0Vnr1P///zlD9vawkRAQwCGzCg6Mcoc//MoxBMP8HIsAOf4gNKZ4w0FCUMb0CMjAzwLUzOaTU0AMckQDE9Axp78' +
+  'S+kqH3/+n//p////////qfg4MU7WkgOIgyLEcFIg//MoxA4QcHokABc8KNEgk6IIjbpDWPrAFoxdwgzBjCzMB4i4GhcEAEJKAAwl6o/UsX+fX9' +
+  'H+79K//t+//u/b/63///5K3bh5//MoxAcNwHJAAV4IAZUWwMAgAwKgcmDCEeYiI75kPwYmkYEYYTwLBgSAmGBAE8YBwFRgZAKFrHMf+N2xj///' +
+  'UAU09/veuBAQ//MoxAsPiNqMAZuQAAAMFzoBoQGBpiWYMbHHggETHa4YhGGwEyDBZX/xzyDm5N/+T5uZl9P8Tjw//E7w//y7yaomZuS3b//Z//' +
+  'MoxAcMWFLRucMYA5mZdmZjCgIEYKCgoMd4KCjfxBQZ/4gp39BQY78QUb/4m+/oKFDfxBgr/7VMQU1FNC4wVVVVVVVVVVVV';
+const OGG_OPUS =
+  'T2dnUwACAAAAAAAAAABd+umxAAAAAK7j4zcBE09wdXNIZWFkAQE4AYA+AAAAAABPZ2dTAAAAAAAAAAAAAF366bEBAAAASpl0xgEuT3B1c1RhZ3' +
+  'MGAAAAZmZtcGVnAQAAABQAAABlbmNvZGVyPUxhdmMgbGlib3B1c09nZ1MABBgwAAAAAAAAXfrpsQIAAADA4cvDDRcWExAQEhAQExESExIIgxAl' +
+  '0Bz9/IrkA3uH+CgdLFdr5VKbEAijQOf/L/yPKIjzHImKa2T2f4FQcfgInV+u/AZGPaP9a6wYFrGjkwjkCJ1fsHcyqlxLmTlcJ5O14QidX7B3Mq' +
+  'pekAQ6UpvLFJkInV+wdyyx9iyspD/Ni2ZvUIAInV+wdzKqVptrzmE0rj9PCJ0ATPIJxZWQF2YzNqO6zQickCvjTlp4HKH09UhVLBSjlCAInJAr' +
+  '405aevsJIKyfdNyAqAicl3jgh1Z9J061ZF4g5D/TdgickCvjTlp4EX7EQYS5VCl43MAIna/zOy1S005Da9xQHG9x5tg=';
+
 function peak(stored: Uint8Array): number {
   const samples = Buffer.from(stored.buffer, stored.byteOffset, stored.byteLength);
   let most = 0;
@@ -120,6 +138,33 @@ describe('audio attachments', () => {
     expect(peak(attachment.bytes)).toBeLessThan(7000);
     // The bytes travel over stdin and stdout only: no arguments, nothing in the environment.
     expect(vi.mocked(spawn).mock.calls).toEqual([[AUDIO_HELPER, [], { env: {}, stdio: ['pipe', 'pipe', 'ignore'] }]]);
+  });
+
+  it('reads every format it is meant to from inside its sandbox', async () => {
+    const dir = tempDir();
+    const source = join(dir, 'tone.wav');
+    writeFileSync(source, wav(1, { rate: 44_100 }));
+    const encode = (name: string, container: string, codec: string) => {
+      const path = join(dir, name);
+      execFileSync('/usr/bin/afconvert', [source, path, '-f', container, '-d', codec]);
+      return new Uint8Array(readFileSync(path));
+    };
+    const files: [string, Uint8Array, number][] = [
+      ['aac.m4a', encode('aac.m4a', 'm4af', 'aac'), 1],
+      ['lossless.m4a', encode('lossless.m4a', 'm4af', 'alac'), 1],
+      ['stream.aac', encode('stream.aac', 'adts', 'aac'), 1],
+      ['tone.aiff', encode('tone.aiff', 'AIFF', 'BEI16'), 1],
+      ['tone.flac', encode('tone.flac', 'flac', 'flac'), 1],
+      ['tone.caf', encode('tone.caf', 'caff', 'aac'), 1],
+      ['float.wav', encode('float.wav', 'WAVE', 'LEF32'), 1],
+      ['tone.mp3', new Uint8Array(Buffer.from(MP3, 'base64')), 0.25],
+      ['tone.ogg', new Uint8Array(Buffer.from(OGG_OPUS, 'base64')), 0.25],
+    ];
+    for (const [name, bytes, seconds] of files) {
+      const stored = (await prepare(name, bytes)).bytes;
+      expect(Math.abs((storedAudioSeconds(stored) ?? 0) - seconds), name).toBeLessThan(0.15);
+      expect(peak(stored), name).toBeGreaterThan(1000);
+    }
   });
 
   it('refuses audio it cannot use, saying why', async () => {

@@ -39,16 +39,15 @@ func fail(_ failure: Failure, _ extra: [String: Any] = [:]) -> Never {
     exit(failure.rawValue)
 }
 
-@_silgen_name("sandbox_init")
-func sandbox_init(
-    _ profile: UnsafePointer<CChar>, _ flags: UInt64, _ errorbuf: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>
-) -> Int32
-
-// Decoders are a large attack surface and the bytes are private: the kernel, not just this code, guarantees
-// that nothing reaches a file or the network. Applied before the first byte is read.
-var sandboxError: UnsafeMutablePointer<CChar>?
-guard sandbox_init("(version 1)(allow default)(deny file-write*)(deny network*)", 0, &sandboxError) == 0 else {
-    fail(.failed, ["message": sandboxError.map { String(cString: $0) } ?? "sandbox unavailable"])
+// Before the first byte is read; see native/shared/Sandbox.swift. The one service is how AudioToolbox finds the
+// system's own decoders.
+if let error = enterSandbox(
+    """
+    (allow mach-lookup (global-name "com.apple.audio.AudioComponentRegistrar"))
+    (deny iokit-open*)
+    """)
+{
+    fail(.failed, ["message": error])
 }
 
 var input = Data()

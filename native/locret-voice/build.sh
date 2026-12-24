@@ -4,9 +4,11 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 out_dir="$here/../../resources/bin/locret-voice"
 out="$out_dir/locret-voice"
+entitlements="$here/../../build/entitlements.libraries.plist"
 
 fresh() {
-  for source in "$here/Package.swift" "$here/Package.resolved" "$here/Sources/locret-voice/main.swift" "$0"; do
+  for source in "$here/Package.swift" "$here/Package.resolved" "$here/Sources/locret-voice/main.swift" \
+    "$here/../shared/Sandbox.swift" "$entitlements" "$0"; do
     [ "$out" -nt "$source" ] || return 1
   done
 }
@@ -39,9 +41,15 @@ if [ ! -x "$out" ] || ! fresh; then
     install_name_tool -delete_rpath "$path" "$out"
   done
   strip -x "$out"
+  # C++ keeps its sources' paths for error messages and SwiftPM its resource bundles' as a last resort, both
+  # with the builder's home folder in them. No prefix map reaches the second, so both are overwritten in
+  # place, at the same length.
+  HERE="$here" perl -0777 -pi -e 'my $from = $ENV{HERE}; my $to = "/locret-voice"; $to .= "/" x (length($from) - length($to)); s/\Q$from\E/$to/g' "$out"
+  ! grep -q /Users/ "$out" || { echo "$out still has a path under /Users in it" >&2; exit 1; }
   cp -f "$here/.build/checkouts/mlx-audio-swift/LICENSE" "$out_dir/LICENSE"
-  [ ! -f "$out_dir/libswiftCompatibilitySpan.dylib" ] || codesign --force --sign - "$out_dir/libswiftCompatibilitySpan.dylib"
-  codesign --force --sign - --identifier app.locret.desktop.voice "$out"
+  [ ! -f "$out_dir/libswiftCompatibilitySpan.dylib" ] ||
+    codesign --force --sign - --options runtime "$out_dir/libswiftCompatibilitySpan.dylib"
+  codesign --force --sign - --options runtime --entitlements "$entitlements" --identifier app.locret.desktop.voice "$out"
   chmod 0755 "$out"
   touch "$out"
   echo "built $out"

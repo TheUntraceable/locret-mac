@@ -16,11 +16,6 @@ import MLXAudioCodecs
 import MLXAudioCore
 import MLXAudioTTS
 
-@_silgen_name("sandbox_init")
-func sandbox_init(
-    _ profile: UnsafePointer<CChar>, _ flags: UInt64, _ errorbuf: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>
-) -> Int32
-
 // Replies go to a private copy of stdout; whatever a library prints goes nowhere.
 let output = FileHandle(fileDescriptor: dup(STDOUT_FILENO))
 let nowhere = open("/dev/null", O_WRONLY)
@@ -39,25 +34,57 @@ func reply(_ header: [String: Any], _ body: Data = Data()) {
     }
 }
 
-// The text is private: the kernel, not just this code, guarantees that nothing reaches the network or a file.
-// The one exception is macOS's own cache of compiled GPU shaders, which the Metal framework writes; without it
-// every start would spend over ten seconds compiling them again. Which folder depends on whether macOS takes
-// this for a program of its own or for part of the app.
-func shaderCache() -> String {
-    var path = [CChar](repeating: 0, count: Int(PATH_MAX))
-    guard confstr(_CS_DARWIN_USER_CACHE_DIR, &path, path.count) > 0, let real = realpath(path, nil) else { return "" }
-    defer { free(real) }
-    let directory = String(cString: real)
-    guard !directory.contains("\""), !directory.contains("\\") else { return "" }
-    let folders = ["", "/app.locret.desktop", "/app.locret.desktop.voice"].flatMap { owner in
-        ["com.apple.metal", "com.apple.metalfe"].map { "(subpath \"\(directory)\(owner)/\($0)\")" }
+// The sandbox of native/shared/Sandbox.swift, with what speaking needs besides: the shaders beside this program,
+// the voice model wherever Locret or a development build of it keeps its models, macOS's shader compiler, and
+// its cache of compiled shaders, the one thing written; without that every start would spend over ten seconds
+// compiling them again.
+func sandboxRules() -> String {
+    var size = UInt32(PATH_MAX)
+    var program = [CChar](repeating: 0, count: Int(size))
+    guard _NSGetExecutablePath(&program, &size) == 0 else { return "" }
+    // Where VOICE_MODEL is installed; see src/shared/types.ts, `dataDirectory` in src/main/paths.ts and `#install`
+    // in src/main/models/downloads.ts: a folder named after the repo and the download, or, from before each
+    // install had a folder of its own, the repo alone.
+    let repo = "mlx-community__Ming-3.0-tts-0.5B-bf16"
+    let models = ["Locret", "Locret-dev", "Locret-dev-insecure"].flatMap { app -> [String] in
+        let root = "\(NSHomeDirectory())/Library/Application Support/\(app)/models"
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: root)) ?? []
+        return names.filter {
+            $0 == repo || ($0.hasPrefix(repo + "-") && UUID(uuidString: String($0.dropFirst(repo.count + 1))) != nil)
+        }.map { "\(root)/\($0)" }
     }
-    return "(allow file-write* \(folders.joined(separator: " ")))"
+    let readable = [(String(cString: program) as NSString).deletingLastPathComponent] + models
+    return """
+        (allow file-read-data \(subpaths(readable.compactMap(resolved))))
+        (allow mach-lookup
+            (xpc-service-name "com.apple.MTLCompilerService") (global-name "com.apple.bsd.dirhelper"))
+        \(shaderCache())
+        """
 }
 
-var sandboxError: UnsafeMutablePointer<CChar>?
-let profile = "(version 1)(allow default)(deny file-write*)(deny network*)" + shaderCache()
-guard sandbox_init(profile, 0, &sandboxError) == 0 else {
+// Which folder depends on whether macOS takes this for a program of its own or for part of the app.
+func shaderCache() -> String {
+    var path = [CChar](repeating: 0, count: Int(PATH_MAX))
+    guard confstr(_CS_DARWIN_USER_CACHE_DIR, &path, path.count) > 0, let cache = resolved(String(cString: path))
+    else { return "" }
+    let folders = ["", "/app.locret.desktop", "/app.locret.desktop.voice"].flatMap { owner in
+        ["com.apple.metal", "com.apple.metalfe"].map { "\(cache)\(owner)/\($0)" }
+    }
+    return "(allow file-read-data file-write* \(subpaths(folders)))"
+}
+
+/// The path the kernel knows a file by, or nil if there is none. (Foundation's version of this drops /private.)
+func resolved(_ path: String) -> String? {
+    guard let real = realpath(path, nil) else { return nil }
+    defer { free(real) }
+    return String(cString: real)
+}
+
+func subpaths(_ paths: [String]) -> String {
+    paths.map { "(subpath \(quoted($0)))" }.joined(separator: " ")
+}
+
+guard enterSandbox(sandboxRules()) == nil else {
     reply(["error": "sandbox unavailable"])
     exit(1)
 }

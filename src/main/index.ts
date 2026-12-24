@@ -12,6 +12,8 @@ import {
 } from 'electron';
 import { Generations } from './chat/generation';
 import { IncognitoChats } from './chat/incognito';
+import { PdfReader } from './chat/pdf';
+import { launchPdfProcess } from './chat/pdf-process';
 import { SealedChats } from './chat/sealed';
 import { ChatStore } from './chat/store';
 import { registerChatHandlers } from './chat-handlers';
@@ -202,6 +204,7 @@ async function start(): Promise<void> {
     lock: () => vault.lock(),
   });
   router.handle('island:status', () => island.status());
+  const pdf = new PdfReader(launchPdfProcess);
   registerChatHandlers(router, {
     store: chats,
     incognito,
@@ -217,6 +220,7 @@ async function start(): Promise<void> {
     helpers: {
       image: bundledBinary('locret-image', 'locret-image'),
       audio: bundledBinary('locret-audio', 'locret-audio'),
+      pdf,
     },
   });
   // Lock hooks run in order: the island goes dark first, before any hook that takes time; the reply in progress
@@ -224,6 +228,7 @@ async function start(): Promise<void> {
   // under them.
   vault.onLock(() => island.onLock());
   vault.onLock(() => speaker.reset());
+  vault.onLock(() => pdf.reset());
   vault.onLock(() => generations.onLock());
   vault.onLock(() => incognito.discard());
   vault.onLock(() => sealed.onLock());
@@ -235,6 +240,7 @@ async function start(): Promise<void> {
   // Children outlive their parent on macOS; whatever way the main process ends, the servers end with it.
   process.once('exit', () => {
     speaker.reset();
+    pdf.reset();
     runtime.shutdown();
   });
 

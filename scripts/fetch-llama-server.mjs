@@ -16,6 +16,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -29,22 +30,25 @@ const SHA256 = 'b2b4a5f84587254a49bdfe3a42ccd4678a15c87484d864e44a6f43f44defe2e6
 const ARCHIVE = `llama-${TAG}-bin-macos-arm64.tar.gz`;
 const URL_ = `https://github.com/ggml-org/llama.cpp/releases/download/${TAG}/${ARCHIVE}`;
 
-// What `otool -L llama-server` links, under the install names it asks for. Copied as real files, not the
-// archive's symlinks, so code signing and extraResources see plain Mach-O files.
-const FILES = [
-  'llama-server',
-  'libllama-server-impl.dylib',
-  'libllama-common.1.dylib',
-  'libmtmd.1.dylib',
-  'libllama.1.dylib',
-  'libggml.1.dylib',
-  'libggml-base.1.dylib',
-  'libggml-cpu.1.dylib',
-  'libggml-blas.1.dylib',
-  'libggml-metal.1.dylib',
-  'libggml-rpc.1.dylib',
-  'LICENSE',
-];
+// What `otool -L llama-server` links, under the install names it asks for, and the SHA-256 of each as the
+// archive has it: a stamp beside the files says what they were meant to be, not what they are. Copied as real
+// files, not the archive's symlinks, so code signing and extraResources see plain Mach-O files. After a new TAG
+// the first run lists the hashes to put here.
+const HASHES = {
+  'llama-server': '4f93ed7028b726f0df2db407d81621d939c7afff92625abd48ae1bba8f74bed6',
+  'libllama-server-impl.dylib': '1268ee39e9dbf379f4622d74a58de27bb3c93b9fefd7f9f0be563e5597957ab6',
+  'libllama-common.1.dylib': '3292233407b71d96a0f4bd98636d0a19b2caf06934e1214b943f39aea6109233',
+  'libmtmd.1.dylib': '7f2658db340a2ceea2cad9b4c2467c6cb57181438d88ac2ceb91df6bf92141f8',
+  'libllama.1.dylib': '00cf1dde9bae1838960b1c7c2d7f24183a539ca6332bdb899b38e978e1f9faf3',
+  'libggml.1.dylib': '584c41dd68ce78b360f4e979217b1510b4b95624de2374fbec8e8db97d46980d',
+  'libggml-base.1.dylib': 'f467158f3d10450803a7a72ad36a398713794e3b14035ec50aff1bab312d567d',
+  'libggml-cpu.1.dylib': '64181e2ead32c772a0731b3c71052e5d0e4fffa1b2dc8853c7ad414db3b44bbf',
+  'libggml-blas.1.dylib': 'fdb82f877644c95b3b71cb86d8b8e84be3a069e048b173a243d8305e8f7050c3',
+  'libggml-metal.1.dylib': '51d8951b70ad3373983a650e7cb7a0b1231898375f96bb003588ecce40287757',
+  'libggml-rpc.1.dylib': '433c6f98e36f2a5b18ba18f9d055d6eca2937ecc273560b6bc9356f8d38b9aa0',
+  LICENSE: '94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d',
+};
+const FILES = Object.keys(HASHES);
 
 const outDir = new URL('../resources/bin/llama-server/', import.meta.url).pathname;
 const stamp = join(outDir, 'VERSION');
@@ -54,7 +58,13 @@ const wanted = `${TAG} ${SHA256}\n`;
 const aside = new URL('../node_modules/.cache/locret-llama-server/', import.meta.url).pathname;
 const LOCAL = 'local-build ';
 const stampOf = (dir) => (existsSync(join(dir, 'VERSION')) ? readFileSync(join(dir, 'VERSION'), 'utf8') : '');
-const isPinned = (dir) => stampOf(dir) === wanted && FILES.every((f) => existsSync(join(dir, f)));
+const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
+/** The files in `dir` that are not the pinned release's, missing ones included, and any others in it. */
+const strays = (dir) => [
+  ...FILES.filter((f) => !existsSync(join(dir, f)) || sha256(readFileSync(join(dir, f))) !== HASHES[f]),
+  ...(existsSync(dir) ? readdirSync(dir) : []).filter((f) => f !== 'VERSION' && !(f in HASHES)),
+];
+const isPinned = (dir) => stampOf(dir) === wanted && strays(dir).length === 0;
 
 const [mode, checkout] = process.argv.slice(2);
 if (mode === '--local-build') {
@@ -76,6 +86,13 @@ if (stampOf(outDir).startsWith(LOCAL)) {
   }
 }
 if (isPinned(outDir)) process.exit(0);
+if (mode === '--pinned-only') {
+  console.error(
+    `fetch-llama-server: ${outDir} is not the pinned release ${TAG}: ${strays(outDir).join(', ') || 'its VERSION'}.\n` +
+      '  Run `node scripts/fetch-llama-server.mjs` to put the release back.',
+  );
+  process.exit(1);
+}
 if (isPinned(aside)) {
   rmSync(outDir, { recursive: true, force: true });
   renameSync(aside, outDir);
@@ -120,7 +137,7 @@ if (!response.ok) {
   process.exit(1);
 }
 const archive = Buffer.from(await response.arrayBuffer());
-const actual = createHash('sha256').update(archive).digest('hex');
+const actual = sha256(archive);
 if (actual !== SHA256) {
   console.error(`fetch-llama-server: ${ARCHIVE} has SHA-256 ${actual}, expected ${SHA256}`);
   process.exit(1);
@@ -132,6 +149,12 @@ try {
   writeFileSync(tarball, archive);
   execFileSync('tar', ['-xzf', tarball, '-C', work]);
   const src = join(work, `llama-${TAG}`);
+  const wrong = strays(src).filter((file) => file in HASHES);
+  if (wrong.length > 0) {
+    const lines = wrong.map((file) => `  '${file}': '${sha256(readFileSync(join(src, file)))}',`);
+    console.error(`fetch-llama-server: HASHES does not match ${ARCHIVE}, which has\n${lines.join('\n')}`);
+    process.exit(1);
+  }
   rmSync(outDir, { recursive: true, force: true });
   mkdirSync(outDir, { recursive: true });
   for (const file of FILES) copyFileSync(join(src, file), join(outDir, file));

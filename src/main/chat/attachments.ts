@@ -2,7 +2,7 @@ import { ATTACHMENT_LIMITS, AUDIO_BYTES_PER_SECOND, AUDIO_FORMAT, type VOICE_FOR
 import { AppError } from '../errors';
 import { convertAudio } from './audio-helper';
 import { convertImage } from './image-helper';
-import { extractPdfText } from './pdf';
+import type { PdfReader } from './pdf';
 import type { NewAttachment } from './store';
 
 const MB = 1024 * 1024;
@@ -52,10 +52,12 @@ export function sniff(bytes: Uint8Array): Sniffed {
   return header > 0 ? { kind: 'pdf' } : { kind: 'unsupported' };
 }
 
-/** Paths to native/locret-image and native/locret-audio, which convert photos and audio in memory. */
+/** What reads the formats this process does not decode itself, all in memory. */
 export interface AttachmentHelpers {
+  /** Paths to native/locret-image and native/locret-audio. */
   image: string;
   audio: string;
+  pdf: PdfReader;
 }
 
 export async function prepareAttachment(
@@ -95,7 +97,7 @@ export async function prepareAttachment(
       // A recording made in Locret arrives as it is stored; anything else is decoded by the helper.
       return storeAudio(name, quoted, sniffed.stored ? bytes : await decodeAudio(quoted, bytes, helpers.audio));
     case 'pdf': {
-      const { text, pageCount } = await extractPdfText(bytes, quoted, {
+      const { text, pageCount } = await helpers.pdf.read(bytes, quoted, {
         pages: ATTACHMENT_LIMITS.pdfPages,
         chars: ATTACHMENT_LIMITS.extractedChars,
       });
