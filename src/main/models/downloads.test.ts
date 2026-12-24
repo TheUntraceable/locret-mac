@@ -302,7 +302,7 @@ describe('DownloadManager', () => {
   it('counts what other downloads have yet to write, and checks again on resume', async () => {
     const margin = 2 * 1024 ** 3;
     let free = margin + MODEL.length + PROJECTOR.length;
-    const { hf, manager } = await setup({ freeDisk: () => free });
+    const { dir, hf, manager } = await setup({ freeDisk: () => free });
     hf.chunkDelayMs = 5;
     const start = (filePath: string) =>
       manager.start({ kind: 'chat', repoId: 'u/r', revision: 'main', filePath, projectorPath: null });
@@ -315,7 +315,9 @@ describe('DownloadManager', () => {
     await manager.pause(small.id);
     const { receivedBytes } = await manager.pause(first.id);
     expect(receivedBytes).toBeGreaterThan(0);
-    free = margin + MODEL.length - receivedBytes - 1;
+    // What counts is on disk, which a pause can leave a chunk behind what was received.
+    const onDisk = statSync(join(dir, 'downloads', first.id, '0.part')).size;
+    free = margin + MODEL.length - onDisk - 1;
     expect(() => manager.resume(first.id)).toThrow(/Not enough free disk space/);
     expect(manager.list().map((download) => download.status)).toEqual(['paused', 'paused']);
     free += 1;
