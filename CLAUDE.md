@@ -113,6 +113,10 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
 - Another way into the vault needs the owner there and then: an export and new recovery shares each ask Touch ID once,
   through the seal secret's unwrap when there is one, else `Vault.confirmOwner` (unwraps vault.key again and compares
   it with the open vault's master key). An unlocked vault is never enough on its own.
+- Accepted, not fixable from here: a backup of the whole data folder opens with the shares, or on this Mac with the key
+  file, as it was when it was made; whoever can write the data folder can put an older copy of it back, or a vault of
+  their own; and software running as the owner can ask the enclave for the key with a prompt that looks like Locret's
+  (tying the key to Locret needs a Developer ID team).
 - A vault.db without a vault.key (`Vault.keyMissing`) is never deleted: its shares, or a restored key file, may still
   open it. Creating or importing moves it and vault.recovery into `vault-without-key-<time>` (`setAsideWithoutKey`).
 - Rotation (`Vault.rotate`): new master key and enclave keys first (the Touch ID round trip), then with no await
