@@ -34,6 +34,7 @@ function setup(dir = tempDir(), provider: KeyAgreementProvider = softwareKeyProv
     vault,
     runtime: { wipeConversationState: () => {} },
     endReply: () => {},
+    endSpeech: () => {},
     emit: () => {},
   });
   const recovery = new Recovery({ vault, sealSecret: () => sealed.recoverySecret() });

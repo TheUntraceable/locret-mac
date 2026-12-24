@@ -186,7 +186,8 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   the chat closes; neither crosses IPC or is kept anywhere else. At most one is open, in memory as incognito is,
   written back whole after each change, and closed (written, key zeroed, database freed, chat server wiped if it
   replied) on opening another chat or a new one, Seal now, lock (a hook after `Generations.onLock`) and quit.
-  Sealing writes the blob and deletes the vault rows in one transaction, then `wal_checkpoint(TRUNCATE)`. Never
+  Sealing writes the blob and deletes the vault rows in one transaction, then `wal_checkpoint(TRUNCATE)`, then ends the
+  voice helper and wipes the chat server, which may hold its text (so it is refused while any reply is written). Never
   indexed, embedded, recalled from or into, offered `save_memory`, starred, archived or in a project; it reads the
   instructions and memories (with no query vector). Listed by id and dates only; the title stays in the blob.
   Export carries the seal secret only in format 2 (with the master key, under the passphrase key, header as AAD);

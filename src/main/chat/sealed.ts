@@ -14,6 +14,8 @@ export interface SealedOptions {
   runtime: Pick<ModelRuntime, 'wipeConversationState'>;
   /** Ends the chat's reply in progress, if any, storing what it has written so far. */
   endReply: (chatId: Id) => void;
+  /** Stops replies being read aloud and ends the voice helper, which holds the text it was given. */
+  endSpeech: () => void;
   emit: (event: 'sealed:changed', payload: EventMap['sealed:changed']) => void;
   /** Handed the seal secret each time Touch ID unwraps or makes it, so recovery shares can cover it. */
   onSecret?: (secret: Buffer) => void;
@@ -147,7 +149,8 @@ export class SealedChats {
    * Moves a vault chat into a sealed one, closed. The blob is written and the chat's rows deleted (and
    * with them its chunks, keyword entries, vectors and recall records) in one transaction, so a crash leaves
    * it in exactly one place; then the WAL is truncated so none of the deleted pages stay in it.
-   * `beforeDelete` runs inside that transaction, just before the rows go; throwing from it seals nothing.
+   * `beforeDelete` runs inside that transaction, just before the rows go; throwing from it seals nothing. The
+   * model server is wiped after, so the caller must see that no reply, of any chat, is being written.
    */
   async seal(chatId: Id, beforeDelete: () => void): Promise<void> {
     this.#vaultChat(chatId);
@@ -181,6 +184,9 @@ export class SealedChats {
         vault.prepare('DELETE FROM chats WHERE id = ?').run(chatId);
       })();
       vault.pragma('wal_checkpoint(TRUNCATE)');
+      // It was the vault's until now, so either process may still hold its text.
+      this.options.endSpeech();
+      this.options.runtime.wipeConversationState();
       this.options.emit('sealed:changed', {
         chatId,
         change: 'created',

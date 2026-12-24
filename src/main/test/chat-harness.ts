@@ -424,10 +424,14 @@ export async function chatHarness(
   );
   const store = new ChatStore(() => vault.database);
   const incognito = new IncognitoChats();
+  let speechEnds = 0;
   const sealed = new SealedChats({
     vault,
     runtime,
     endReply: (chatId) => generations.endChat(chatId),
+    endSpeech: () => {
+      speechEnds++;
+    },
     emit: (event, payload) => {
       emitted.push([event, payload]);
       router.emit(event, payload);
@@ -602,6 +606,8 @@ export async function chatHarness(
 
   return {
     vault,
+    /** How often sealing a chat ended speech. */
+    speechEnds: () => speechEnds,
     settings,
     runtime,
     installed,

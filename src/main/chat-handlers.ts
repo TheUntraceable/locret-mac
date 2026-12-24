@@ -186,9 +186,15 @@ export function registerChatHandlers(router: IpcRouter, services: ChatServices):
     const chatId = id(request, 'chatId');
     if (incognito.hasChat(chatId)) throw invalid('An incognito chat can’t be sealed');
     if (sealed.isSealed(chatId)) throw invalid('That chat is sealed already');
-    refuseWhileReplying(chatId);
+    // Any chat's reply, not only this one's: sealing wipes the model server, which would cut it off.
+    const refuseDuringAnyReply = () => {
+      if (generations.active().length > 0) {
+        throw new AppError('busy', 'A reply is still being written. Stop it or wait for it to finish.');
+      }
+    };
+    refuseDuringAnyReply();
     await sealed.seal(chatId, () => {
-      refuseWhileReplying(chatId);
+      refuseDuringAnyReply();
       search.forgetChat(chatId);
     });
     router.emit('chats:changed', { chatId, change: 'deleted', chat: null });

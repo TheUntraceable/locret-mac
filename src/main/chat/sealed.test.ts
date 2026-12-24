@@ -581,6 +581,25 @@ describe('sealed chats', () => {
     expect((await h.refused('sealed:seal', { chatId: ghost.id })).code).toBe('invalid-request');
   });
 
+  it('sealing wipes the model server and ends speech once the chat is sealed, and waits for any other reply', async () => {
+    const h = await chatHarness(tempDir());
+    const chat = await h.converse([['Hello', 'Hi.']]);
+    const other = await h.call('chats:create', { settings: { modelId: 'seer' } });
+    h.runtime.next().content('going');
+    const started = await h.call('messages:send', { chatId: other.id, content: 'Elsewhere', attachmentIds: [] });
+    await h.until(() => deltas(h, started.assistantMessage.id).length > 0);
+    const wipes = h.runtime.wipes;
+    expect((await h.refused('sealed:seal', { chatId: chat.id })).code).toBe('busy');
+    expect(h.runtime.wipes).toBe(wipes);
+    expect(h.speechEnds()).toBe(0);
+    await h.call('generation:stop', { generationId: started.generationId });
+    await h.finished(started.generationId);
+
+    await h.call('sealed:seal', { chatId: chat.id });
+    expect(h.runtime.wipes).toBe(wipes + 1);
+    expect(h.speechEnds()).toBe(1);
+  });
+
   it('is deleted without opening it, and only a new chat moves in or out, files and all', async () => {
     const h = await chatHarness(tempDir());
     const chatId = await sealedChat(h);
@@ -667,6 +686,7 @@ describe('sealed chats', () => {
       vault: elsewhere,
       runtime: { wipeConversationState: () => {} },
       endReply: () => {},
+      endSpeech: () => {},
       emit: () => {},
     });
     expect(sealed.list().map((chat) => chat.id)).toEqual([chatId]);

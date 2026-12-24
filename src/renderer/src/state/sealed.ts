@@ -132,7 +132,7 @@ export async function sealChat(chatId: Id): Promise<boolean> {
   try {
     await call('sealed:seal', { chatId });
     forget(chatId);
-    toast('Chat sealed.', { description: 'It opens only with Touch ID now.' });
+    toast('Chat sealed.', { description: 'It opens only with Touch ID or your Mac password now.' });
     return true;
   } catch (error) {
     if (errorCode(error) === 'cancelled') toast('Not sealed. Touch ID was cancelled.');

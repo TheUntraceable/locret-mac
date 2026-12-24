@@ -10,7 +10,8 @@ import { useStore } from '../lib/store';
 import { HeaderBar } from '../shell/HeaderBar';
 import { deleteSealed, openSealed, sealChat, sealed, unsealChat } from '../state/sealed';
 
-export const SEALED_NOTE = 'Encrypted under its own key even while the vault is open, opened only with Touch ID.';
+export const SEALED_NOTE =
+  'Encrypted under its own key even while the vault is open, opened only with Touch ID or your Mac password.';
 
 export function SealedPill() {
   return (

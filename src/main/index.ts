@@ -125,6 +125,7 @@ async function start(): Promise<void> {
     vault,
     runtime,
     endReply: (chatId) => generations.endChat(chatId),
+    endSpeech: () => speaker.reset(),
     emit: (event, payload) => router.emit(event, payload),
     onSecret: (secret) => recovery.coverSeal(secret),
   });
