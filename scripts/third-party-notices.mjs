@@ -1,5 +1,6 @@
 // Writes THIRD_PARTY_NOTICES.txt: the licence and notice texts of what the app ships, each copied from the copy
-// this Mac built with. Nothing is written from memory: a text that is not on disk is listed as missing. Run by
+// this Mac built with, or from licenses/ where that has none. Nothing is written from memory: a text that is in
+// neither is listed as missing. Run by
 // `bun run package`; the file is kept in git so that a change to it is seen.
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -11,23 +12,31 @@ const modules = join(root, 'node_modules');
 const swift = join(root, 'native/locret-voice/.build');
 const LEGAL = /^(licen[cs]e|notice|copying|copyright|acknowledg)/i;
 
-// Known to be in the app, with no licence text of their own on this Mac.
-const missing = [
-  'cpp-httplib, in llama-server (llama.cpp vendor/cpp-httplib)',
-  'stb_image, in llama-server (llama.cpp vendor/stb)',
-  'miniaudio, in llama-server (llama.cpp vendor/miniaudio)',
-  'subprocess.h, in llama-server (llama.cpp vendor/sheredom)',
-  'llamafile sgemm, in llama-server (llama.cpp ggml/src/ggml-cpu/llamafile)',
-  'SQLite3 Multiple Ciphers and libaegis, in the SQLite addon (their source says MIT, without the text)',
-  'Mantle and ReactiveObjC, frameworks in Electron',
-  'the BIP39 English word list, as @scure/bip39 2.0.1 ships it',
-];
+// Known to be in the app, with no licence text of their own here.
+const missing = ['the npm packages in the web page built into llama-server, which Locret never serves'];
 
 const read = (file) => readFileSync(file, 'utf8').replace(/\r\n?/g, '\n').trim();
 
 function fail(message) {
   console.error(`third-party-notices: ${message}`);
   process.exit(1);
+}
+
+/** A text kept in licenses/, copied from the project's own source because no copy of it comes with what is built. */
+const kept = (name, file) => ({
+  name,
+  texts: [["from the project's source", read(join(root, 'licenses', `${file}.txt`))]],
+});
+
+/** Those of the code inside llama.cpp, kept for one release at a time so that a new one has them looked at again. */
+function llamaVendored() {
+  const [tag] = read(join(root, 'resources/bin/llama-server/VERSION')).split(/\s/);
+  const folder = `llama.cpp-${tag}`;
+  if (!existsSync(join(root, 'licenses', folder)))
+    fail(`licenses/${folder} is missing: copy the licences of what is in that release's vendor folder there`);
+  return readdirSync(join(root, 'licenses', folder))
+    .sort()
+    .map((file) => kept(file.replace(/\.txt$/, ''), `${folder}/${file.replace(/\.txt$/, '')}`));
 }
 
 function* legalFiles(dir) {
@@ -72,6 +81,8 @@ function npmPackages() {
   return [...directories].sort().map((directory) => {
     const { name, version, license } = JSON.parse(read(join(directory, 'package.json')));
     const texts = [...legalFiles(directory)].map((file) => [relative(directory, file), read(file)]);
+    if (texts.length === 0 && existsSync(join(root, 'licenses', `${name}.txt`)))
+      return kept(`${name} ${version}`, name);
     if (texts.length === 0) missing.push(`${name}, an npm package (its package.json says ${license})`);
     return { name: `${name} ${version}`, texts };
   });
@@ -139,12 +150,23 @@ function chromiumCredit(title) {
 const bin = join(root, 'resources/bin');
 const checkout = (path) => read(join(swift, 'checkouts', path));
 const parts = [
-  ['npm packages', [...npmPackages(), vite(), sqlite()]],
+  [
+    'npm packages',
+    [
+      ...npmPackages(),
+      vite(),
+      sqlite(),
+      kept('SQLite3 Multiple Ciphers', 'sqlite3-multiple-ciphers'),
+      kept('libaegis, in SQLite3 Multiple Ciphers', 'libaegis'),
+      kept('@scure/bip39, for the BIP39 English word list (BIP-0039, itself under the MIT License)', 'scure-bip39'),
+    ],
+  ],
   [
     'llama.cpp (bin/llama-server)',
     [
       { name: 'llama.cpp and ggml', texts: [['LICENSE', read(join(bin, 'llama-server/LICENSE'))]] },
       { name: 'BoringSSL', texts: [["as in Chromium's credits", chromiumCredit('BoringSSL')]] },
+      ...llamaVendored(),
       { name: 'JSON for Modern C++', texts: [['as in mlx-swift', checkout('mlx-swift/Source/Cmlx/json/LICENSE.MIT')]] },
     ],
   ],
@@ -159,7 +181,14 @@ const parts = [
       },
     ],
   ],
-  ['Electron', [{ name: 'Electron', texts: [['LICENSE', read(join(modules, 'electron/dist/LICENSE'))]] }]],
+  [
+    'Electron',
+    [
+      { name: 'Electron', texts: [['LICENSE', read(join(modules, 'electron/dist/LICENSE'))]] },
+      kept('Mantle', 'mantle'),
+      kept('ReactiveObjC', 'reactiveobjc'),
+    ],
+  ],
 ];
 
 const rule = '='.repeat(100);
@@ -181,7 +210,7 @@ const text = `Third-party notices
 Locret includes the software and fonts below, under their own terms. Chromium's, and those of what Electron
 carries besides, are in LICENSES.chromium.html beside this file.
 
-No licence text was found on the build Mac for these, which are also included:
+No licence text was found for these, which are also included:
 
 ${missing.map((line) => `  - ${line}`).join('\n')}
 

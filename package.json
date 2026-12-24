@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "Private, local-only AI chat for macOS",
+  "license": "MIT",
   "main": "out/main/index.js",
   "scripts": {
     "dev": "bun run build:native && electron-vite dev",

@@ -84,7 +84,9 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
   ours does and takes Electron's unused keys out of Info.plist, and `verify-package.mjs` fails the packaging on any
   difference. A new executable must be listed there
 - `scripts/third-party-notices.mjs` — writes `THIRD_PARTY_NOTICES.txt` from the licence files on disk, for what the
-  bundles' source maps and the linker's object list say is shipped; texts not on disk are listed in it as missing
+  bundles' source maps and the linker's object list say is shipped; texts not on disk are listed in it as missing.
+  `licenses/` holds the texts nothing on disk has, llama.cpp's own per release: a new `TAG` needs a new folder there
+- `docs` — the README's pictures (from `bun run screenshots`) and film
 - `resources/bin/<tool>/` — bundled executables (and their dylibs), shipped outside the asar; find them with
   `bundledBinary(tool, executable)` from `src/main/paths.ts`
 - Schema changes: append to `MIGRATIONS` in `src/main/vault/database.ts`; never edit a shipped entry
