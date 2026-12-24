@@ -44,7 +44,7 @@ describe('IPC router', () => {
   it('only lets vault status, create, unlock, import and recovery through while not unlocked', () => {
     const open = REQUEST_CHANNELS.filter((channel) => channel in CHANNEL_STATES).sort();
     expect(open).toEqual(['recovery:recover', 'vault:create', 'vault:import', 'vault:status', 'vault:unlock']);
-    expect(CHANNEL_STATES['recovery:recover']).toEqual(['locked']);
+    expect(CHANNEL_STATES['recovery:recover']).toEqual(['locked', 'no-vault']);
   });
 
   it.each(REQUEST_CHANNELS.filter((channel) => !(channel in CHANNEL_STATES)))(
