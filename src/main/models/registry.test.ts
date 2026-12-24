@@ -110,6 +110,31 @@ describe('ModelRegistry', () => {
     expect(new ModelRegistry(file, root).records()).toEqual([]);
   });
 
+  it('knows a folder two old installs share by what it is, not how it is spelled', () => {
+    const { file, root } = setup();
+    const registry = new ModelRegistry(file, root);
+    registry.add(record());
+    registry.add(record({ id: 'm2', dir: 'U__R', files: ['M-Q4_0.gguf'] }));
+    // One folder and one file on a disk that ignores case, as Macs' do unless formatted otherwise.
+    if (!existsSync(join(root, 'U__R'))) return;
+    registry.remove('m1');
+    expect(existsSync(join(root, 'u__r', 'm-Q4_0.gguf'))).toBe(true);
+    expect(registry.list()).toHaveLength(1);
+  });
+
+  it('deletes a file from a shared folder though another folder has one of the same name', () => {
+    const { file, root } = setup();
+    mkdirSync(join(root, 'a__b'));
+    writeFileSync(join(root, 'a__b', 'm-Q4_0.gguf'), 'x');
+    const registry = new ModelRegistry(file, root);
+    registry.add(record({ id: 'other', repoId: 'a/b', dir: 'a__b', projector: null }));
+    registry.add(record());
+    registry.add(record({ id: 'm2', files: ['m-Q8_0.gguf'] }));
+    registry.remove('m1');
+    expect(existsSync(join(root, 'u__r', 'm-Q4_0.gguf'))).toBe(false);
+    expect(existsSync(join(root, 'a__b', 'm-Q4_0.gguf'))).toBe(true);
+  });
+
   it('deletes only files no other install of the same repo uses', () => {
     const { file, root } = setup();
     const registry = new ModelRegistry(file, root);

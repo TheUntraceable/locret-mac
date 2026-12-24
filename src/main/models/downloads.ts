@@ -1,15 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import {
-  createReadStream,
-  createWriteStream,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  statSync,
-} from 'node:fs';
-import { join } from 'node:path';
+import { createReadStream, createWriteStream, existsSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import {
   type Download,
@@ -36,7 +27,7 @@ import {
   shardPaths,
 } from './hf';
 import { type NetworkPolicy, networkError, openUrl } from './net';
-import { type ModelRegistry, readProjectorInputs } from './registry';
+import { type ModelRecord, type ModelRegistry, readProjectorInputs } from './registry';
 
 export interface DownloadRequest {
   kind: ModelKind;
@@ -117,6 +108,22 @@ export const VOICE_MODEL_FILES = [
   { path: 'config.json', size: 5882, sha256: '6205fe41f5f7591e2f0d666b20464a79a983097f67e91341bfad159edca1d33e' },
 ] as const;
 
+/** The part of an entry that depends on what is in the files. */
+type ModelFacts = Omit<
+  ModelRecord,
+  'id' | 'repoId' | 'revision' | 'filePath' | 'dir' | 'files' | 'sizeBytes' | 'installedAt'
+>;
+
+const VOICE: ModelFacts = {
+  kind: 'voice',
+  projector: null,
+  quantization: null,
+  displayName: VOICE_MODEL.displayName,
+  architecture: null,
+  maxContextLength: null,
+  reasoning: false,
+};
+
 /**
  * One download runs at a time; others wait as queued. A download is the model (all shards) plus its
  * projector, fetched in order. Downloads are not secret and carry on while the vault is locked;
@@ -160,9 +167,8 @@ export class DownloadManager {
       if (existing.status === 'paused' || existing.status === 'failed') return this.resume(existing.id);
       return this.#view(existing);
     }
-    if (this.options.registry.find(request.repoId, request.filePath)) {
-      throw new AppError('invalid-request', 'This model is already installed');
-    }
+    const installed = this.options.registry.find(request.repoId, request.filePath);
+    if (installed?.filePath) throw new AppError('invalid-request', 'This model is already installed');
 
     const tree = await fetchRepoTree(
       request.repoId,
@@ -187,6 +193,15 @@ export class DownloadManager {
       isDraftHead(request.filePath)
     ) {
       throw new AppError('not-found', `${request.filePath} is not a GGUF model in ${request.repoId}`);
+    }
+    if (installed) {
+      // An old entry knows only the file's name, which a repo can have in two folders; the size then tells.
+      const name = installed.files[0] ?? '';
+      const namesakes = tree.files.filter((file) => basename(file.path) === name);
+      const { size } = statSync(this.options.registry.pathOf(installed, name));
+      if (namesakes.length < 2 || size === first.size) {
+        throw new AppError('invalid-request', 'This model is already installed');
+      }
     }
     const shardCount = Number(request.filePath.match(/-\d{5}-of-(\d{5})\.gguf$/i)?.[1] ?? 1);
     const files = shardPaths(request.filePath, shardCount).map((path) => describe(path, false));
@@ -424,72 +439,71 @@ export class DownloadManager {
     }
   }
 
+  /**
+   * Every install gets a folder of its own, named after the repo for whoever looks in Finder and after the download
+   * so that nothing else can be there. Nothing is moved before the files are known to be a model.
+   */
   #install(record: DownloadRecord, dir: string): void {
     const registry = this.options.registry;
-    const modelDir = record.repoId.replace('/', '__');
+    const names = record.files.map((file) => basename(file.path));
+    // Every voice file matched a hash pinned in this build, so there is nothing to find out about them.
+    const found = record.kind === 'voice' ? VOICE : this.#inspect(record, dir);
+
+    const modelDir = `${record.repoId.replace('/', '__')}-${record.id}`;
     const target = join(registry.modelsRoot, modelDir);
     ensurePrivateDir(registry.modelsRoot);
-    mkdirSync(target, { recursive: true, mode: 0o755 });
-    const names = record.files.map((file) => file.path.split('/').pop() ?? file.path);
-    for (const [index, name] of names.entries()) renameSync(join(dir, `${index}.part`), join(target, name));
-    rmSync(dir, { recursive: true, force: true });
+    // Only a crash between the move and the entry below can have left one.
+    rmSync(target, { recursive: true, force: true });
+    for (const [index, name] of names.entries()) renameSync(join(dir, `${index}.part`), join(dir, name));
+    renameSync(dir, target);
 
-    if (record.kind === 'voice') {
-      // Every file matched a hash pinned in this build, so there is nothing to find out about them.
-      registry.add({
-        id: randomUUID(),
-        kind: 'voice',
-        repoId: record.repoId,
-        revision: record.revision,
-        dir: modelDir,
-        files: names,
-        projector: null,
-        sizeBytes: this.#total(record),
-        quantization: null,
-        displayName: VOICE_MODEL.displayName,
-        architecture: null,
-        maxContextLength: null,
-        reasoning: false,
-        installedAt: Date.now(),
-      });
-      this.#completed(record);
-      return;
-    }
-    const modelFiles = names.filter((_, index) => !record.files[index]?.projector);
-    const projector = names.find((_, index) => record.files[index]?.projector) ?? null;
+    registry.add({
+      id: randomUUID(),
+      repoId: record.repoId,
+      revision: record.revision,
+      filePath: record.filePath,
+      dir: modelDir,
+      files: names.filter((_, index) => !record.files[index]?.projector),
+      sizeBytes: this.#total(record),
+      installedAt: Date.now(),
+      ...found,
+    });
+    this.#completed(record);
+  }
+
+  /** What the headers say of a downloaded model; throws, with the files deleted, when it is not one that can run. */
+  #inspect(record: DownloadRecord, dir: string): ModelFacts {
     let summary: ReturnType<typeof readGgufSummary>;
     try {
-      summary = readGgufSummary(join(target, modelFiles[0] ?? ''));
+      summary = readGgufSummary(join(dir, '0.part'));
     } catch {
-      for (const name of names) rmSync(join(target, name), { force: true });
+      this.#discard(record, dir);
       throw new AppError('corrupt', 'The downloaded file is not a readable GGUF model');
     }
     if (summary.isAdapter) {
-      for (const name of names) rmSync(join(target, name), { force: true });
+      this.#discard(record, dir);
       throw new AppError(
         'invalid-request',
         'The downloaded file is a LoRA adapter, not a model, so it can’t run on its own. It was deleted.',
       );
     }
     const kind: ModelKind = summary.isEmbedding ? 'embedding' : record.kind;
-    registry.add({
-      id: randomUUID(),
+    const projector = kind === 'chat' ? record.files.findIndex((file) => file.projector) : -1;
+    return {
       kind,
-      repoId: record.repoId,
-      revision: record.revision,
-      dir: modelDir,
-      files: modelFiles,
-      projector: kind === 'chat' ? projector : null,
-      ...(kind === 'chat' && projector ? { projectorInputs: readProjectorInputs(join(target, projector)) } : {}),
-      sizeBytes: record.files.reduce((sum, file) => sum + file.size, 0),
+      projector: projector < 0 ? null : basename(record.files[projector]?.path ?? ''),
+      ...(projector < 0 ? {} : { projectorInputs: readProjectorInputs(join(dir, `${projector}.part`)) }),
       quantization: parseQuantization(record.filePath),
       displayName: displayNameFor(record.repoId),
       architecture: summary.architecture,
       maxContextLength: summary.contextLength,
       reasoning: templateSupportsReasoning(summary.chatTemplate),
-      installedAt: Date.now(),
-    });
-    this.#completed(record);
+    };
+  }
+
+  #discard(record: DownloadRecord, dir: string): void {
+    rmSync(dir, { recursive: true, force: true });
+    this.#received.set(record.id, 0);
   }
 
   #completed(record: DownloadRecord): void {

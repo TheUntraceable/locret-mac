@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { type Download, VOICE_MODEL } from '../../shared/types';
@@ -19,6 +19,7 @@ const PROJECTOR = ggufBytes({ 'general.architecture': 'clip' }, 200 * 1024);
 const SHARD_1 = ggufBytes({ 'general.architecture': 'llama', 'general.name': 'Split' }, 300 * 1024);
 const SHARD_2 = Buffer.alloc(300 * 1024, 3);
 const EMBEDDER = ggufBytes({ 'general.architecture': 'bert', 'bert.pooling_type': { u32: 1 } }, 64 * 1024);
+const OTHER_MODEL = ggufBytes({ 'general.architecture': 'llama', 'general.name': 'Other' }, 512 * 1024);
 const ADAPTER = ggufBytes({ 'general.architecture': 'qwen35', 'general.type': 'adapter' }, 64 * 1024);
 
 const VOICE_CONFIG = Buffer.from('{}');
@@ -42,6 +43,16 @@ const REPOS: FakeRepo[] = [
       { path: 'Tiny-P3-F16.gguf', bytes: ADAPTER },
     ],
   },
+  {
+    repoId: 'u/folders',
+    files: [
+      { path: 'x/model.gguf', bytes: MODEL },
+      { path: 'y/model.gguf', bytes: OTHER_MODEL },
+      { path: 'z/model.gguf', bytes: ADAPTER },
+    ],
+  },
+  { repoId: 'a__b/c', files: [{ path: 'model.gguf', bytes: MODEL }] },
+  { repoId: 'a/b__c', files: [{ path: 'model.gguf', bytes: OTHER_MODEL }] },
   {
     repoId: VOICE_MODEL.repoId,
     files: [
@@ -124,7 +135,12 @@ describe('DownloadManager', () => {
 
     const [installed] = registry.list();
     expect(installed).toMatchObject({ kind: 'chat', displayName: 'r', vision: true, maxContextLength: 4096 });
-    expect(readFileSync(join(dir, 'models', 'u__r', 'Tiny-Q4_0.gguf')).equals(MODEL)).toBe(true);
+    const [record] = registry.records();
+    if (!record) throw new Error('not installed');
+    expect(record).toMatchObject({ filePath: 'Tiny-Q4_0.gguf', projector: 'mmproj-Tiny-Q8_0.gguf' });
+    expect(record.dir).toMatch(/^u__r-/);
+    expect(readFileSync(registry.pathOf(record, 'Tiny-Q4_0.gguf')).equals(MODEL)).toBe(true);
+    expect(readFileSync(registry.pathOf(record, 'mmproj-Tiny-Q8_0.gguf')).equals(PROJECTOR)).toBe(true);
     expect(manager.list()).toEqual([]);
     expect(partials(dir)).toEqual([]);
   });
@@ -251,7 +267,7 @@ describe('DownloadManager', () => {
     });
     expect(await settled(started.id)).toMatchObject({ status: 'failed', error: expect.stringContaining('checksum') });
     expect(registry.list()).toEqual([]);
-    expect(existsSync(join(dir, 'models', 'u__r', 'Bad-Q4_0.gguf'))).toBe(false);
+    expect(existsSync(join(dir, 'models'))).toBe(false);
     expect(partials(dir).filter((file) => file.endsWith('.part'))).toEqual([]);
   });
 
@@ -302,7 +318,77 @@ describe('DownloadManager', () => {
       error: expect.stringContaining('LoRA adapter'),
     });
     expect(registry.list()).toEqual([]);
-    expect(existsSync(join(dir, 'models', 'u__r', 'Tiny-P3-F16.gguf'))).toBe(false);
+    expect(existsSync(join(dir, 'models'))).toBe(false);
+    expect(partials(dir)).toEqual([]);
+  });
+
+  describe('installing files that share a name', () => {
+    type Context = Awaited<ReturnType<typeof setup>>;
+    async function install({ manager, settled }: Context, repoId: string, filePath: string) {
+      const request = { kind: 'chat', repoId, revision: 'main', filePath, projectorPath: null } as const;
+      return settled((await manager.start(request)).id);
+    }
+    const bytesOf = ({ registry }: Context, repoId: string, filePath: string) => {
+      const record = registry.find(repoId, filePath);
+      return record && readFileSync(registry.pathOf(record, record.files[0] ?? ''));
+    };
+
+    it('keeps two files of one repo apart, whatever becomes of a third', async () => {
+      const context = await setup();
+      const { registry } = context;
+      expect(await install(context, 'u/folders', 'x/model.gguf')).toMatchObject({ status: 'completed' });
+      expect(await install(context, 'u/folders', 'y/model.gguf')).toMatchObject({ status: 'completed' });
+      expect(await install(context, 'u/folders', 'z/model.gguf')).toMatchObject({ status: 'failed' });
+      expect(bytesOf(context, 'u/folders', 'x/model.gguf')?.equals(MODEL)).toBe(true);
+      expect(bytesOf(context, 'u/folders', 'y/model.gguf')?.equals(OTHER_MODEL)).toBe(true);
+      await expect(install(context, 'u/folders', 'x/model.gguf')).rejects.toThrow(/already installed/);
+
+      registry.remove(registry.find('u/folders', 'x/model.gguf')?.id ?? '');
+      expect(registry.find('u/folders', 'x/model.gguf')).toBeNull();
+      expect(bytesOf(context, 'u/folders', 'y/model.gguf')?.equals(OTHER_MODEL)).toBe(true);
+    });
+
+    it('keeps repos apart whose names run together', async () => {
+      const context = await setup();
+      await install(context, 'a__b/c', 'model.gguf');
+      await install(context, 'a/b__c', 'model.gguf');
+      expect(bytesOf(context, 'a__b/c', 'model.gguf')?.equals(MODEL)).toBe(true);
+      expect(bytesOf(context, 'a/b__c', 'model.gguf')?.equals(OTHER_MODEL)).toBe(true);
+    });
+
+    it('finds what was installed before folders were its own, and leaves it where it is', async () => {
+      const dir = tempDir();
+      const folder = join(dir, 'models', 'u__folders');
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(join(folder, 'model.gguf'), MODEL);
+      const old = {
+        id: 'old',
+        kind: 'chat',
+        repoId: 'u/folders',
+        revision: 'b'.repeat(40),
+        dir: 'u__folders',
+        files: ['model.gguf'],
+        projector: null,
+        sizeBytes: MODEL.length,
+        quantization: null,
+        displayName: 'folders',
+        architecture: 'qwen35',
+        maxContextLength: 4096,
+        reasoning: false,
+        installedAt: 1,
+      };
+      writeFileSync(join(dir, 'models.json'), JSON.stringify([old]));
+      const context = await setup({ dir });
+      expect(context.registry.records()).toEqual([old]);
+      await expect(install(context, 'u/folders', 'x/model.gguf')).rejects.toThrow(/already installed/);
+      // The entry says only "model.gguf", but it is not this one.
+      expect(await install(context, 'u/folders', 'y/model.gguf')).toMatchObject({ status: 'completed' });
+      expect(readFileSync(join(folder, 'model.gguf')).equals(MODEL)).toBe(true);
+
+      context.registry.remove('old');
+      expect(existsSync(folder)).toBe(false);
+      expect(bytesOf(context, 'u/folders', 'y/model.gguf')?.equals(OTHER_MODEL)).toBe(true);
+    });
   });
 
   it('installs the voice model from its pinned files, without asking what is in the repo', async () => {

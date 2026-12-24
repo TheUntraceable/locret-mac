@@ -18,7 +18,8 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
   split in `shares.ts`, the BIP39 list in `bip39-english.ts`), `ipc.ts` (router + locked guard), `core-handlers.ts` (vault and settings handlers), `window.ts` (window, `app://`
   protocol, renderer session), `paths.ts`
 - `src/main/models` — Hugging Face resolution (`hf.ts`), sign-in with Hugging Face (`hf-auth.ts`), network
-  allowlist (`net.ts`), downloads, installed-model registry (`models.json`), GGUF header reader;
+  allowlist (`net.ts`), downloads, installed-model registry (`models.json`; every install has a folder of its own,
+  older ones share one per repo), GGUF header reader (bounded, it runs in main on unvetted files);
   `model-handlers.ts` registers their IPC
 - `src/main/runtime` — `ModelRuntime` (`types.ts`) and its llama-server implementation: one chat server, one embedding
   server started on first use. Generation code programs against `ModelRuntime`, never against llama-server directly
