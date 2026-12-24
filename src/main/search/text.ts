@@ -32,7 +32,8 @@ export function plainText(markdown: string): string {
       lines.push(raw.trim());
       continue;
     }
-    let line = raw;
+    // Collapsed first: some of what follows takes time in the square of a run of spaces.
+    let line = raw.replace(/\s+/g, ' ');
     if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) {
       lines.push('');
       continue;
@@ -47,12 +48,32 @@ export function plainText(markdown: string): string {
         .replace(/^\s*\|/, '')
         .replace(/\|\s*$/, '')
         .replace(/\s*\|\s*/g, '  ');
-    lines.push(inline(line).replace(/\s+/g, ' ').trim());
+    lines.push(inlinePieces(line).map(inline).join('').replace(/\s+/g, ' ').trim());
   }
   return lines
     .join('\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+}
+
+/**
+ * Longer than any paragraph someone writes. Finding a pair to an opening mark looks through the rest of the line,
+ * so without a limit one line of `*a_ ` or `![` in a reply would hold main for seconds when it is indexed.
+ */
+const INLINE_MAX_CHARS = 4000;
+
+function inlinePieces(line: string): string[] {
+  if (line.length <= INLINE_MAX_CHARS) return [line];
+  const out: string[] = [];
+  let start = 0;
+  while (line.length - start > INLINE_MAX_CHARS) {
+    const space = line.lastIndexOf(' ', start + INLINE_MAX_CHARS - 1);
+    const end = space > start ? space + 1 : start + INLINE_MAX_CHARS;
+    out.push(line.slice(start, end));
+    start = end;
+  }
+  out.push(line.slice(start));
+  return out;
 }
 
 function inline(line: string): string {
