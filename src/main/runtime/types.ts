@@ -66,9 +66,7 @@ export interface ChatStats {
 }
 
 export type ChatEvent =
-  | { type: 'content'; text: string }
-  | { type: 'reasoning'; text: string }
-  | { type: 'done'; stats: ChatStats };
+  { type: 'content'; text: string } | { type: 'reasoning'; text: string } | { type: 'done'; stats: ChatStats };
 
 export interface ChatCapabilities {
   vision: boolean;

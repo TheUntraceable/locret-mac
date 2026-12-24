@@ -5,14 +5,7 @@ import { holdNavigation } from './incognito';
 import { leaveSealed } from './sealed';
 
 export type SettingsSection =
-  | 'general'
-  | 'instructions'
-  | 'memory'
-  | 'voice'
-  | 'search'
-  | 'vault'
-  | 'security'
-  | 'about';
+  'general' | 'instructions' | 'memory' | 'voice' | 'search' | 'vault' | 'security' | 'about';
 
 export type Route =
   /** `projectId` puts a new chat (chatId null) in that project. */
