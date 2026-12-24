@@ -600,7 +600,7 @@ function Vault() {
     <>
       <Heading
         title="Vault"
-        body="Every chat, attachment and memory is kept in one encrypted file that only Touch ID opens."
+        body="Every chat, attachment and memory is kept in one encrypted file that Touch ID or your Mac password opens."
       />
       <div className="rounded-card border border-border bg-surface px-4 py-1">
         <Fact
@@ -779,7 +779,7 @@ function RecoveryLayer({ info, onChanged }: { info: VaultInfo; onChanged: () => 
       <h3 className="font-medium text-fg text-sm">Recovery shares</h3>
       <p className="mt-1 text-muted text-sm leading-5">
         {ready
-          ? `Any ${ready.threshold} of your ${ready.shares} shares rebuild a recovery key. Locret keeps only its public half, in vault.recovery beside the vault, with the master key${ready.sealed === 'covered' ? ' and the seal secret' : ''} wrapped to it: the shares and a copy of the vault folder open everything without Touch ID. Rotating the vault key keeps them working; replacing them retires them.`
+          ? `Any ${ready.threshold} of your ${ready.shares} shares rebuild a recovery key. Locret keeps only its public half, in vault.recovery beside the vault, with the master key${ready.sealed === 'covered' ? ' and the seal secret' : ''} wrapped to it: the shares and a copy of the vault folder open everything without Touch ID. Rotating the vault key keeps them working; replacing or removing them stops them.`
           : recovery
             ? 'There’s a vault.recovery file beside the vault, but it’s damaged or wasn’t made for this vault as it is now, so Locret won’t use it. Replace it with new shares, or remove it.'
             : 'This vault opens only with this Mac’s Secure Enclave, so a backup of it can’t be opened on another Mac. Recovery shares split a recovery key into word lists you keep in different places; enough of them, with a copy of the vault folder, open it anywhere.'}
@@ -803,12 +803,18 @@ function RecoveryLayer({ info, onChanged }: { info: VaultInfo; onChanged: () => 
                   Check…
                 </Button>
               </Row>
-              <Row label="Replace shares" description="Make a new set; the shares you have stop working.">
+              <Row
+                label="Replace shares"
+                description="Make a new set and change the vault key, so the shares you have stop opening this vault."
+              >
                 <Button variant="secondary" size="xs" onClick={() => setDialog('create')}>
                   Replace…
                 </Button>
               </Row>
-              <Row label="Remove shares" description="Only Touch ID on this Mac opens the vault again.">
+              <Row
+                label="Remove shares"
+                description="Change the vault key, so only Touch ID or your password on this Mac opens it."
+              >
                 <Button variant="secondary" size="xs" onClick={() => setDialog('remove')}>
                   Remove…
                 </Button>
@@ -854,7 +860,11 @@ function RecoveryLayer({ info, onChanged }: { info: VaultInfo; onChanged: () => 
         open={dialog === 'remove'}
         onOpenChange={(open) => setDialog(open ? 'remove' : null)}
         title="Remove recovery shares?"
-        description="Locret deletes vault.recovery, and your shares no longer open this vault. A copy of the vault folder made while they worked, in a backup for instance, still holds the file: with the shares, that copy opens as it was then."
+        description={
+          ready
+            ? 'Locret changes the vault key, so your shares no longer open this vault. It asks for Touch ID, then locks and reopens. A copy of the vault folder made while they worked, in a backup for instance, still opens with them as it was then.'
+            : 'Locret deletes vault.recovery. If shares were ever made for this vault, it changes the vault key too: it asks for Touch ID, then locks and reopens.'
+        }
         confirmLabel="Remove shares"
         onConfirm={remove}
       />
@@ -1021,8 +1031,8 @@ function RotateDialog({
         <li>Exports you made before still open with their passphrase.</li>
         {info.recovery?.state === 'ready' && (
           <li>
-            Your recovery shares keep working: the new key is wrapped to them as Locret reopens. To retire them, replace
-            them.
+            Your recovery shares keep working: the new key is wrapped to them as Locret reopens. To stop them, replace
+            or remove them.
           </li>
         )}
       </ul>

@@ -286,6 +286,41 @@ describe('crash during a rotation', { timeout: 30_000 }, () => {
     expect(listing(files.dir)).toEqual(['vault.db', 'vault.key']);
   });
 
+  // The same with vault.recovery changing in the commit: two steps more, one each side of it.
+  it.each([
+    [0, 'old'],
+    [1, 'old'],
+    [2, 'old'],
+    [5, 'old'],
+    [6, 'new'],
+    [7, 'new'],
+    [8, 'new'],
+    [9, 'new'],
+  ] as const)('after %i steps that replace the recovery file too, both are the %s ones', async (done, expected) => {
+    const vault = new Vault(vaultFiles(tempDir()), softwareKeyProvider);
+    await vault.create();
+    note(vault, 'note', MARKER);
+    const files = vault.files;
+    const oldKey = heldKeyCopy(vault);
+    const newKey = generateMasterKey();
+    snapshotDatabase(vault.database, files.importScratch);
+    vault.lock();
+    writeFileSync(files.recovery, 'old');
+    rekeyDatabase(files.importScratch, oldKey, newKey);
+    const newKeyText = encodeKeyFile(wrapMasterKey(newKey, 'software', await softwareKeyProvider.createHybridKey()));
+    const steps = replacementSteps(files, newKeyText, 'new');
+    expect(steps).toHaveLength(9);
+    for (const step of steps.slice(0, done)) step();
+
+    const restarted = new Vault(files, softwareKeyProvider);
+    await restarted.unlock();
+    expect(notes(restarted)).toEqual({ note: MARKER });
+    expect(heldKeyCopy(restarted).equals(expected === 'new' ? newKey : oldKey)).toBe(true);
+    expect(readFileSync(files.recovery, 'utf8')).toBe(expected);
+    restarted.lock();
+    expect(listing(files.dir)).toEqual(['vault.db', 'vault.key', 'vault.recovery']);
+  });
+
   it('mid-rekey, leaves the old vault: the half re-keyed copy is only scratch', async () => {
     const vault = new Vault(vaultFiles(tempDir()), softwareKeyProvider);
     await vault.create();

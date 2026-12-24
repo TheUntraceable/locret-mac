@@ -21,7 +21,15 @@ export interface VaultFiles {
   newKeyFile: string;
   /** Recovery shares' slot (recovery.ts): public keys and wraps only. It belongs to this vault alone. */
   recovery: string;
+  /** The slot a rotation puts in place of `recovery`; like `newDatabase`, only there once `newKeyFile` is. */
+  newRecovery: string;
 }
+
+/**
+ * For a rotation that retires the recovery shares: runs on the re-keyed copy before it is swapped in, with
+ * its new master key, and returns the vault.recovery that goes with it, or null for none.
+ */
+export type SlotChange = (copy: VaultDatabase, masterKey: Buffer) => string | null;
 
 export function vaultFiles(dir: string): VaultFiles {
   const keyFile = join(dir, 'vault.key');
@@ -35,6 +43,7 @@ export function vaultFiles(dir: string): VaultFiles {
     newDatabase: `${database}.new`,
     newKeyFile: `${keyFile}.new`,
     recovery: join(dir, 'vault.recovery'),
+    newRecovery: join(dir, 'vault.recovery.new'),
   };
 }
 
@@ -111,11 +120,12 @@ export class Vault {
 
   /**
    * Replaces the master key: the database is copied and re-encrypted under a new one, wrapped by new keys
-   * on this Mac, and swapped in as an import is. Key files from before stop opening the database.
+   * on this Mac, and swapped in as an import is. Key files from before stop opening the database, and so,
+   * with a `slotChange`, do recovery files from before; without one the slot is left for Recovery.heal.
    */
-  rotate(): Promise<void> {
+  rotate(slotChange?: SlotChange): Promise<void> {
     if (this.#pending) return Promise.reject(new AppError('busy', 'The vault is busy'));
-    return this.#exclusive(['unlocked'], (signal) => this.#rotate(signal));
+    return this.#exclusive(['unlocked'], (signal) => this.#rotate(signal, slotChange));
   }
 
   /**
@@ -289,20 +299,23 @@ export class Vault {
     this.#opened(db, masterKey);
   }
 
-  async #rotate(signal: AbortSignal): Promise<void> {
+  async #rotate(signal: AbortSignal, slotChange?: SlotChange): Promise<void> {
     const masterKey = generateMasterKey();
     let db: VaultDatabase;
+    let slotText: string | null = null;
     try {
       const keyText = encodeKeyFile(await this.#keyFileFor(masterKey, signal));
       // Nothing awaits from here to the swap, so nothing reaches the old vault after the copy is taken,
       // and what the lock hooks store (a reply being written) is in it.
       this.#runLockHooks();
       try {
-        this.#rekeyedCopy(masterKey);
+        slotText = this.#rekeyedCopy(masterKey, slotChange);
       } finally {
         this.#closeDatabase();
       }
-      for (const step of replacementSteps(this.files, keyText)) step();
+      for (const step of replacementSteps(this.files, keyText, slotText)) step();
+      // After the commit. Left behind by a crash it is harmless: what it wraps no longer opens anything here.
+      if (slotChange && slotText === null) rmSync(this.files.recovery, { force: true });
       db = openVaultDatabase(this.files.database, masterKey, { create: false });
     } catch (error) {
       masterKey.fill(0);
@@ -356,13 +369,14 @@ export class Vault {
   }
 
   // Leaves at importScratch a copy that opens with the new key and not the old.
-  #rekeyedCopy(masterKey: Buffer): void {
+  #rekeyedCopy(masterKey: Buffer, slotChange?: SlotChange): string | null {
     const staged = this.files.importScratch;
     snapshotDatabase(this.database, staged);
     this.withMasterKey((oldKey) => rekeyDatabase(staged, oldKey, masterKey));
     const db = openVaultDatabase(staged, masterKey, { create: false });
     try {
       db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('key_rotated_at', ?)").run(String(Date.now()));
+      return slotChange?.(db, masterKey) ?? null;
     } finally {
       db.close();
     }
@@ -406,16 +420,21 @@ export class Vault {
  * vault.key.new exists only before the commit, and vault.db.new is only created once vault.key.new
  * exists, so vault.db.new without vault.key.new means exactly "committed, database not yet moved".
  * Step 3 matters because SQLite would replay a stale WAL from the old vault into the new database.
+ *
+ * With `slotText`, vault.recovery changes in the same commit: vault.recovery.new is written after step 1 and
+ * renamed after step 7, and settled after a crash by the same rule as vault.db.new.
  */
-export function replacementSteps(files: VaultFiles, keyText: string): (() => void)[] {
+export function replacementSteps(files: VaultFiles, keyText: string, slotText: string | null = null): (() => void)[] {
   return [
-    () => writeNewKeyFile(files, keyText),
+    () => writeSynced(files.newKeyFile, keyText),
+    ...(slotText === null ? [] : [() => writeSynced(files.newRecovery, slotText)]),
     () => renameSync(files.importScratch, files.newDatabase),
     () => removeDatabaseFiles(files.database, ['-wal', '-shm', '-journal']),
     () => syncDirectory(files.dir),
     () => renameSync(files.newKeyFile, files.keyFile),
     () => syncDirectory(files.dir),
     () => renameSync(files.newDatabase, files.database),
+    ...(slotText === null ? [] : [() => renameSync(files.newRecovery, files.recovery)]),
   ];
 }
 
@@ -428,17 +447,17 @@ export function replacementSteps(files: VaultFiles, keyText: string): (() => voi
  */
 export function keySwapSteps(files: VaultFiles, keyText: string): (() => void)[] {
   return [
-    () => writeNewKeyFile(files, keyText),
+    () => writeSynced(files.newKeyFile, keyText),
     () => syncDirectory(files.dir),
     () => renameSync(files.newKeyFile, files.keyFile),
     () => syncDirectory(files.dir),
   ];
 }
 
-function writeNewKeyFile(files: VaultFiles, keyText: string): void {
-  const fd = openSync(files.newKeyFile, 'wx', 0o600);
+function writeSynced(path: string, text: string): void {
+  const fd = openSync(path, 'wx', 0o600);
   try {
-    writeFileSync(fd, keyText);
+    writeFileSync(fd, text);
     fsyncSync(fd);
   } finally {
     closeSync(fd);
@@ -447,12 +466,16 @@ function writeNewKeyFile(files: VaultFiles, keyText: string): void {
 
 export function finishInterruptedImport(files: VaultFiles): void {
   if (existsSync(files.newKeyFile)) {
-    // vault.key.new goes last: removed first, a crash would leave vault.db.new looking committed.
+    // vault.key.new goes last: removed first, a crash would leave the other new files looking committed.
     removeDatabaseFiles(files.newDatabase);
+    rmSync(files.newRecovery, { force: true });
     rmSync(files.newKeyFile, { force: true });
-  } else if (existsSync(files.newDatabase)) {
-    removeDatabaseFiles(files.database);
-    renameSync(files.newDatabase, files.database);
+  } else {
+    if (existsSync(files.newDatabase)) {
+      removeDatabaseFiles(files.database);
+      renameSync(files.newDatabase, files.database);
+    }
+    if (existsSync(files.newRecovery)) renameSync(files.newRecovery, files.recovery);
   }
   removeDatabaseFiles(files.importScratch);
 }

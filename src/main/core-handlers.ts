@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { basename } from 'node:path';
-import type { SealedInfo, VaultStatus } from '../shared/types';
+import type { SealedInfo, VaultReplaced, VaultStatus } from '../shared/types';
 import { AppError } from './errors';
 import type { IpcRouter } from './ipc';
 import { writePrivateFile } from './private-files';
@@ -34,9 +34,9 @@ export function registerCoreHandlers(
   recovery: Recovery,
 ): void {
   let launched = true;
-  // Importing over an open vault, or rotating its key, locks it first, which reloads the page; the
-  // reloaded page learns from its first status read that it worked.
-  let replaced: 'imported' | 'rotated' | null = null;
+  // Importing over an open vault, rotating its key, or retiring recovery shares (which rotates it) locks it
+  // first, which reloads the page; the reloaded page learns from its first status read that it worked.
+  let replaced: VaultReplaced | null = null;
   const status = (): VaultStatus => ({
     state: vault.state,
     autoPrompt: false,
@@ -48,8 +48,7 @@ export function registerCoreHandlers(
     const current = {
       ...status(),
       autoPrompt: launched && vault.state === 'locked',
-      imported: replaced === 'imported',
-      rotated: replaced === 'rotated',
+      replaced,
     };
     launched = false;
     replaced = null;
@@ -86,8 +85,8 @@ export function registerCoreHandlers(
     vault.withMasterKey((masterKey) => verifyDatabase(vault.database, vault.files.database, masterKey)),
   );
 
-  // One at a time: two exports would share the scratch snapshot, and an import or a rotation locks under
-  // an export.
+  // One at a time: two exports would share the scratch snapshot, and an import or anything that rotates the
+  // key locks under an export.
   let transferring = false;
   async function transfer<T>(work: () => Promise<T>): Promise<T> {
     if (transferring) throw new AppError('busy', 'An export or import is already running');
@@ -144,12 +143,20 @@ export function registerCoreHandlers(
     writePrivateFile(path, file.text);
     return { status: 'saved', fileName: basename(path) };
   });
-  router.handle('recovery:confirm', (request) => recovery.confirm(request));
+  router.handle('recovery:confirm', (request) =>
+    transfer(async () => {
+      const { info, rotated } = await recovery.confirm(request);
+      if (rotated) replaced = 'shares-replaced';
+      return info;
+    }),
+  );
   router.handle('recovery:check', (request) => recovery.check(request));
-  router.handle('recovery:remove', () => {
-    recovery.remove();
-    return undefined;
-  });
+  router.handle('recovery:remove', () =>
+    transfer(async () => {
+      if (await recovery.remove()) replaced = 'shares-removed';
+      return undefined;
+    }),
+  );
   router.handle('recovery:recover', async (request) => {
     await recovery.recover(request);
     return status();

@@ -15,16 +15,17 @@ export interface Page<T> {
 
 export type VaultState = 'no-vault' | 'locked' | 'unlocked';
 
+/** An import, a key rotation, or recovery shares retired by one. */
+export type VaultReplaced = 'imported' | 'rotated' | 'shares-replaced' | 'shares-removed';
+
 export interface VaultStatus {
   state: VaultState;
   /** True only for the first status read after launch, so the lock screen prompts once on its own. */
   autoPrompt: boolean;
   /** A development-only software key is in use; the UI must say so plainly. */
   insecureDevKey: boolean;
-  /** True only for the first status read after an import replaced an open vault, which reloads the page. */
-  imported?: boolean;
-  /** The same, after a key rotation. */
-  rotated?: boolean;
+  /** Set only for the first status read after an open vault was swapped for another, which reloads the page. */
+  replaced?: VaultReplaced | null;
   /** How many shares open the vault, when vault.recovery exists; read from that public file even while locked. */
   recovery: { threshold: number } | null;
 }

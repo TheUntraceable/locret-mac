@@ -124,7 +124,7 @@ describe('vault export and import handlers', { timeout: 30_000 }, () => {
     });
     expect(empty.vault.state).toBe('unlocked');
     // The create-vault page stays and says so itself.
-    expect(await empty.call('vault:status')).toMatchObject({ ok: true, value: { imported: false } });
+    expect(await empty.call('vault:status')).toMatchObject({ ok: true, value: { replaced: null } });
 
     // The session changes under this request; its reply must still arrive.
     source.dialogs.importPath.mockResolvedValue(file);
@@ -133,8 +133,8 @@ describe('vault export and import handlers', { timeout: 30_000 }, () => {
       value: { status: 'imported' },
     });
     // The page reloaded by the lock hears of it once.
-    expect(await source.call('vault:status')).toMatchObject({ ok: true, value: { state: 'unlocked', imported: true } });
-    expect(await source.call('vault:status')).toMatchObject({ ok: true, value: { imported: false } });
+    expect(await source.call('vault:status')).toMatchObject({ ok: true, value: { state: 'unlocked', replaced: 'imported' } });
+    expect(await source.call('vault:status')).toMatchObject({ ok: true, value: { replaced: null } });
   });
 
   it('export asks for Touch ID with nothing ever sealed, and writes nothing when it is cancelled', async () => {
@@ -259,8 +259,8 @@ describe('vault security handlers', { timeout: 30_000 }, () => {
     // The vault is locked on the way, so this reply is withheld from the page it would have gone to.
     expect(await call('vault:rotate')).toMatchObject({ ok: false, error: { code: 'locked' } });
     expect(vault.state).toBe('unlocked');
-    expect(await call('vault:status')).toMatchObject({ ok: true, value: { rotated: true, imported: false } });
-    expect(await call('vault:status')).toMatchObject({ ok: true, value: { rotated: false } });
+    expect(await call('vault:status')).toMatchObject({ ok: true, value: { replaced: 'rotated' } });
+    expect(await call('vault:status')).toMatchObject({ ok: true, value: { replaced: null } });
     expect(await call('vault:info')).toMatchObject({ ok: true, value: { keyRotatedAt: expect.any(Number) } });
     expect(keyText()).not.toBe(before);
   });

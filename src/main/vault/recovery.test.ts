@@ -3,7 +3,8 @@ import { copyFileSync, existsSync, readdirSync, readFileSync, statSync, writeFil
 import { join } from 'node:path';
 import { ml_kem1024 } from '@noble/post-quantum/ml-kem.js';
 import { describe, expect, it } from 'vitest';
-import type { RecoveryDraft } from '../../shared/types';
+import type { RequestChannel, RequestOf } from '../../shared/contract';
+import type { RecoveryDraft, VaultReplaced } from '../../shared/types';
 import { AppError } from '../errors';
 import { chatHarness } from '../test/chat-harness';
 import { tempDirs } from '../test/helpers';
@@ -40,12 +41,21 @@ function providerFor(secret: Buffer): Pick<KeyAgreementProvider, 'kind' | 'agree
 }
 
 /** Makes shares through the handlers and types back the one asked for; returns them as words. */
-async function makeShares(h: Harness, preset = { threshold: 2, shares: 3 }): Promise<RecoveryDraft> {
+async function makeShares(h: Harness, preset = { threshold: 2, shares: 3 }, replacing = false): Promise<RecoveryDraft> {
   const draft = await h.call('recovery:create', preset);
   const asked = draft.shares[draft.confirmNumber - 1];
   if (!asked) throw new Error('no share asked for');
-  await h.call('recovery:confirm', { draftId: draft.draftId, share: asked.words.join(' ') });
+  const request = { draftId: draft.draftId, share: asked.words.join(' ') };
+  if (replacing) await locking(h, 'recovery:confirm', request, 'shares-replaced');
+  else await h.call('recovery:confirm', request);
   return draft;
+}
+
+/** A call that rotates the key: the vault locks on the way, so the reply is withheld and the next status tells. */
+async function locking<C extends RequestChannel>(h: Harness, channel: C, request: RequestOf<C>, told: VaultReplaced) {
+  expect((await h.refused(channel, request)).code).toBe('locked');
+  expect(h.vault.state).toBe('unlocked');
+  expect(await h.call('vault:status')).toMatchObject({ replaced: told });
 }
 
 const texts = (draft: RecoveryDraft, numbers: number[]) =>
@@ -524,7 +534,7 @@ describe('keeping the slot in step', { timeout: 60_000 }, () => {
   it('replacing the shares retires the old ones; removing them retires all', async () => {
     const h = await chatHarness(tempDir());
     const old = await makeShares(h);
-    const fresh = await makeShares(h, { threshold: 3, shares: 5 });
+    const fresh = await makeShares(h, { threshold: 3, shares: 5 }, true);
     expect((await h.call('vault:info')).recovery).toMatchObject({ threshold: 3, shares: 5, kitId: fresh.kitId });
     expect((await h.refused('recovery:check', { shares: texts(old, [1, 2]) })).message).toBe(
       'This vault needs 3 shares to open; 2 were entered.',
@@ -534,11 +544,77 @@ describe('keeping the slot in step', { timeout: 60_000 }, () => {
     );
     expect(await h.call('recovery:check', { shares: texts(fresh, [5, 2, 4]) })).toMatchObject({ state: 'ready' });
 
-    await h.call('recovery:remove');
+    await locking(h, 'recovery:remove', undefined, 'shares-removed');
     expect(existsSync(h.vault.files.recovery)).toBe(false);
     expect((await h.call('vault:info')).recovery).toBeNull();
     expect((await h.refused('recovery:check', { shares: texts(fresh, [1, 2, 3]) })).code).toBe('not-found');
     expect((await h.call('vault:status')).recovery).toBeNull();
+  });
+
+  it.each(['replaced', 'removed'] as const)(
+    '%s, the old shares with an old vault.recovery open the backup it came from and nothing newer',
+    async (how) => {
+      const h = await chatHarness(tempDir());
+      await h.converse([['Hello', 'Hi.']]);
+      const old = await makeShares(h);
+      const files = h.vault.files;
+      const backup = vaultFiles(tempDir());
+      h.vault.lock();
+      for (const name of ['database', 'recovery'] as const) copyFileSync(files[name], backup[name]);
+      await h.vault.unlock();
+
+      if (how === 'replaced') await makeShares(h, undefined, true);
+      else await locking(h, 'recovery:remove', undefined, 'shares-removed');
+      h.vault.lock();
+
+      const recoverWith = async (database: string) => {
+        const copy = vaultFiles(tempDir());
+        copyFileSync(database, copy.database);
+        copyFileSync(backup.recovery, copy.recovery);
+        copyFileSync(await foreignKeyFile(), copy.keyFile);
+        const vault = new Vault(copy, softwareKeyProvider);
+        await new Recovery({ vault, sealSecret: async () => null }).recover({ shares: texts(old, [1, 2]) });
+        vault.lock();
+      };
+      await recoverWith(backup.database);
+      await expect(recoverWith(files.database)).rejects.toMatchObject({ code: 'corrupt' });
+    },
+  );
+
+  it('replacing or removing them changes nothing when Touch ID is cancelled, and the typed share can be sent again', async () => {
+    let refuse = false;
+    const h = await chatHarness(tempDir(), {
+      provider: {
+        ...softwareKeyProvider,
+        agreeHybrid: async (keys, peer, ciphertext, signal, reason = 'unlock') => {
+          if (refuse && reason === 'unlock') throw new AppError('cancelled', 'Touch ID was cancelled');
+          return softwareKeyProvider.agreeHybrid(keys, peer, ciphertext, signal, reason);
+        },
+      },
+    });
+    const old = await makeShares(h);
+    const before = readFileSync(h.vault.files.recovery, 'utf8');
+    const draft = await h.call('recovery:create', { threshold: 3, shares: 5 });
+    const confirm = { draftId: draft.draftId, share: one(draft, draft.confirmNumber) };
+    refuse = true;
+    expect((await h.refused('recovery:confirm', confirm)).code).toBe('cancelled');
+    expect((await h.refused('recovery:remove')).code).toBe('cancelled');
+    expect(readFileSync(h.vault.files.recovery, 'utf8')).toBe(before);
+    expect(await h.call('recovery:check', { shares: texts(old, [1, 2]) })).toMatchObject({ state: 'ready' });
+    refuse = false;
+    await locking(h, 'recovery:confirm', confirm, 'shares-replaced');
+    expect(await h.call('recovery:check', { shares: texts(draft, [1, 3, 5]) })).toMatchObject({ state: 'ready' });
+  });
+
+  it('removing a file this vault has no record of only deletes it', async () => {
+    const h = await chatHarness(tempDir());
+    const other = await chatHarness(tempDir());
+    await makeShares(other);
+    copyFileSync(other.vault.files.recovery, h.vault.files.recovery);
+    const key = readFileSync(h.vault.files.keyFile, 'utf8');
+    await h.call('recovery:remove');
+    expect(existsSync(h.vault.files.recovery)).toBe(false);
+    expect(readFileSync(h.vault.files.keyFile, 'utf8')).toBe(key);
   });
 
   it('an import replaces the vault and removes the slot, which belonged to the old one', async () => {

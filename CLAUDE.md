@@ -198,7 +198,9 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   vectors in the tests must keep passing. The `recovery_slot` meta row names the slot made for this vault; a slot
   that does not match is never wrapped to, since anyone can write a plain file. `heal` (every unlock) re-wraps the
   master key when the slot's check value is stale (rotation, a crash); `coverSeal` does the same for the seal secret
-  whenever `SealedChats` unwraps it. Creating shares asks Touch ID once (`recovery-shares`). The slot
+  whenever `SealedChats` unwraps it. Replacing or removing shares rotates the master key (`Vault.rotate` with a
+  `SlotChange`: the slot and its record change in the same commit, `vault.recovery.new` settled like `vault.db.new`), or
+  the old shares with an old vault.recovery would open newer copies of vault.db. Creating shares asks Touch ID once (`recovery-shares`). The slot
   is written only once the owner types one share back; a lock or a new create drops the draft. Import and create
   remove the slot. `recovery:recover` is the only recovery channel allowed while locked: share text in, the rebuilt
   public keys must equal the slot's, the master key must open vault.db, then `Vault.recover` makes keys on this Mac

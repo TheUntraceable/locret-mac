@@ -4,6 +4,7 @@ import { ml_kem1024 } from '@noble/post-quantum/ml-kem.js';
 import { type Id, RECOVERY_PRESETS, type RecoveryDraft, type RecoveryInfo } from '../../shared/types';
 import { AppError } from '../errors';
 import { writePrivateFile } from '../private-files';
+import type { VaultDatabase } from './database';
 import type { KeyAgreementProvider } from './key-provider';
 import { readSealKey } from './seal';
 import {
@@ -149,6 +150,14 @@ function keyFileOf(slot: RecoverySlot, wrap: Wrap): KeyFileV2 {
   };
 }
 
+/** Records in the vault the slot made for it; a slot that does not match the record is never wrapped to. */
+function recordSlot(db: VaultDatabase, slot: RecoverySlot): void {
+  db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run(
+    SLOT_META,
+    slotIdentity(slot),
+  );
+}
+
 /** SHA-256 over every field that says which set this is; vault.db keeps it under SLOT_META. */
 function slotIdentity(slot: RecoverySlot): string {
   const header = Buffer.alloc(10);
@@ -278,7 +287,7 @@ interface Draft extends RecoveryPublicKeys {
 }
 
 export interface RecoveryOptions {
-  vault: Pick<Vault, 'files' | 'database' | 'session' | 'withMasterKey' | 'recover' | 'confirmOwner'>;
+  vault: Pick<Vault, 'files' | 'database' | 'session' | 'withMasterKey' | 'recover' | 'confirmOwner' | 'rotate'>;
   /** The seal secret behind its own Touch ID check, or null if nothing was ever sealed. The caller zeroes it. */
   sealSecret: () => Promise<Buffer | null>;
 }
@@ -422,8 +431,12 @@ export class Recovery {
     }
   }
 
-  /** Writes the slot once the owner has typed back the share the draft asked for. */
-  confirm(request: unknown): RecoveryInfo {
+  /**
+   * Writes the slot once the owner has typed back the share the draft asked for. Shares it replaces are
+   * retired by rotating the master key (one Touch ID, and the vault locks on the way): the old shares with
+   * an old copy of vault.recovery still give the old master key, which must open nothing written since.
+   */
+  async confirm(request: unknown): Promise<{ info: RecoveryInfo; rotated: boolean }> {
     const { draft, text } = this.#draftRequest(request);
     const share = readShare(text, 'That share');
     const digest = shareDigest(share);
@@ -441,26 +454,34 @@ export class Recovery {
       throw new AppError('invalid-request', `That doesn’t match share ${asked}. Check it against your copy.`);
     }
     const { vault } = this.options;
-    const slot: RecoverySlot = {
+    const slotFor = (masterKey: Buffer): RecoverySlot => ({
       kitId: draft.kitId,
       threshold: draft.threshold,
       shares: draft.shares,
       createdAt: draft.createdAt,
       publicKey: draft.publicKey,
       kemPublicKey: draft.kemPublicKey,
-      vault: vault.withMasterKey((masterKey) => slotWrap(draft, draft.kitId, masterKey, 'vault')),
+      vault: slotWrap(draft, draft.kitId, masterKey, 'vault'),
       seal: draft.seal,
-    };
-    // The file before the record: a crash between them leaves a slot the new shares open, which the
-    // Security page shows as unrecognised; the other order would leave shares that open nothing.
-    writePrivateFile(this.#files().recovery, encodeSlot(slot));
-    vault.database
-      .prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value')
-      .run(SLOT_META, slotIdentity(slot));
+    });
+    const rotated = this.#recorded();
+    if (rotated) {
+      await vault.rotate((copy, masterKey) => {
+        const slot = slotFor(masterKey);
+        recordSlot(copy, slot);
+        return encodeSlot(slot);
+      });
+    } else {
+      const slot = vault.withMasterKey(slotFor);
+      // The file before the record: a crash between them leaves a slot the new shares open, which the
+      // Security page shows as unrecognised; the other order would leave shares that open nothing.
+      writePrivateFile(this.#files().recovery, encodeSlot(slot));
+      recordSlot(vault.database, slot);
+    }
     this.#draft = null;
     const info = this.info();
     if (!info) throw new AppError('internal', 'The recovery file was not written');
-    return info;
+    return { info, rotated };
   }
 
   /** Whether the shares rebuild the key in this vault's slot. Nothing is unwrapped. */
@@ -472,9 +493,20 @@ export class Recovery {
     return info;
   }
 
-  remove(): void {
-    rmSync(this.#files().recovery, { force: true });
-    this.options.vault.database.prepare('DELETE FROM meta WHERE key = ?').run(SLOT_META);
+  /**
+   * Retires the shares, rotating the master key as `confirm` does when it replaces them. A file this vault
+   * has no record of is only deleted: no shares of its own were ever made. Returns whether it rotated.
+   */
+  async remove(): Promise<boolean> {
+    if (!this.#recorded()) {
+      rmSync(this.#files().recovery, { force: true });
+      return false;
+    }
+    await this.options.vault.rotate((copy) => {
+      copy.prepare('DELETE FROM meta WHERE key = ?').run(SLOT_META);
+      return null;
+    });
+    return true;
   }
 
   /** While locked: the vault opened with the shares, then kept on this Mac (Vault.recover). */
@@ -559,10 +591,19 @@ export class Recovery {
   }
 
   #trusted(slot: RecoverySlot): boolean {
+    return this.#record() === slotIdentity(slot);
+  }
+
+  /** Whether shares were made for this vault, whatever has become of vault.recovery since. */
+  #recorded(): boolean {
+    return this.#record() !== null;
+  }
+
+  #record(): string | null {
     const row = this.options.vault.database.prepare('SELECT value FROM meta WHERE key = ?').get(SLOT_META) as
       | { value: string }
       | undefined;
-    return row?.value === slotIdentity(slot);
+    return row?.value ?? null;
   }
 
   #trustedSlot(): RecoverySlot {

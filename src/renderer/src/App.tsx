@@ -1,6 +1,6 @@
 import { CSPProvider } from '@base-ui/react/csp-provider';
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
-import type { VaultStatus } from '../../shared/types';
+import type { VaultReplaced, VaultStatus } from '../../shared/types';
 import { InsecureDevBadge } from './components/auth';
 import { ToastProvider, toast } from './components/ui/toast';
 import { TooltipProvider } from './components/ui/tooltip';
@@ -11,6 +11,13 @@ import { LockScreen } from './screens/LockScreen';
 // The chat UI (typesetter, KaTeX, highlighter) is only fetched once the vault is open, so the lock
 // screen comes up fast.
 const Shell = lazy(() => import('./shell/Shell'));
+
+const REPLACED: Record<VaultReplaced, [title: string, description?: string]> = {
+  imported: ['Vault imported.'],
+  rotated: ['Vault key rotated.', 'The database is now encrypted under a new master key.'],
+  'shares-replaced': ['Recovery shares replaced.', 'The old ones no longer open this vault.'],
+  'shares-removed': ['Recovery shares removed.', 'They no longer open this vault.'],
+};
 
 // Asked once per page load: main grants autoPrompt only to the first status read after launch.
 let initialStatus: Promise<VaultStatus> | null = null;
@@ -30,9 +37,9 @@ export function App() {
 
   // After the toast provider below has mounted, or the toast would go nowhere.
   useEffect(() => {
-    if (status?.imported) toast('Vault imported.');
-    if (status?.rotated)
-      toast('Vault key rotated.', { description: 'The database is now encrypted under a new master key.' });
+    if (!status?.replaced) return;
+    const [title, description] = REPLACED[status.replaced];
+    toast(title, { description });
   }, [status]);
 
   if (!status) return null;

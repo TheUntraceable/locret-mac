@@ -832,7 +832,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
         state: vaultState,
         autoPrompt: prompt,
         insecureDevKey: keyParam === 'software',
-        rotated: reloaded,
+        replaced: reloaded ? 'rotated' : null,
         recovery: recoveryStatus(),
       };
     },

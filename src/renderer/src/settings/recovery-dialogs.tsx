@@ -128,11 +128,11 @@ export function CreateSharesDialog({
             </li>
             <li>{fewer(preset.threshold)} nothing about the key.</li>
             <li>Locret keeps no copy. Each share is shown once; then you type one back.</li>
-            <li>Rotating the vault key keeps them working; replacing or removing them retires them.</li>
+            <li>Rotating the vault key keeps them working; replacing or removing them stops them.</li>
             {replacing && (
               <li>
-                Your current shares stop opening this vault once the new ones are saved. With a backup from before, they
-                still open that backup.
+                Your current shares stop opening this vault once the new ones are saved: Locret changes the vault key,
+                so it asks for Touch ID, then locks and reopens. With a backup from before, they still open that backup.
               </li>
             )}
           </ul>
@@ -209,7 +209,7 @@ export function CreateSharesDialog({
               Cancel
             </Button>
             <Button type="submit" size="sm" disabled={busy || !typed.trim()}>
-              {busy ? 'Saving…' : 'Finish'}
+              {busy ? (replacing ? 'Changing the key…' : 'Saving…') : 'Finish'}
             </Button>
           </DialogActions>
         </form>
