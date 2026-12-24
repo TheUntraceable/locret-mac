@@ -50,6 +50,7 @@ import {
   createMainWindow,
   isMainFrameOf,
   prepareRendererSession,
+  refuseNameLookups,
   registerAppScheme,
   resetRenderer,
   setTranslucent,
@@ -61,6 +62,7 @@ const dataDir = dataDirectory();
 app.setPath('userData', dataDir);
 app.setPath('sessionData', join(dataDir, 'Session'));
 registerAppScheme();
+refuseNameLookups();
 app.enableSandbox();
 
 async function keyProvider(): Promise<KeyAgreementProvider> {

@@ -117,8 +117,10 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   `foreign_key_check`. The page layout it assumes is SQLCipher 4's; tests fail if the library's changes.
 - Network: only huggingface.co, only from main, only for downloads the user asked for and a sign-in the user
   started; and `https://mcp.exa.ai/mcp`, only as the Web search rule below allows. No telemetry, update checks,
-  remote fonts or assets. The renderer session cancels every request that is not `app://locret` (or Vite in dev); keep it
-  that way. Every request and every redirect hop goes through `openUrl` with `HUGGING_FACE_ONLY` (HTTPS, default port,
+  remote fonts or assets. The renderer session cancels every request that is not `app://locret` (or Vite in dev), and
+  every download. WebRTC and DNS prefetch pass that check by, so production also resolves no names in Chromium
+  (`refuseNameLookups`; main's requests use Node, never Electron's `net`, for the network) and the window's WebRTC
+  policy is `disable_non_proxied_udp`: each stops what the other lets through. Keep it that way. Every request and every redirect hop goes through `openUrl` with `HUGGING_FACE_ONLY` (HTTPS, default port,
   `huggingface.co`/`hf.co` and their subdomains); never `fetch` or `https` directly. Downloads are pinned to the commit
   hash and must match Hugging Face's published SHA-256 before they are installed.
 - Hugging Face sign-in (`models/hf-auth.ts`, opt-in): OAuth device flow (RFC 8628) as a public client Locret
