@@ -51,8 +51,9 @@ function bundledPackages() {
     for (const file of readdirSync(out, { recursive: true, encoding: 'utf8' })) {
       if (!file.endsWith('.map')) continue;
       for (const source of JSON.parse(readFileSync(join(out, file), 'utf8')).sources) {
-        const directory = resolve(out, file, '..', source).match(/^.*\/node_modules\/(?:@[^/]+\/)?[^/]+(?=\/)/)?.[0];
-        if (directory) found.add(directory);
+        // Only from node_modules on: a worker's map counts its way there from another folder than its own.
+        const path = source.match(/(?<=(?:^|\/)node_modules\/)(?:.*\/node_modules\/)?(?:@[^/]+\/)?[^/]+(?=\/)/)?.[0];
+        if (path) found.add(join(modules, path));
       }
     }
     return found;
