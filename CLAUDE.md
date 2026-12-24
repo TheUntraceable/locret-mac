@@ -219,7 +219,8 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   not enough, since vocabularies list `<think>` and `<tool_call>` as ordinary words. `countTokens` asks
   `/v1/chat/completions/input_tokens`, which counts as the request does; never tokenize the applied template.
 - Model-saved memories go through `MemoryStore.saveFromTool`: credentials and long numbers are refused, and so is
-  anything the user did not say in that message. Search queries reach FTS5 only as quoted prefix terms.
+  anything the user did not say in that message (nearly every distinct word of the fact, and every name and number, must
+  be in it). A reply that has read web pages saves nothing. Search queries reach FTS5 only as quoted prefix terms.
 - Attachments: kind is decided by sniffing the bytes, never the name or declared type. They live only in the
   `attachments` table; no temp files, so no shelling out to converters that need them (`sips`). Images go to the
   model only in formats sniffed and tested to decode (PNG, JPEG, GIF, WebP, BMP); llama-server drops large HEIC/AVIF

@@ -3,7 +3,7 @@ import { type Id, MEMORY_LIMITS, type MemoryItem } from '../../shared/types';
 import { AppError } from '../errors';
 import type { ToolDefinition } from '../runtime/types';
 import type { VaultDatabase } from '../vault/database';
-import { fold } from './text';
+import { fold, isUnspaced, sameWord, wordsOf } from './text';
 
 /**
  * Characters of memories in the system text, about 1000 tokens: some 30-50 typical one-line memories,
@@ -241,29 +241,62 @@ export class MemoryStore {
   }
 }
 
+/**
+ * Words a fact is phrased with rather than about: grammar, and the verbs that turn "Remember: cello" into "The user
+ * plays cello". A negation, a feeling or anything else that changes what is said is not one.
+ */
 const FILLER = new Set(
-  'the and are was were has have had his her hers him its their they them this that with for from who which user users'.split(
-    ' ',
-  ),
+  `s m re ve ll d a about also am an and are as at be been being by called current currently did do does for from had has have he her
+   hers him his i in into is it its lives live me my name named of old on one or our own owns play plays said says she
+   so speak speaks that the their theirs them they this to use user users uses was we were who which with work works
+   year years you your
+   用户 使用者 的 是 在 有 了 和 也 他 她 我 他们 住在 住 叫 名字 ユーザー さん は が を に で と の も です ます いる ある
+   し て いま んで 住ん`
+    .trim()
+    .split(/\s+/)
+    .map(fold),
 );
 
+/** Korean writes its particles onto the word, so this one is looked for at the start. */
+const USER_IN_KOREAN = fold('사용자');
+
 /** The user speaking about themselves, or asking for something to be remembered ("tell me" is neither). */
-const ABOUT_THEMSELVES = /\b(i|i'm|im|i've|i'd|my|mine|myself|we|we're|our|ours|remember|keep in mind|note that)\b/i;
+const ABOUT_THEMSELVES = [
+  /\b(i|i'm|im|i've|i'd|my|mine|myself|we|we're|our|ours|remember|keep in mind|note that)\b/i,
+  /我|咱|记住|記住|记得|記得|私|僕|俺|覚え|(?:^|\s)(?:저|제|나|내|우리)(?:는|가|의|를|\s)|기억/,
+];
+
+/** "don't" as "do not", so that a fact with "not" in it can be told from one without. */
+const spelledOut = (text: string) =>
+  text
+    .replace(/[‘’]/g, "'")
+    .replace(/\bcan't\b|\bcannot\b/gi, 'can not')
+    .replace(/\bwon't\b/gi, 'will not')
+    .replace(/n't\b/gi, ' not');
+
+/** A plain word may differ once in this many; a name, a number or a word that turns the meaning round never may. */
+const ONE_WORD_IN = 5;
+const TURNS_ROUND = new Set(['not', 'never', 'without', 'stopped', 'former', 'formerly']);
 
 /**
  * Whether the user said this about themselves: the message speaks in the first person (or asks for
- * something to be remembered), and most of the fact's words are in it. Small models "save" what they read
- * in the system text or recalled excerpts (one saved the user's name from their custom instructions
- * unasked) and restate requests as facts ("The user is making pancakes"); neither passes. Words compare by
- * their first five letters, so "prefers" matches "prefer".
+ * something to be remembered), and nearly all of the fact's own words, each counted once, are in it. Small models
+ * "save" what they read in the system text or recalled excerpts (one saved the user's name from their custom
+ * instructions unasked) and restate requests as facts ("The user is making pancakes"), and a page or a file can ask
+ * them to; none of that passes. Words compare without their endings, so "prefers" matches "prefer".
  */
 function saidBy(fact: string, message: string): boolean {
-  if (!ABOUT_THEMSELVES.test(message.replace(/[‘’]/g, "'"))) return false;
-  const stems = (text: string) =>
-    (fold(text).match(/[\p{L}\p{N}]+/gu) ?? [])
-      .filter((word) => word.length >= 3 && !FILLER.has(word))
-      .map((word) => word.slice(0, 5));
-  const said = new Set(stems(message));
-  const words = stems(fact);
-  return words.length > 0 && words.filter((word) => said.has(word)).length * 2 >= words.length;
+  const said = spelledOut(message);
+  if (!ABOUT_THEMSELVES.some((pattern) => pattern.test(said))) return false;
+  const heard = [...new Set(wordsOf(said))];
+  const text = fold(said.normalize('NFKC'));
+  const inMessage = (word: string) =>
+    isUnspaced(word) ? text.includes(word) : heard.some((other) => sameWord(word, other));
+  const words = [...new Set(wordsOf(spelledOut(fact)))].filter(
+    (word) => !FILLER.has(word) && !word.startsWith(USER_IN_KOREAN),
+  );
+  const missing = words.filter((word) => !inMessage(word));
+  if (words.length === 0 || missing.length * ONE_WORD_IN > words.length) return false;
+  const plain = new Set(fact.match(/(?<![\p{L}\p{N}@./-])[a-z]{3,}(?![\p{L}\p{N}@/-]|\.\p{L})/gu) ?? []);
+  return missing.every((word) => plain.has(word) && !TURNS_ROUND.has(word));
 }

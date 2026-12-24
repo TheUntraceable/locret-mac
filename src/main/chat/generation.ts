@@ -114,6 +114,8 @@ interface WebAccess {
   limit: number;
   /** Searches this reply has sent. */
   sent: number;
+  /** Pages have come back, so the model has read text from the web. */
+  read: boolean;
   /** What each query is checked against before it is sent. */
   context: QueryContext;
 }
@@ -138,6 +140,10 @@ function mayBeEmptyThink(text: string): boolean {
   const close = start.slice('<think>'.length).trimStart();
   return close.length < '</think>'.length && '</think>'.startsWith(close);
 }
+
+const NOT_SAVED_AFTER_WEB =
+  'Not saved: nothing is saved to memory in a reply that has read web pages. If the user asked you to remember ' +
+  'something, tell them to ask again in a message of its own.';
 
 const DEFAULT_REPLY_RESERVE = 4096;
 /** Room for web search results across one reply: at most this, and never over a quarter of the context. */
@@ -503,6 +509,7 @@ export class Generations {
         running.web = {
           limit: capabilities.contextLength - reserve,
           sent: 0,
+          read: false,
           context: this.#queryContext(store, { ...input, turns: turns.slice(prompt.omitted), recall: shown }),
         };
       }
@@ -704,6 +711,8 @@ export class Generations {
             : `The tools are ${names.join(' and ')}.`;
       return `There is no tool named "${call.name}". ${offered}`;
     }
+    // Whatever the user said, the page's words are now among those the model could be passing off as theirs.
+    if (web?.read) return NOT_SAVED_AFTER_WEB;
     const outcome = this.options.memories.saveFromTool(
       call.arguments,
       { chatId: running.chatId, messageId: running.messageId },
@@ -759,7 +768,10 @@ export class Generations {
       return `The web search failed: ${reason} Answer with what you know, and tell the user the search did not work.`;
     }
     if (this.#over(running)) return '';
-    if (pages.length > 0) web.context.steerable = true;
+    if (pages.length > 0) {
+      web.read = true;
+      web.context.steerable = true;
+    }
     store.finishWebSearch(searchId, { results: pages.map(({ title, url }) => ({ title, url })), error: null });
     this.#emitWebSearch(running, searchId);
     const { runtime } = this.options;
