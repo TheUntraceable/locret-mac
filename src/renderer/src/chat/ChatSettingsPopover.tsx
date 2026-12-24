@@ -141,7 +141,7 @@ function ChatSettingsForm({ chat }: { chat: Chat | null }) {
                 <div className="text-fg text-sm">Web search</div>
                 <div className="mt-0.5 text-faint text-xs">
                   Let the model search the web. The searches it writes go to Exa (exa.ai), which sees them and your IP
-                  address. The conversation stays on this Mac.
+                  address. They can repeat words from this chat.
                 </div>
               </div>
               <Switch

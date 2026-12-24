@@ -422,7 +422,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
     if (chat.settings.webSearch && !chat.incognito && !chat.sealed) {
       const search: WebSearch = {
         id: newId('web'),
-        query: userText.replace(/\s+/g, ' ').trim().slice(0, 80) || 'search',
+        query: userText.replace(/\s+/g, ' ').trim().slice(0, 400) || 'search',
         results: [],
         error: null,
         pending: true,

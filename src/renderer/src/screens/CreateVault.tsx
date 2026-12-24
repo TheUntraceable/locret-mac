@@ -88,7 +88,7 @@ export function CreateVault({
   return (
     <AuthLayout
       title="Welcome to Locret."
-      body="Everything stays on this Mac."
+      body="Your chats are stored only on this Mac."
       mark={mark}
       action={
         <Button className="w-full" onClick={create} disabled={waiting} autoFocus>

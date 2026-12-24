@@ -129,7 +129,7 @@ export function ChatView({ chatId, projectId }: { chatId: Id | null; projectId: 
                 : locked
                   ? SEALED_NOTE
                   : web
-                    ? 'Web search is on. The searches the model writes go to Exa; everything else stays on this Mac.'
+                    ? 'Web search is on. The searches the model writes go to Exa, and can repeat words from this chat.'
                     : 'Everything stays on this Mac.'}
             </p>
             <Composer chatId={chatId} chat={chat} />

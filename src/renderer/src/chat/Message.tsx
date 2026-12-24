@@ -371,7 +371,7 @@ function RecallChip({ sources }: { sources: RecallSource[] }) {
 }
 
 /** What left the Mac for this reply: the query, word for word, and what came back. Pages are shown, never opened. */
-function WebSearchChip({ search }: { search: WebSearch }) {
+export function WebSearchChip({ search }: { search: WebSearch }) {
   const query = `“${search.query}”`;
   if (search.pending || search.error || search.results.length === 0) {
     return (
@@ -381,7 +381,7 @@ function WebSearchChip({ search }: { search: WebSearch }) {
         ) : (
           <Globe {...ICON_SM} className="mt-[3px] shrink-0 text-faint" />
         )}
-        <span className="selectable min-w-0 break-words text-muted">
+        <span className="selectable wrap-anywhere min-w-0 text-muted">
           {search.pending
             ? `Searching the web for ${query}…`
             : search.error
@@ -394,14 +394,15 @@ function WebSearchChip({ search }: { search: WebSearch }) {
   const count = search.results.length;
   return (
     <PopoverRoot>
-      <PopoverTrigger className="-ml-1 mb-2 flex h-7 max-w-full items-center gap-1.5 rounded-control px-1.5 text-muted text-sm hover:bg-surface hover:text-fg data-popup-open:bg-surface data-popup-open:text-fg">
-        <Globe {...ICON_SM} className="shrink-0" />
-        <span className="truncate">
+      {/* Never cut short: this is the record of what was sent. */}
+      <PopoverTrigger className="-ml-1 mb-2 flex min-h-7 max-w-full items-start gap-1.5 rounded-control px-1.5 py-1 text-left text-muted text-sm hover:bg-surface hover:text-fg data-popup-open:bg-surface data-popup-open:text-fg">
+        <Globe {...ICON_SM} className="mt-[3px] shrink-0" />
+        <span className="wrap-anywhere min-w-0">
           Searched the web for {query} · {count} {count === 1 ? 'page' : 'pages'}
         </span>
       </PopoverTrigger>
       <PopoverContent className="w-96 py-1" label="Web search results">
-        <p className="selectable px-3 pt-2 pb-1.5 text-faint text-xs">
+        <p className="selectable wrap-anywhere px-3 pt-2 pb-1.5 text-faint text-xs">
           Locret sent {query} to Exa, and gave the model these pages’ text for this reply.
         </p>
         {search.results.map((result) => (
