@@ -168,6 +168,47 @@ export function fold(text: string): string {
   return text.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
 }
 
+/** Scripts written without spaces between words. */
+const UNSPACED = /[\p{scx=Han}\p{scx=Hira}\p{scx=Kana}\p{scx=Thai}\p{scx=Lao}\p{scx=Khmr}\p{scx=Mymr}]/u;
+const segmenter = new Intl.Segmenter(undefined, { granularity: 'word' });
+
+export function isUnspaced(word: string): boolean {
+  return UNSPACED.test(word);
+}
+
+/**
+ * The words of a text, folded and in order. Where a script puts no spaces between them they are found by
+ * dictionary, so a name or a rare word may come out as single characters.
+ */
+export function wordsOf(text: string): string[] {
+  const words: string[] = [];
+  for (const [run] of text.normalize('NFKC').matchAll(WORD)) {
+    if (!isUnspaced(run)) words.push(fold(run));
+    else for (const { segment } of segmenter.segment(run)) words.push(fold(segment));
+  }
+  return words.filter(Boolean);
+}
+
+/** An English word without its ending, so that "prices" and "pricing" are "price"; anything else as it is. */
+export function stem(word: string): string {
+  if (!/^[a-z]{4,}$/.test(word)) return word;
+  const bare = word.replace(/(?:ies|ied)$/, 'y').replace(/^([a-z]{3,}?)(?:ing|ed|es|s|e)$/, '$1');
+  return bare.replace(/([b-df-hj-np-tv-z])\1$/, '$1');
+}
+
+/** Whether two folded words are forms of one ("diabetes" and "diabetic"), as far as spelling tells. */
+export function sameWord(a: string, b: string): boolean {
+  if (stem(a) === stem(b)) return true;
+  if (/\d/.test(a + b)) return false;
+  const longer = Math.max(a.length, b.length);
+  let shared = 0;
+  while (shared < longer && a[shared] === b[shared]) shared++;
+  return shared >= WORD_KEY_CHARS && shared * 4 >= longer * 3;
+}
+
+/** Words that `sameWord` could match by spelling start with the same characters, this many. */
+export const WORD_KEY_CHARS = 6;
+
 /** The words of a search box query, folded, at most a dozen. Everything else in it is ignored. */
 export function queryTerms(query: string): string[] {
   const words = fold(query.slice(0, QUERY_MAX_CHARS)).match(WORD) ?? [];

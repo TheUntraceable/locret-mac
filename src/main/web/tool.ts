@@ -19,7 +19,8 @@ export const WEB_SEARCH_TOOL: ToolDefinition = {
     'translation, maths or code you can do yourself, or for anything about the user. The query is sent to an ' +
     'outside search service, so write only the words needed to find the page, like a search typed into a ' +
     "search engine: never put the user's name or other personal details, their saved memories, recalled " +
-    'excerpts or text from their attached files in it, unless the user asked you to search for exactly that. ' +
+    'excerpts or text from their attached files in it, unless their latest message says it. A query that holds ' +
+    'any of these, a web address or an operator such as site: is not sent. ' +
     'One search is usually enough. When the results come back, answer the user from them and name the pages ' +
     'you used.',
   parameters: {
@@ -34,7 +35,16 @@ export const WEB_SEARCH_TOOL: ToolDefinition = {
   },
 };
 
-/** The query the model asked for, on one line; null unless it is text of 1 to MAX_QUERY_CHARS characters. */
+/**
+ * Characters that show as nothing, which could carry something out unseen. The joiners that Persian and the scripts
+ * of India spell words with stay, one at a time between their letters.
+ */
+const UNSEEN = /(?!(?<=[^\p{ASCII}\p{Cf}])[\u200c\u200d](?=[^\p{ASCII}\p{Cf}]))[\p{Cc}\p{Cf}\p{DI}]/gu;
+
+/**
+ * The query the model asked for, on one line and with nothing in it that would not show in the reply; null unless it
+ * is text of 1 to MAX_QUERY_CHARS characters.
+ */
 export function searchQuery(argumentsJson: string): string | null {
   let parsed: unknown;
   try {
@@ -45,7 +55,7 @@ export function searchQuery(argumentsJson: string): string | null {
   if (typeof parsed !== 'object' || parsed === null || !('query' in parsed) || typeof parsed.query !== 'string') {
     return null;
   }
-  const query = parsed.query.replace(/\s+/g, ' ').trim();
+  const query = parsed.query.replace(/\s+/g, ' ').replace(UNSEEN, '').trim();
   const length = Array.from(query).length;
   return length >= 1 && length <= MAX_QUERY_CHARS ? query : null;
 }

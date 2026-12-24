@@ -31,8 +31,8 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
 - `src/main/search` — chunking and Markdown-to-text (`text.ts`), the keyword (FTS5) and vector index with its
   background embedding loop, hybrid search and recall selection (`search-index.ts`), in-memory vectors
   (`vectors.ts`), saved memories and the `save_memory` tool (`memories.ts`); `handlers.ts` registers their IPC
-- `src/main/web` — web search for chats that turned it on: the `web_search` tool and its limits (`tool.ts`), the
-  Exa client behind `SearchWeb` (`exa.ts`). What the model reads of the results is built in `chat/prompt.ts`
+- `src/main/web` — web search for chats that turned it on: the `web_search` tool and its limits (`tool.ts`), what a
+  query may not say (`query-guard.ts`, over the everyday words in `common-words.ts`), the Exa client behind `SearchWeb` (`exa.ts`). What the model reads of the results is built in `chat/prompt.ts`
 - `src/main/speech` — replies read aloud in the owner's voice: their recordings (`voices.ts`), Markdown to what is
   said (`spoken-text.ts`, `numbers.ts`), one reply at a time (`speaker.ts`), lines the model rushed slowed to the
   owner's own pace (`pace.ts`), the helper's caller
@@ -140,10 +140,15 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   chat with the setting on and a model that calls tools, and `exaSearch` has no other caller. Only the query the
   model wrote leaves (collapsed to one line, at most 400 characters, at most 3 a reply), as one keyless JSON-RPC
   POST through `openUrl` with `EXA_SEARCH_ONLY` (that exact URL: no other host, path, port or query string),
-  forced to IPv4, with no key, session, cookie, chat id or model name. Its row in `web_searches` is written before
-  it is sent and shown in the reply at once, so every query that left is on record; a lock while it is out writes
-  nothing more. Only titles and URLs of the results are stored; page text is in the prompt for that reply alone,
-  inside the `<web_results>` fence built in `prompt.ts` (through `untrusted`, never the system text), cut to
+  forced to IPv4, with no key, session, cookie, chat id or model name. Before it is recorded or sent, `queryRefusal`
+  refuses an address, an operator such as `site:`, encoded text, and any telling word or number found in the memories,
+  instructions, recalled snippets or attached files unless the latest message says it or this chat has already sent it;
+  once pages or files are in the prompt, words from earlier turns too. The model is told why; nothing is recorded or
+  shown, since nothing left. It is a net, not a wall: a paraphrase gets through. A query's row in `web_searches` is
+  written before it is sent and shown in the reply at once, whole (characters that would not show are taken out first),
+  so every query that left is on record; a lock while it is out writes nothing more. Only titles and URLs of the
+  results are stored; page text is in the prompt for that reply alone, inside the `<web_results>` fence built in
+  `prompt.ts` (through `untrusted`, never the system text), cut to
   the room `buildPrompt` set aside. Never add a tool that fetches a URL, and never send a URL the model or a page
   wrote anywhere: it would let page text leak chat text to any server. Result URLs are shown and copied, never
   opened; the renderer still has no channel that takes a URL. With the setting off every prompt is byte-identical
