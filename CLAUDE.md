@@ -111,6 +111,8 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
 - Another way into the vault needs the owner there and then: an export and new recovery shares each ask Touch ID once,
   through the seal secret's unwrap when there is one, else `Vault.confirmOwner` (unwraps vault.key again and compares
   it with the open vault's master key). An unlocked vault is never enough on its own.
+- A vault.db without a vault.key (`Vault.keyMissing`) is never deleted: its shares, or a restored key file, may still
+  open it. Creating or importing moves it and vault.recovery into `vault-without-key-<time>` (`setAsideWithoutKey`).
 - Rotation (`Vault.rotate`): new master key and enclave keys first (the Touch ID round trip), then with no await
   until the swap: lock hooks, `VACUUM INTO` `importScratch`, `rekeyDatabase` (journal in memory, every page rewritten,
   checked not to open with the old key), close, `replacementSteps`. Writes made before the hooks run are in the copy.
@@ -202,7 +204,7 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   `SlotChange`: the slot and its record change in the same commit, `vault.recovery.new` settled like `vault.db.new`), or
   the old shares with an old vault.recovery would open newer copies of vault.db. Creating shares asks Touch ID once (`recovery-shares`). The slot
   is written only once the owner types one share back; a lock or a new create drops the draft. Import and create
-  remove the slot. `recovery:recover` is the only recovery channel allowed while locked: share text in, the rebuilt
+  remove the slot. `recovery:recover` is the only recovery channel allowed while locked, or with no vault.key: share text in, the rebuilt
   public keys must equal the slot's, the master key must open vault.db, then `Vault.recover` makes keys on this Mac
   (one Touch ID), stores the re-wrapped seal key and swaps vault.key through `keySwapSteps` (vault.key.new + rename,
   settled by `finishInterruptedImport`); vault.db is otherwise untouched. Shares are the one key material allowed

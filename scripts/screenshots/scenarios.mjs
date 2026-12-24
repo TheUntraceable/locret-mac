@@ -188,6 +188,7 @@ export const scenarios = [
     },
   },
   { name: 'create-vault', query: 'vault=no-vault' },
+  { name: 'create-vault-key-missing', query: 'vault=no-vault&keyless&recovery=ready' },
   {
     name: 'create-vault-open',
     query: 'vault=no-vault',

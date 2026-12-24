@@ -1,5 +1,15 @@
 import { timingSafeEqual } from 'node:crypto';
-import { closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import type { VaultState } from '../../shared/types';
 import { AppError } from '../errors';
@@ -68,6 +78,11 @@ export class Vault {
 
   get state(): VaultState {
     return this.#state;
+  }
+
+  /** There is no vault to unlock, but there is a database: its vault.key was lost, or not restored with it. */
+  get keyMissing(): boolean {
+    return this.#state === 'no-vault' && holdsData(this.files.database);
   }
 
   /** Changes on every unlock and lock, so work that spans an await can tell the vault changed under it. */
@@ -146,7 +161,8 @@ export class Vault {
    */
   recover(open: () => Promise<{ masterKey: Buffer; sealSecret: Buffer | null }>): Promise<void> {
     if (this.#pending) return Promise.reject(new AppError('busy', 'The vault is busy'));
-    return this.#exclusive(['locked'], (signal) => this.#recover(open, signal));
+    // No vault.key at all is one more way for this Mac not to have the key.
+    return this.#exclusive(['locked', 'no-vault'], (signal) => this.#recover(open, signal));
   }
 
   lock(): void {
@@ -241,12 +257,12 @@ export class Vault {
     }
     const masterKey = generateMasterKey();
     let db: VaultDatabase | null = null;
+    let made = false;
     try {
       const keyFile = await this.#keyFileFor(masterKey, signal);
       ensurePrivateDir(this.files.dir);
-      removeDatabaseFiles(this.files.database);
-      // A slot left from a vault that was here before would open nothing, yet look like a way in.
-      rmSync(this.files.recovery, { force: true });
+      setAsideWithoutKey(this.files);
+      made = true;
       // SQLite creates files 0644 and gives -wal/-shm the main file's mode, so the file is made 0600 first.
       writeFileSync(this.files.database, '', { mode: 0o600 });
       db = openVaultDatabase(this.files.database, masterKey, { create: true });
@@ -256,6 +272,8 @@ export class Vault {
     } catch (error) {
       db?.close();
       masterKey.fill(0);
+      // Only ever the empty one made above: without its key it would pass for a vault that lost its own.
+      if (made && !existsSync(this.files.keyFile)) removeDatabaseFiles(this.files.database);
       throw error;
     }
     this.#opened(db, masterKey);
@@ -275,12 +293,14 @@ export class Vault {
 
   async #import(stage: (database: string, signal: AbortSignal) => Promise<Buffer>, signal: AbortSignal): Promise<void> {
     ensurePrivateDir(this.files.dir);
+    const replacing = this.#state === 'unlocked';
     let masterKey: Buffer | null = null;
     let db: VaultDatabase;
     try {
       masterKey = await stage(this.files.importScratch, signal);
       const keyText = encodeKeyFile(await this.#keyFileFor(masterKey, signal));
       this.#close();
+      if (!replacing) setAsideWithoutKey(this.files);
       for (const step of replacementSteps(this.files, keyText)) step();
       // The shares were for the vault just replaced. Removed after the commit, so a failed import keeps them.
       rmSync(this.files.recovery, { force: true });
@@ -478,6 +498,28 @@ export function finishInterruptedImport(files: VaultFiles): void {
     if (existsSync(files.newRecovery)) renameSync(files.newRecovery, files.recovery);
   }
   removeDatabaseFiles(files.importScratch);
+}
+
+/**
+ * A database with no vault.key may still be opened, by recovery shares or a vault.key put back from a
+ * backup, so making way for a new vault moves it into a folder of its own and never deletes it.
+ */
+function setAsideWithoutKey(files: VaultFiles): void {
+  if (holdsData(files.database)) {
+    const aside = join(files.dir, `vault-without-key-${Date.now()}`);
+    ensurePrivateDir(aside);
+    for (const suffix of ['-wal', '-shm', '-journal', '']) {
+      if (existsSync(`${files.database}${suffix}`))
+        renameSync(`${files.database}${suffix}`, `${join(aside, 'vault.db')}${suffix}`);
+    }
+    if (existsSync(files.recovery)) renameSync(files.recovery, join(aside, 'vault.recovery'));
+  }
+  removeDatabaseFiles(files.database);
+  rmSync(files.recovery, { force: true });
+}
+
+function holdsData(path: string): boolean {
+  return (statSync(path, { throwIfNoEntry: false })?.size ?? 0) > 0;
 }
 
 function syncDirectory(dir: string): void {

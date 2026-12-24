@@ -26,6 +26,8 @@ export interface VaultStatus {
   insecureDevKey: boolean;
   /** Set only for the first status read after an open vault was swapped for another, which reloads the page. */
   replaced?: VaultReplaced | null;
+  /** With 'no-vault': a vault's database is here without its key file. Creating or importing sets it aside. */
+  keyMissing?: boolean;
   /** How many shares open the vault, when vault.recovery exists; read from that public file even while locked. */
   recovery: { threshold: number } | null;
 }

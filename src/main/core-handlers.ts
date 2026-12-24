@@ -41,7 +41,8 @@ export function registerCoreHandlers(
     state: vault.state,
     autoPrompt: false,
     insecureDevKey: vault.provider.kind === 'software',
-    recovery: vault.state === 'no-vault' ? null : thresholdOf(recovery.threshold()),
+    keyMissing: vault.keyMissing,
+    recovery: vault.state === 'no-vault' && !vault.keyMissing ? null : thresholdOf(recovery.threshold()),
   });
 
   router.handle('vault:status', () => {

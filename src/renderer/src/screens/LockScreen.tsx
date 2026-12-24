@@ -2,14 +2,13 @@ import { FingerprintPattern } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { IpcErrorCode } from '../../../shared/contract';
 import type { VaultStatus } from '../../../shared/types';
-import { AuthLayout } from '../components/auth';
+import { AuthLayout, QUIET_LINK } from '../components/auth';
 import { Button } from '../components/ui/button';
 import { ICON } from '../components/ui/icon';
 import { Kbd } from '../components/ui/kbd';
 import { call, errorCode } from '../ipc';
 import { greeting } from '../lib/greeting';
 import { openVault, prefersReducedMotion } from '../lib/opening';
-import { QUIET_LINK } from './CreateVault';
 import { RecoverVault } from './RecoverVault';
 
 const MESSAGES: Partial<Record<IpcErrorCode, string>> = {
@@ -123,6 +122,7 @@ export function LockScreen({
     return (
       <RecoverVault
         threshold={recovery.threshold}
+        backLabel="Unlock with Touch ID instead"
         onBack={() => setRecovering(false)}
         onOpening={onOpening}
         onUnlocked={onUnlocked}

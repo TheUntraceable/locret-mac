@@ -444,6 +444,41 @@ describe('recovering a vault on a new Mac', { timeout: 60_000 }, () => {
     expect(await bare.refused('recovery:recover', { shares: [] })).toMatchObject({ code: 'not-found' });
   });
 
+  it('opens a vault whose key file is gone altogether, and an import sets such a vault aside', async () => {
+    const h = await chatHarness(tempDir());
+    await h.converse([[`${MARK} hello`, 'Hi.']]);
+    const draft = await makeShares(h);
+    const file = join(tempDir(), 'vault.locretvault');
+    await exportVault(h.vault, file, 'correct horse battery');
+    h.vault.lock();
+
+    const copyWithoutKey = async () => {
+      const g = await chatHarness(tempDir(), { create: false });
+      copyFileSync(h.vault.files.database, g.vault.files.database);
+      copyFileSync(h.vault.files.recovery, g.vault.files.recovery);
+      expect(await g.call('vault:status')).toMatchObject({
+        state: 'no-vault',
+        keyMissing: true,
+        recovery: { threshold: 2 },
+      });
+      return g;
+    };
+    const recovered = await copyWithoutKey();
+    expect(await recovered.call('recovery:recover', { shares: texts(draft, [1, 3]) })).toMatchObject({
+      state: 'unlocked',
+      keyMissing: false,
+    });
+    expect((await recovered.call('chats:list', { filter: 'recents' })).items).toHaveLength(1);
+    recovered.vault.lock();
+    await recovered.vault.unlock();
+
+    const imported = await copyWithoutKey();
+    imported.paths.import = file;
+    await imported.call('vault:import', { passphrase: 'correct horse battery' });
+    const [aside] = listing(imported.vault.files.dir).filter((name) => name.startsWith('vault-without-key-'));
+    expect(listing(join(imported.vault.files.dir, aside ?? ''))).toEqual(['vault.db', 'vault.recovery']);
+  });
+
   it('is cancelled by Touch ID, leaving vault.key as it was', async () => {
     const asking = askingProvider();
     const h = await chatHarness(tempDir(), { provider: asking.provider });

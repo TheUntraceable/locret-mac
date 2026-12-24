@@ -355,7 +355,8 @@ export const CHANNEL_STATES: Partial<Record<RequestChannel, readonly VaultState[
   'vault:import': ['no-vault', 'unlocked'],
   // A restored backup on a new Mac. Its only input is share text, checked in main; the vault opens only
   // if the key the shares rebuild unwraps a master key that opens vault.db.
-  'recovery:recover': ['locked'],
+  // Without a vault.key, main finds no vault, but the shares still open a database that is there.
+  'recovery:recover': ['locked', 'no-vault'],
 };
 
 export function channelAllowed(channel: RequestChannel, state: VaultState): boolean {

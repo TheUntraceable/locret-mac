@@ -384,10 +384,12 @@ export async function chatHarness(
     retryMs?: number;
     imageHelper?: string;
     provider?: KeyAgreementProvider;
+    /** False leaves the data directory with no vault. */
+    create?: boolean;
   } = {},
 ) {
   const vault = new Vault(vaultFiles(dir), options.provider ?? softwareKeyProvider);
-  await vault.create();
+  if (options.create !== false) await vault.create();
   const settings = new SettingsStore(join(dir, 'settings.json'));
   const runtime = new ScriptedRuntime(MODELS);
   /** The installed models; tests remove some to see what is left, or add the one that hears audio. */

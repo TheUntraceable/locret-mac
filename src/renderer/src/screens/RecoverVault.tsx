@@ -1,12 +1,11 @@
 import { type FormEvent, useState } from 'react';
 import type { VaultStatus } from '../../../shared/types';
-import { AuthLayout } from '../components/auth';
+import { AuthLayout, QUIET_LINK } from '../components/auth';
 import { ShareFields } from '../components/shares';
 import { Button } from '../components/ui/button';
 import { toast } from '../components/ui/toast';
 import { call, errorCode, errorMessage } from '../ipc';
 import { openVault, prefersReducedMotion } from '../lib/opening';
-import { QUIET_LINK } from './CreateVault';
 
 /**
  * Opens the vault from recovery shares, for a copy of it this Mac's keys cannot open. Main checks every
@@ -14,11 +13,13 @@ import { QUIET_LINK } from './CreateVault';
  */
 export function RecoverVault({
   threshold,
+  backLabel,
   onBack,
   onOpening,
   onUnlocked,
 }: {
   threshold: number;
+  backLabel: string;
   onBack: () => void;
   onOpening: () => void;
   onUnlocked: (status: VaultStatus) => void;
@@ -80,7 +81,7 @@ export function RecoverVault({
       }
       secondary={
         <button type="button" onClick={onBack} disabled={busy} className={`mt-3 ${QUIET_LINK}`}>
-          Unlock with Touch ID instead
+          {backLabel}
         </button>
       }
     />

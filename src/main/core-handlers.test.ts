@@ -133,7 +133,10 @@ describe('vault export and import handlers', { timeout: 30_000 }, () => {
       value: { status: 'imported' },
     });
     // The page reloaded by the lock hears of it once.
-    expect(await source.call('vault:status')).toMatchObject({ ok: true, value: { state: 'unlocked', replaced: 'imported' } });
+    expect(await source.call('vault:status')).toMatchObject({
+      ok: true,
+      value: { state: 'unlocked', replaced: 'imported' },
+    });
     expect(await source.call('vault:status')).toMatchObject({ ok: true, value: { replaced: null } });
   });
 

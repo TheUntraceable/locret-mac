@@ -55,7 +55,14 @@ export function App() {
               </Suspense>
             </div>
           )}
-          {status.state === 'no-vault' && <CreateVault onOpening={onOpening} onCreated={setStatus} />}
+          {status.state === 'no-vault' && (
+            <CreateVault
+              keyMissing={status.keyMissing === true}
+              recovery={status.recovery}
+              onOpening={onOpening}
+              onCreated={setStatus}
+            />
+          )}
           {status.state === 'locked' && (
             <LockScreen
               autoPrompt={status.autoPrompt}

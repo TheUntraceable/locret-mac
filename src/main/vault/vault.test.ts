@@ -1,4 +1,5 @@
-import { copyFileSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { AppError } from '../errors';
 import { cancellingEnclave, noKemProvider, tempDirs } from '../test/helpers';
@@ -149,6 +150,46 @@ describe('vault lifecycle', () => {
     await vault.unlock();
     expect(vault.state).toBe('unlocked');
     vault.lock();
+  });
+
+  it('creating where a vault lost its key file moves that vault aside, whole, and it opens once the key is back', async () => {
+    const lost = await createdVault();
+    lost.database.prepare("INSERT INTO meta (key, value) VALUES ('note', 'kept')").run();
+    lost.lock();
+    const { files } = lost;
+    const keyText = readFileSync(files.keyFile, 'utf8');
+    rmSync(files.keyFile);
+    writeFileSync(files.recovery, 'slot');
+
+    const vault = new Vault(files, softwareKeyProvider);
+    expect(vault.state).toBe('no-vault');
+    expect(vault.keyMissing).toBe(true);
+    await vault.create();
+    expect(vault.keyMissing).toBe(false);
+    expect(existsSync(files.recovery)).toBe(false);
+    vault.lock();
+
+    const [aside, ...more] = readdirSync(files.dir).filter((name) => name.startsWith('vault-without-key-'));
+    expect(more).toEqual([]);
+    const old = vaultFiles(join(files.dir, aside ?? ''));
+    expect(statSync(old.dir).mode & 0o777).toBe(0o700);
+    expect(readFileSync(old.recovery, 'utf8')).toBe('slot');
+    writeFileSync(old.keyFile, keyText);
+    const restored = new Vault(old, softwareKeyProvider);
+    await restored.unlock();
+    expect(restored.database.prepare("SELECT value FROM meta WHERE key = 'note'").get()).toEqual({ value: 'kept' });
+    restored.lock();
+  });
+
+  it('a create that is cancelled leaves a vault that lost its key file where it was', async () => {
+    const lost = await createdVault();
+    lost.lock();
+    rmSync(lost.files.keyFile);
+    const before = readFileSync(lost.files.database);
+    const vault = new Vault(lost.files, cancellingEnclave);
+    await expect(vault.create()).rejects.toMatchObject({ code: 'cancelled' });
+    expect(readdirSync(lost.files.dir)).toEqual(['vault.db']);
+    expect(readFileSync(lost.files.database).equals(before)).toBe(true);
   });
 
   it('confirms the owner only with this vault’s own key file, while it is open', async () => {

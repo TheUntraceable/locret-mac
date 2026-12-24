@@ -2,6 +2,8 @@ import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { prefersReducedMotion } from '../lib/opening';
 import { type Arrival, type KeyScene, mountKeyScene } from './key-scene';
 
+export const QUIET_LINK = 'no-drag rounded-control px-2 py-1 text-muted text-sm hover:text-fg';
+
 export function InsecureDevBadge() {
   return (
     <div className="no-drag fixed top-3.5 left-1/2 z-30 -translate-x-1/2 rounded-full border border-warning bg-bg px-2.5 py-0.5 font-medium text-warning text-xs">
