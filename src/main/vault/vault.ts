@@ -5,7 +5,7 @@ import type { VaultState } from '../../shared/types';
 import { AppError } from '../errors';
 import { ensurePrivateDir, writePrivateFile } from '../private-files';
 import { openVaultDatabase, rekeyDatabase, snapshotDatabase, type VaultDatabase } from './database';
-import { type KeyAgreementProvider, newKeyPair } from './key-provider';
+import { type AuthReason, type KeyAgreementProvider, newKeyPair } from './key-provider';
 import { writeSealKey } from './seal';
 import { decodeKeyFile, encodeKeyFile, generateMasterKey, type KeyFile, unwrapMasterKey, wrapMasterKey } from './wrap';
 
@@ -119,6 +119,16 @@ export class Vault {
   }
 
   /**
+   * Asks for Touch ID again while the vault is open, by unwrapping vault.key. Anything that makes another
+   * way into the vault (an export, recovery shares) needs it: an open vault says only that its owner was
+   * here earlier. A lock while it is asked cancels it. `cancelled` is what the owner is told then.
+   */
+  confirmOwner(reason: AuthReason, cancelled: string): Promise<void> {
+    if (this.#pending) return Promise.reject(new AppError('busy', 'The vault is busy'));
+    return this.#exclusive(['unlocked'], (signal) => this.#confirmOwner(reason, cancelled, signal));
+  }
+
+  /**
    * Opens the vault with keys recovered from shares, for a vault this Mac's keys cannot open: `open`
    * returns the master key and, if the slot holds one, the seal secret. The master key must open
    * vault.db; then new keys on this Mac wrap both, and vault.key is replaced. vault.db is not rewritten,
@@ -185,6 +195,34 @@ export class Vault {
     return keyFile;
   }
 
+  async #confirmOwner(reason: AuthReason, cancelled: string, signal: AbortSignal): Promise<void> {
+    const keyFile = decodeKeyFile(this.#readKeyFile());
+    let check: Buffer;
+    try {
+      check = await unwrapMasterKey(keyFile, this.provider, signal, 'vault', reason);
+    } catch (error) {
+      if (error instanceof AppError && error.code === 'cancelled') throw new AppError('cancelled', cancelled);
+      throw error;
+    }
+    try {
+      if (signal.aborted) throw new AppError('cancelled', cancelled);
+      // vault.key is a plain file: one swapped for another vault's, made with its own Touch ID, proves nothing.
+      if (!this.withMasterKey((masterKey) => timingSafeEqual(check, masterKey))) {
+        throw new AppError('corrupt', 'The vault key file isn’t this vault’s');
+      }
+    } finally {
+      check.fill(0);
+    }
+  }
+
+  #readKeyFile(): string {
+    try {
+      return readFileSync(this.files.keyFile, 'utf8');
+    } catch {
+      throw new AppError('corrupt', 'The vault key file could not be read');
+    }
+  }
+
   async #create(signal: AbortSignal): Promise<void> {
     // Whatever the state says, a key file on disk is a vault, and creating would destroy it.
     if (existsSync(this.files.keyFile)) {
@@ -214,13 +252,7 @@ export class Vault {
   }
 
   async #unlock(signal: AbortSignal): Promise<void> {
-    let text: string;
-    try {
-      text = readFileSync(this.files.keyFile, 'utf8');
-    } catch {
-      throw new AppError('corrupt', 'The vault key file could not be read');
-    }
-    const masterKey = await unwrapMasterKey(decodeKeyFile(text), this.provider, signal);
+    const masterKey = await unwrapMasterKey(decodeKeyFile(this.#readKeyFile()), this.provider, signal);
     try {
       if (signal.aborted) throw new AppError('cancelled', 'Unlock was interrupted');
       if (!existsSync(this.files.database)) throw new AppError('corrupt', 'The vault database is missing');

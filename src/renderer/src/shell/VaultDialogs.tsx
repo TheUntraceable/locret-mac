@@ -81,12 +81,10 @@ function ExportForm() {
       <p className="mt-4 rounded-control border border-warning/35 px-3 py-2.5 text-sm text-warning leading-5">
         Nobody can recover this passphrase, Locret included. If you forget it, the export can’t be opened.
       </p>
-      {sealedKey && (
-        <p className="mt-3 text-muted text-sm leading-5">
-          Your sealed chats go in too. After you choose where to save, Touch ID is asked for once more to include them;
-          they open on another Mac with this passphrase.
-        </p>
-      )}
+      <p className="mt-3 text-muted text-sm leading-5">
+        After you choose where to save, Touch ID is asked for once more.
+        {sealedKey && ' Your sealed chats go in too, and open on another Mac with this passphrase.'}
+      </p>
       <Labelled
         label="Passphrase"
         id={`${id}-p`}

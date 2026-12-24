@@ -932,8 +932,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
     },
 
     'recovery:create': async ({ threshold, shares }) => {
-      if ([...chats.values()].some((chat) => chat.sealed)) await askTouchId();
-      else await sleep(300);
+      await askTouchId();
       recoveryPreset = { threshold, shares };
       recoveryDraft = {
         draftId: newId('draft'),

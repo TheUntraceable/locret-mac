@@ -74,7 +74,7 @@ export interface RequestMap {
   'vault:verify': Request<undefined, VaultVerifyResult>;
 
   /**
-   * A new recovery secret split into shares, after Touch ID if a chat was ever sealed. Nothing is written
+   * A new recovery secret split into shares, after Touch ID. Nothing is written
    * until `recovery:confirm`; a lock or another create drops it.
    */
   'recovery:create': Request<{ threshold: number; shares: number }, RecoveryDraft>;

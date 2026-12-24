@@ -111,6 +111,7 @@ let reasons = [
     "unlock": "unlock your chats",
     "open-sealed": "open a sealed chat",
     "seal": "seal a chat",
+    "export": "export your vault",
     "export-sealed": "export your sealed chats",
     "recovery-shares": "set up recovery shares",
 ]

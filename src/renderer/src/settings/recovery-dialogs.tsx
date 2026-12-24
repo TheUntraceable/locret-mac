@@ -27,7 +27,7 @@ export function CreateSharesDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   replacing: boolean;
-  /** The vault has a seal secret: Touch ID is asked so the shares cover sealed chats. */
+  /** The vault has a seal secret, so the shares cover sealed chats too. */
   sealedKey: boolean;
   onCreated: (info: RecoveryInfo) => void;
 }) {
@@ -146,7 +146,7 @@ export function CreateSharesDialog({
               Cancel
             </Button>
             <Button size="sm" disabled={busy} onClick={() => void make()}>
-              {busy ? (sealedKey ? 'Waiting for Touch ID…' : 'Making…') : 'Make shares'}
+              {busy ? 'Waiting for Touch ID…' : 'Make shares'}
             </Button>
           </DialogActions>
         </>

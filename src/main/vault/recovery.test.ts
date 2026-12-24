@@ -312,6 +312,22 @@ describe('recovery shares', { timeout: 60_000 }, () => {
     ]);
   });
 
+  it('ask for Touch ID with nothing ever sealed, making nothing if it is cancelled', async () => {
+    const refusing = askingProvider('recovery-shares');
+    const h = await chatHarness(tempDir(), { provider: refusing.provider });
+    expect(await h.refused('recovery:create', { threshold: 2, shares: 3 })).toEqual({
+      code: 'cancelled',
+      message: 'No shares were made: Touch ID is needed to make another way into the vault.',
+    });
+    expect(existsSync(h.vault.files.recovery)).toBe(false);
+
+    const allowing = askingProvider();
+    const g = await chatHarness(tempDir(), { provider: allowing.provider });
+    allowing.reasons.length = 0;
+    expect((await makeShares(g)).coversSealed).toBe(false);
+    expect(allowing.reasons).toEqual(['recovery-shares']);
+  });
+
   it('gain the seal secret the first time a chat is sealed after they were made', async () => {
     const h = await chatHarness(tempDir());
     const draft = await makeShares(h);

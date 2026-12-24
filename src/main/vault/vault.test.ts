@@ -151,6 +151,40 @@ describe('vault lifecycle', () => {
     vault.lock();
   });
 
+  it('confirms the owner only with this vault’s own key file, while it is open', async () => {
+    const vault = new Vault(vaultFiles(tempDir()), softwareKeyProvider);
+    const other = new Vault(vaultFiles(tempDir()), softwareKeyProvider);
+    await vault.create();
+    await other.create();
+    await vault.confirmOwner('export', 'No.');
+    const own = readFileSync(vault.files.keyFile);
+    // Another vault's key file unwraps happily, but to another master key.
+    writeFileSync(vault.files.keyFile, readFileSync(other.files.keyFile));
+    await expect(vault.confirmOwner('export', 'No.')).rejects.toMatchObject({ code: 'corrupt' });
+    writeFileSync(vault.files.keyFile, own);
+    vault.lock();
+    await expect(vault.confirmOwner('export', 'No.')).rejects.toMatchObject({ code: 'busy' });
+  });
+
+  it('a lock while the owner is being confirmed cancels it', async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const vault = new Vault(vaultFiles(tempDir()), {
+      ...softwareKeyProvider,
+      agreeHybrid: async (keys, peer, ciphertext, signal, reason) => {
+        if (reason === 'export') await held;
+        return softwareKeyProvider.agreeHybrid(keys, peer, ciphertext, signal, reason);
+      },
+    });
+    await vault.create();
+    const confirming = vault.confirmOwner('export', 'No.');
+    vault.lock();
+    release();
+    await expect(confirming).rejects.toMatchObject({ code: 'cancelled', message: 'No.' });
+  });
+
   it('writes nothing when creation is cancelled', async () => {
     const files = vaultFiles(tempDir());
     const vault = new Vault(files, cancellingEnclave);

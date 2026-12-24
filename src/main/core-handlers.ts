@@ -104,8 +104,12 @@ export function registerCoreHandlers(
       const passphrase = passphraseOf(request, MIN_PASSPHRASE_CHARS);
       const path = await dialogs.exportPath(exportFileName(new Date()));
       if (!path) return { status: 'cancelled' };
+      // Touch ID either way, once: the seal secret's own check, or the vault key's when nothing was sealed.
       const sealSecret = await sealed.exportSecret();
       try {
+        if (!sealSecret) {
+          await vault.confirmOwner('export', 'Nothing was saved: Touch ID is needed to export the vault.');
+        }
         await exportVault(vault, path, passphrase, sealSecret);
       } finally {
         sealSecret?.fill(0);

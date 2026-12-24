@@ -137,7 +137,33 @@ describe('vault export and import handlers', { timeout: 30_000 }, () => {
     expect(await source.call('vault:status')).toMatchObject({ ok: true, value: { imported: false } });
   });
 
-  it('export asks once more for the sealed chats’ key, and writes nothing when that is cancelled', async () => {
+  it('export asks for Touch ID with nothing ever sealed, and writes nothing when it is cancelled', async () => {
+    let refuse = true;
+    const reasons: (string | undefined)[] = [];
+    const { vault, dialogs, call } = setup(tempDir(), {
+      ...softwareKeyProvider,
+      agreeHybrid: async (keys, peer, ciphertext, signal, reason) => {
+        reasons.push(reason);
+        if (reason === 'export' && refuse) throw new AppError('cancelled', 'Touch ID was cancelled');
+        return softwareKeyProvider.agreeHybrid(keys, peer, ciphertext, signal, reason);
+      },
+    });
+    await vault.create();
+    reasons.length = 0;
+    const outDir = tempDir();
+    dialogs.exportPath.mockResolvedValue(join(outDir, 'Backup.locretvault'));
+    expect(await call('vault:export', { passphrase: PASSPHRASE })).toMatchObject({
+      ok: false,
+      error: { code: 'cancelled', message: 'Nothing was saved: Touch ID is needed to export the vault.' },
+    });
+    expect(readdirSync(outDir)).toEqual([]);
+    refuse = false;
+    expect(await call('vault:export', { passphrase: PASSPHRASE })).toMatchObject({ ok: true });
+    expect(reasons).toEqual(['export', 'export']);
+    expect(vault.state).toBe('unlocked');
+  });
+
+  it('export asks once, for the sealed chats’ key, and writes nothing when that is cancelled', async () => {
     const reasons: (string | undefined)[] = [];
     const refusing: KeyAgreementProvider = {
       ...softwareKeyProvider,
@@ -151,9 +177,9 @@ describe('vault export and import handlers', { timeout: 30_000 }, () => {
     await vault.create();
     const outDir = tempDir();
     dialogs.exportPath.mockResolvedValue(join(outDir, 'Backup.locretvault'));
-    // Nothing sealed yet: no prompt, and the file is written.
+    // Nothing sealed yet: the vault key's own check, and the file is written.
     expect(await call('vault:export', { passphrase: PASSPHRASE })).toMatchObject({ ok: true });
-    expect(reasons).not.toContain('export-sealed');
+    expect(reasons.at(-1)).toBe('export');
 
     await sealed.create({
       modelId: null,
@@ -169,11 +195,12 @@ describe('vault export and import handlers', { timeout: 30_000 }, () => {
     });
     const second = join(outDir, 'Second.locretvault');
     dialogs.exportPath.mockResolvedValue(second);
+    reasons.length = 0;
     expect(await call('vault:export', { passphrase: PASSPHRASE })).toMatchObject({
       ok: false,
       error: { code: 'cancelled', message: expect.stringMatching(/Nothing was saved.*sealed chats/) },
     });
-    expect(reasons.at(-1)).toBe('export-sealed');
+    expect(reasons).toEqual(['export-sealed']);
     expect(readdirSync(outDir)).toEqual(['Backup.locretvault']);
   });
 

@@ -278,7 +278,7 @@ interface Draft extends RecoveryPublicKeys {
 }
 
 export interface RecoveryOptions {
-  vault: Pick<Vault, 'files' | 'database' | 'session' | 'withMasterKey' | 'recover'>;
+  vault: Pick<Vault, 'files' | 'database' | 'session' | 'withMasterKey' | 'recover' | 'confirmOwner'>;
   /** The seal secret behind its own Touch ID check, or null if nothing was ever sealed. The caller zeroes it. */
   sealSecret: () => Promise<Buffer | null>;
 }
@@ -337,7 +337,14 @@ export class Recovery {
     const { vault } = this.options;
     const session = vault.session;
     this.#draft = null;
+    // Touch ID either way, once: shares open the vault for good, so an open vault is not enough to make them.
     const sealSecret = await this.options.sealSecret();
+    if (!sealSecret) {
+      await vault.confirmOwner(
+        'recovery-shares',
+        'No shares were made: Touch ID is needed to make another way into the vault.',
+      );
+    }
     const secret = randomFillSync(Buffer.alloc(SECRET_BYTES));
     let keys: RecoveryKeys | null = null;
     try {
