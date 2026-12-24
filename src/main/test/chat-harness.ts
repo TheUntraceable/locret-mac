@@ -5,6 +5,7 @@ import type { RequestChannel, RequestOf, ResponseOf } from '../../shared/contrac
 import type { Id, ModelRuntimeState } from '../../shared/types';
 import { Generations, type ReplyProgress } from '../chat/generation';
 import { IncognitoChats } from '../chat/incognito';
+import { PdfReader } from '../chat/pdf';
 import { SealedChats } from '../chat/sealed';
 import { ChatStore } from '../chat/store';
 import { registerChatHandlers } from '../chat-handlers';
@@ -35,6 +36,7 @@ import { Recovery } from '../vault/recovery';
 import { softwareKeyProvider } from '../vault/software-key';
 import { Vault, vaultFiles } from '../vault/vault';
 import type { WebPage } from '../web/exa';
+import { launchTestPdfProcess } from './pdf-process';
 
 export function modelRecord(id: Id, displayName: string, vision: boolean, audio = false): ModelRecord {
   return {
@@ -367,7 +369,7 @@ const trustedFrame = {} as WebFrameMain;
 /** The real image and audio helpers, as `bun run build:native` leaves them. */
 export const IMAGE_HELPER = join(__dirname, '..', '..', '..', 'resources', 'bin', 'locret-image', 'locret-image');
 export const AUDIO_HELPER = join(__dirname, '..', '..', '..', 'resources', 'bin', 'locret-audio', 'locret-audio');
-export const HELPERS = { image: IMAGE_HELPER, audio: AUDIO_HELPER };
+export const HELPERS = { image: IMAGE_HELPER, audio: AUDIO_HELPER, pdf: new PdfReader(launchTestPdfProcess) };
 
 export type Event = [string, unknown];
 
@@ -499,6 +501,7 @@ export async function chatHarness(
     onPhase: (progress) => phases.push(progress),
   });
   const picked: string[] = [];
+  const pdf = new PdfReader(launchTestPdfProcess);
   registerChatHandlers(router, {
     store,
     incognito,
@@ -507,9 +510,10 @@ export async function chatHarness(
     registry,
     search,
     chooseFiles: async () => picked,
-    helpers: { image: options.imageHelper ?? IMAGE_HELPER, audio: AUDIO_HELPER },
+    helpers: { image: options.imageHelper ?? IMAGE_HELPER, audio: AUDIO_HELPER, pdf },
   });
   registerSearchHandlers(router, { search, memories });
+  vault.onLock(() => pdf.reset());
   vault.onLock(() => generations.onLock());
   vault.onLock(() => incognito.discard());
   vault.onLock(() => sealed.onLock());

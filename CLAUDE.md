@@ -24,7 +24,8 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
   server started on first use. Generation code programs against `ModelRuntime`, never against llama-server directly
 - `src/main/chat` — chat and project storage (`store.ts`), the reply loop (`generation.ts`, one reply at a time), prompt assembly
   and context fitting (`prompt.ts`, the one place that decides what the model sees), attachment sniffing and limits
-  (`attachments.ts`), PDF text (`pdf.ts`), the image and audio helpers' callers (`image-helper.ts`,
+  (`attachments.ts`), PDF text (`pdf.ts`, over a process of its own: `pdf-process.ts` starts it, `pdf-worker.ts`
+  is what runs there), the image and audio helpers' callers (`image-helper.ts`,
   `audio-helper.ts`, both over `helper-process.ts`), the incognito chat (`incognito.ts`), sealed chats
   (`sealed.ts`); `chat-handlers.ts` registers their IPC
 - `src/main/search` — chunking and Markdown-to-text (`text.ts`), the keyword (FTS5) and vector index with its
@@ -244,7 +245,10 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   included). Bytes travel only over stdin/stdout; no argv, an empty env, a 15 s kill timer. The helper puts itself
   in a sandbox that denies every file write and all network before reading input, and checks the same size and
   pixel limits as `ATTACHMENT_LIMITS` (keep the two in step) before decoding. Main re-sniffs what comes back.
-  PDF text comes from pdf.js in main, given bytes only: no URLs, no WebAssembly, no rendering, no scripting.
+- PDF text comes from pdf.js, given bytes only: no URLs, no WebAssembly, no rendering, no scripting. It runs in a
+  utility process per PDF (`chat/pdf-process.ts`), never in main, where a 2 KB file could hold off auto-lock for
+  minutes: one at a time, an empty env, no output, SIGKILL after 20 s or 1 GB resident, and on lock and quit. A
+  worker thread would not do: its limits miss buffers outside V8's heap. It stops at the character limit mid-page.
 - llama-server's PATH stays `/usr/bin:/bin`: it runs `ffmpeg`/`ffprobe` from PATH for media it cannot decode itself.
   Vision models load with `--image-max-tokens` so the runtime's per-image token estimate is an upper bound.
 - `Settings.appearance` (absent = `'locret'`) is in settings.json; the macOS look applies only in the unlocked shell,

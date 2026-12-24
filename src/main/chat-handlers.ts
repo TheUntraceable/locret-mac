@@ -20,7 +20,6 @@ export interface ChatServices {
   search: Pick<SearchIndex, 'forgetChat' | 'indexMessage'>;
   /** Shows the open dialog over the window; resolves to the chosen paths, empty when cancelled. */
   chooseFiles: () => Promise<string[]>;
-  /** Paths to the bundled native/locret-image and native/locret-audio helpers. */
   helpers: AttachmentHelpers;
 }
 
