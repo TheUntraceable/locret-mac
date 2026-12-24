@@ -1,10 +1,10 @@
 // Fails the packaging if the app is not signed as entitlements.mjs says: every executable known and holding
 // exactly its own entitlements, everything hardened, nothing unused in Info.plist, no path from this Mac in a
-// binary.
+// binary, the third-party notices in place.
 //
 //   node scripts/verify-package.mjs [<Locret.app>]
 import { execFileSync, spawnSync } from 'node:child_process';
-import { closeSync, openSync, readdirSync, readFileSync, readSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { EXECUTABLES, UNUSED_INFO } from './entitlements.mjs';
@@ -76,6 +76,8 @@ for (const name of Object.keys(EXECUTABLES)) if (!seen.has(name)) problems.push(
 const info = plist(readFileSync(join(app, 'Contents/Info.plist')));
 for (const key of UNUSED_INFO) if (key in info) problems.push(`Info.plist: ${key}`);
 if (!info.NSMicrophoneUsageDescription?.startsWith('Locret records')) problems.push('Info.plist: the microphone text');
+for (const name of ['THIRD_PARTY_NOTICES.txt', 'LICENSES.chromium.html'])
+  if (!existsSync(join(app, 'Contents/Resources', name))) problems.push(`no ${name}`);
 
 const seal = spawnSync('codesign', ['--verify', '--deep', '--strict', app], { encoding: 'utf8' });
 if (seal.status !== 0) problems.push(seal.stderr.trim());

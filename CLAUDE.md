@@ -7,8 +7,8 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
 - `bun run dev` — app with the Secure Enclave key, data in `~/Library/Application Support/Locret-dev`
 - `bun run dev:insecure` — same, with a software key (no Touch ID), data in `Locret-dev-insecure`
 - `bun run typecheck` / `lint` (Biome, warnings fail) / `test` (Vitest) / `build`
-- `bun run package` — `dist/mac-arm64/Locret.app`, arm64, ad-hoc signed, fuses flipped, and checked by
-  `scripts/verify-package.mjs`
+- `bun run package` — `dist/mac-arm64/Locret.app`, arm64, ad-hoc signed, fuses flipped, `THIRD_PARTY_NOTICES.txt`
+  rewritten, and the result checked by `scripts/verify-package.mjs`
 - `bun run check` — typecheck + lint + test + build; must pass before handing work back
 
 ## Layout
@@ -76,6 +76,8 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
 - `scripts/entitlements.mjs` — what each packaged executable may hold; `after-pack.mjs` signs the ones no build.sh of
   ours does and takes Electron's unused keys out of Info.plist, and `verify-package.mjs` fails the packaging on any
   difference. A new executable must be listed there
+- `scripts/third-party-notices.mjs` — writes `THIRD_PARTY_NOTICES.txt` from the licence files on disk, for what the
+  bundles' source maps and the linker's object list say is shipped; texts not on disk are listed in it as missing
 - `resources/bin/<tool>/` — bundled executables (and their dylibs), shipped outside the asar; find them with
   `bundledBinary(tool, executable)` from `src/main/paths.ts`
 - Schema changes: append to `MIGRATIONS` in `src/main/vault/database.ts`; never edit a shipped entry

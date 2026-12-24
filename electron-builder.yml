@@ -20,6 +20,9 @@ asarUnpack:
 extraResources:
   - from: resources/bin
     to: bin
+  - THIRD_PARTY_NOTICES.txt
+  - from: node_modules/electron/dist/LICENSES.chromium.html
+    to: LICENSES.chromium.html
 # The SQLite addon is an N-API prebuild that already loads in Electron; nothing to compile.
 npmRebuild: false
 afterPack: ./scripts/after-pack.mjs

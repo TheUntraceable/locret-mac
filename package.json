@@ -14,7 +14,7 @@
     "test": "vitest run",
     "build": "bun run build:native && electron-vite build && node scripts/verify-main-bundle.mjs && node scripts/verify-renderer-bundle.mjs",
     "screenshots": "node scripts/screenshots/run.mjs",
-    "package": "bun run build && node scripts/fetch-llama-server.mjs --pinned-only && electron-builder --mac --arm64 --dir && node scripts/verify-package.mjs",
+    "package": "bun run build && node scripts/fetch-llama-server.mjs --pinned-only && node scripts/third-party-notices.mjs && electron-builder --mac --arm64 --dir && node scripts/verify-package.mjs",
     "check": "bun run typecheck && bun run lint && bun run test && bun run build"
   },
   "dependencies": {
