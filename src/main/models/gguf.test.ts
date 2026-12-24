@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs';
+import { truncateSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ggufBytes } from '../test/fake-hf';
@@ -69,6 +69,73 @@ describe('readGgufSummary', () => {
     writeFileSync(join(dir, 'short.gguf'), ggufBytes({ 'general.name': 'x'.repeat(100) }).subarray(0, 40));
     expect(() => readGgufSummary(join(dir, 'html.gguf'))).toThrow(/Not a GGUF/);
     expect(() => readGgufSummary(join(dir, 'short.gguf'))).toThrow(/truncated/);
+  });
+});
+
+describe('a crafted header', () => {
+  const u32 = (value: number) => {
+    const bytes = Buffer.alloc(4);
+    bytes.writeUInt32LE(value);
+    return bytes;
+  };
+  const u64 = (value: number) => {
+    const bytes = Buffer.alloc(8);
+    bytes.writeBigUInt64LE(BigInt(value));
+    return bytes;
+  };
+  const header = (keys: number, ...rest: Buffer[]) =>
+    Buffer.concat([Buffer.from('GGUF'), u32(3), u64(0), u64(keys), ...rest]);
+  const key = (name: string, type: number) => Buffer.concat([u64(name.length), Buffer.from(name), u32(type)]);
+
+  /** Writes `start` followed by zeros up to `size`, without the zeros taking any room. */
+  function read(start: Buffer, size: number) {
+    const path = join(tempDir(), 'x.gguf');
+    writeFileSync(path, start);
+    truncateSync(path, size);
+    const began = performance.now();
+    try {
+      return readGgufSummary(path);
+    } finally {
+      expect(performance.now() - began).toBeLessThan(1500);
+    }
+  }
+  const corrupt = (message: RegExp) =>
+    expect.objectContaining({ code: 'corrupt', message: expect.stringMatching(message) });
+
+  it('cannot ask for endless keys, strings or array items', () => {
+    const huge = 8 * 1024 ** 3;
+    expect(() => read(header(2 ** 40), huge)).toThrow(corrupt(/too many keys/));
+    expect(() => read(header(1, key('a', 9), u32(8), u64(2 ** 40)), huge)).toThrow(corrupt(/too large/));
+    expect(() => read(header(1, key('a', 9), u32(10), u64(2 ** 40)), huge)).toThrow(corrupt(/too large/));
+    expect(() => read(header(1, key('a', 8), u64(2 ** 32)), huge)).toThrow(corrupt(/too large/));
+    // Just inside every limit, spread over arrays: read to the end, in good time.
+    const arrays = Array.from({ length: 4 }, () => [key('a', 9), u32(8), u64(2_000_000), Buffer.alloc(16_000_000)]);
+    expect(read(header(4, ...arrays.flat()), 64_001_000)).toMatchObject({ architecture: null });
+  });
+
+  it('is not kept in memory beyond what the summary needs', () => {
+    const long = 'x'.repeat(3 * 1024 * 1024);
+    const path = join(tempDir(), 'x.gguf');
+    writeFileSync(
+      path,
+      ggufBytes({
+        'general.architecture': 'qwen35',
+        'general.name': long,
+        'tokenizer.chat_template': long,
+        'qwen35.context_length': long,
+        [long]: 1,
+        'general.description': long,
+      }),
+    );
+    expect(readGgufSummary(path)).toMatchObject({ architecture: 'qwen35', name: null, contextLength: null });
+    expect(readGgufSummary(path).chatTemplate).toHaveLength(long.length);
+  });
+
+  it('still reads with a vocabulary of over a million tokens', () => {
+    const path = join(tempDir(), 'x.gguf');
+    const tokens = { array: Array.from({ length: 1_500_000 }, (_, i) => `token ${i}`) };
+    writeFileSync(path, ggufBytes({ 'tokenizer.ggml.tokens': tokens, 'general.architecture': 'big' }));
+    expect(readGgufSummary(path).architecture).toBe('big');
   });
 });
 
