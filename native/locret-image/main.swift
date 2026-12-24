@@ -5,7 +5,6 @@
 import CoreGraphics
 import Foundation
 import ImageIO
-import UniformTypeIdentifiers
 
 // The same limits as ATTACHMENT_LIMITS in src/shared/types.ts, so a file main would refuse is refused here too.
 let maxInputBytes = 20 * 1024 * 1024
@@ -41,17 +40,24 @@ func fail(_ failure: Failure, _ extra: [String: Any] = [:]) -> Never {
     exit(failure.rawValue)
 }
 
-@_silgen_name("sandbox_init")
-func sandbox_init(
-    _ profile: UnsafePointer<CChar>, _ flags: UInt64, _ errorbuf: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>
-) -> Int32
-
-// Decoders are a large attack surface and the bytes are private: the kernel, not just this code, guarantees
-// that nothing reaches a file or the network. Applied before the first byte is read.
-var sandboxError: UnsafeMutablePointer<CChar>?
-guard sandbox_init("(version 1)(allow default)(deny file-write*)(deny network*)", 0, &sandboxError) == 0 else {
-    fail(.failed, ["message": sandboxError.map { String(cString: $0) } ?? "sandbox unavailable"])
+// Before the first byte is read; see native/shared/Sandbox.swift. HEIC and AVIF are decoded by a system service,
+// and wide-gamut ones are converted by shaders another compiles; without that they come out slightly off.
+if let error = enterSandbox(
+    """
+    (allow mach-lookup
+        (xpc-service-name "com.apple.coremedia.videodecoder") (xpc-service-name "com.apple.MTLCompilerService"))
+    """)
+{
+    fail(.failed, ["message": error])
 }
+
+// What main sends here, and a camera's JPEG with a second picture in it. ImageIO knows some fifty more, most of
+// them camera RAW, whose decoders are large and take a TIFF header for theirs.
+let types = [
+    "public.jpeg", "public.mpo-image", "public.tiff", "public.heic", "public.heics", "public.heif", "public.avif",
+    "public.avis",
+]
+if #available(macOS 14.2, *) { CGImageSourceSetAllowableTypes(types as CFArray) }
 
 var input = Data()
 while let chunk = try? FileHandle.standardInput.read(upToCount: 1 << 20), !chunk.isEmpty {
@@ -61,6 +67,7 @@ while let chunk = try? FileHandle.standardInput.read(upToCount: 1 << 20), !chunk
 
 guard
     let source = CGImageSourceCreateWithData(input as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+    let sourceType = CGImageSourceGetType(source) as String?, types.contains(sourceType),
     CGImageSourceGetCount(source) > 0
 else { fail(.unreadable) }
 let index = CGImageSourceGetPrimaryImageIndex(source)
@@ -117,8 +124,9 @@ if clearPixels == width * height || (transparent && !sourceHasAlpha) { fail(.unr
 
 guard let image = context.makeImage() else { fail(.failed, ["message": "no image"]) }
 let output = NSMutableData()
-let type = transparent ? UTType.png : UTType.jpeg
-guard let destination = CGImageDestinationCreateWithData(output, type.identifier as CFString, 1, nil) else {
+// By name: looking a type up would need LaunchServices, which the sandbox keeps out.
+let type = transparent ? "png" : "jpeg"
+guard let destination = CGImageDestinationCreateWithData(output, "public.\(type)" as CFString, 1, nil) else {
     fail(.failed, ["message": "no encoder"])
 }
 // Only the pixels are added, so no EXIF, GPS, XMP or maker notes from the source can reach the output.
@@ -129,6 +137,6 @@ CGImageDestinationAddImage(
 guard CGImageDestinationFinalize(destination) else { fail(.failed, ["message": "encoding failed"]) }
 
 header([
-    "ok": true, "type": type.preferredMIMEType ?? "", "width": width, "height": height, "length": output.length,
+    "ok": true, "type": "image/\(type)", "width": width, "height": height, "length": output.length,
 ])
 FileHandle.standardOutput.write(output as Data)

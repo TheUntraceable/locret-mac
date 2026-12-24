@@ -6,7 +6,8 @@ out_dir="$here/../../resources/bin/locret-voice"
 out="$out_dir/locret-voice"
 
 fresh() {
-  for source in "$here/Package.swift" "$here/Package.resolved" "$here/Sources/locret-voice/main.swift" "$0"; do
+  for source in "$here/Package.swift" "$here/Package.resolved" "$here/Sources/locret-voice/main.swift" \
+    "$here/../shared/Sandbox.swift" "$0"; do
     [ "$out" -nt "$source" ] || return 1
   done
 }

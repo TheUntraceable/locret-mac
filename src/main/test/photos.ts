@@ -132,6 +132,91 @@ function blankTiff(width: number, height: number): Buffer {
   return Buffer.concat([out, strip]);
 }
 
+/**
+ * A camera RAW file (DNG) as cameras write them, a TIFF whose first image is a small preview and whose second
+ * is the sensor's own data. ImageIO's RAW decoder gives the second, its TIFF decoder the first.
+ */
+function dng(preview: [number, number], sensor: [number, number]): Buffer {
+  type Entry = [tag: number, type: 1 | 2 | 3 | 4 | 5 | 10, values: number[]];
+  const SIZE = { 1: 1, 2: 1, 3: 2, 4: 4, 5: 4, 10: 4 };
+  const ascii = (value: string) => [...Buffer.from(`${value}\0`, 'latin1')];
+  const over10 = (...values: number[]) => values.flatMap((value) => [value, 10]);
+  const ifd = (offset: number, entries: Entry[]) => {
+    const head = Buffer.alloc(2 + entries.length * 12 + 4);
+    head.writeUInt16LE(entries.length);
+    const tail: Buffer[] = [];
+    let at = offset + head.length;
+    entries.forEach(([tag, type, values], index) => {
+      const data = Buffer.alloc(Math.max(4, Math.ceil((values.length * SIZE[type]) / 2) * 2));
+      values.forEach((value, item) => {
+        if (SIZE[type] === 1) data.writeUInt8(value, item);
+        else if (SIZE[type] === 2) data.writeUInt16LE(value, item * 2);
+        else data.writeInt32LE(value, item * 4);
+      });
+      const entry = 2 + index * 12;
+      head.writeUInt16LE(tag, entry);
+      head.writeUInt16LE(type, entry + 2);
+      head.writeUInt32LE(type === 5 || type === 10 ? values.length / 2 : values.length, entry + 4);
+      if (data.length === 4) data.copy(head, entry + 8);
+      else {
+        head.writeUInt32LE(at, entry + 8);
+        tail.push(data);
+        at += data.length;
+      }
+    });
+    return Buffer.concat([head, ...tail]);
+  };
+  const previewBytes = preview[0] * preview[1] * 3;
+  const sensorBytes = sensor[0] * sensor[1] * 2;
+  const image = (kind: number, [width, height]: [number, number], at: number, length: number): Entry[] => [
+    [254, 4, [kind]],
+    [256, 4, [width]],
+    [257, 4, [height]],
+    [259, 3, [1]],
+    [273, 4, [at]],
+    [278, 4, [height]],
+    [279, 4, [length]],
+  ];
+  const sorted = (entries: Entry[]) => entries.sort(([a], [b]) => a - b);
+  const build = (second: number, data: number) => {
+    const first = ifd(
+      8,
+      sorted([
+        ...image(1, preview, data, previewBytes),
+        [258, 3, [8, 8, 8]],
+        [262, 3, [2]],
+        [271, 2, ascii('Acme')],
+        [272, 2, ascii('One')],
+        [277, 3, [3]],
+        [330, 4, [second]],
+        [50706, 1, [1, 4, 0, 0]],
+        [50708, 2, ascii('Acme One')],
+        [50721, 10, over10(9, -3, -1, -4, 12, 2, 0, 2, 6)],
+        [50728, 5, over10(5, 10, 6)],
+        [50778, 3, [21]],
+      ]),
+    );
+    const rest = ifd(
+      second,
+      sorted([
+        ...image(0, sensor, data + previewBytes, sensorBytes),
+        [258, 3, [16]],
+        [262, 3, [32803]],
+        [277, 3, [1]],
+        [33421, 3, [2, 2]],
+        [33422, 1, [0, 1, 1, 2]],
+        [50714, 3, [0]],
+        [50717, 4, [65535]],
+      ]),
+    );
+    return { first, rest };
+  };
+  const second = 8 + build(0, 0).first.length;
+  const { first, rest } = build(second, second + build(second, 0).rest.length);
+  const header = Buffer.from([0x49, 0x49, 0x2a, 0, 8, 0, 0, 0]);
+  return Buffer.concat([header, first, rest, Buffer.alloc(previewBytes + sensorBytes, 0x40)]);
+}
+
 function sips(dir: string, from: string, format: string, to: string, ...options: string[]): string {
   execFileSync('/usr/bin/sips', ['-s', 'format', format, ...options, join(dir, from), '--out', join(dir, to)], {
     stdio: 'ignore',
@@ -176,6 +261,7 @@ export function makePhotos(dir: string) {
     cutShort: write('cut-short.heic', readFileSync(heic).subarray(0, 6000)),
     wideTiff: write('wide.tiff', blankTiff(16_385, 4)),
     smallTiff: write('small.tiff', blankTiff(300, 7)),
+    raw: write('raw.dng', dng([160, 120], [1024, 768])),
     manyPixelsTiff: write('many.tiff', blankTiff(10_001, 10_001)),
   };
 }

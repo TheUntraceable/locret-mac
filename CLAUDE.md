@@ -47,6 +47,7 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
   `shell/Sidebar.tsx`. Sealed chats: `state/sealed.ts` (the list, the one open, Touch ID in progress) and
   `chat/sealing.tsx` (the closed view, seal/unseal/delete dialogs)
 - `src/shared` — `contract.ts` is the single source of truth for every IPC channel and event; `types.ts` its payloads
+- `native/shared` — the sandbox the image, audio and voice helpers put themselves in, compiled into each
 - `native/locret-key` — Swift Secure Enclave helper, built to `resources/bin/locret-key/Locret`: `create`/`agree`
   (P-256), `create-hybrid`/`agree-hybrid` (P-256 + ML-KEM-1024, macOS 26+, one `LAContext` for both keys). An agree
   request names its Touch ID reason from a fixed list (`AuthReason` in `key-provider.ts`); no text reaches the sheet
@@ -218,8 +219,8 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   `projectorInputs` in `models.json`) are sent audio; a chat with a recording refuses any other model, as images
   do. A recording is stored only as `AUDIO_FORMAT` WAV: a file already exactly that is kept as it is, anything
   else goes through `locret-audio` and only its output is stored, so tags, cover art and location in the source
-  never are. Same rules as the image helper: stdin/stdout only, no argv, an empty env, a kill timer, a sandbox
-  that denies file writes and network before reading, and the same limits as `ATTACHMENT_LIMITS` (32 MB, ten
+  never are. Same rules as the image helper: stdin/stdout only, no argv, an empty env, a kill timer, the same
+  sandbox before reading (its one service is AudioToolbox's registry of decoders), and the same limits as `ATTACHMENT_LIMITS` (32 MB, ten
   minutes; keep the two in step). It goes to llama-server as an `input_audio` part with base64 in the request,
   never a path or URL. Recordings are not transcribed, indexed or embedded. A draft head (`mtp-*.gguf`) is never
   listed or installed as a model.
@@ -231,8 +232,9 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   CSP allows `media-src blob:` only so a stored recording can be played back. No new IPC channel.
 - Speech: the owner's recordings and the words said in them live only in vault.db (`voice_recordings`); they and the
   text being spoken reach `locret-voice` only over stdin, and sound comes back only over stdout. No argv, an empty
-  env, and a sandbox that denies network and file writes before reading, with one exception: macOS's own cache of
-  compiled Metal shaders (`com.apple.metal*` in the user cache folder), without which each start takes 12 s longer.
+  env, and the image helper's sandbox before reading, which here also allows reading its own folder and the voice
+  model's (`VOICE_MODEL`, by name in `main.swift`; keep the two in step), and macOS's own cache of compiled Metal
+  shaders (`com.apple.metal*` in the user cache folder), the one thing written, without which each start takes 12 s longer.
   Nothing spoken is stored. The helper holds conversation text, so it is killed on lock (the first lock hook), quit,
   the end of an incognito or sealed chat it read from, any change to the recordings or the model, and after two idle
   minutes (it uses about 3 GB). The renderer pulls passages; a minute without a pull ends the speech, so a stuck
@@ -243,8 +245,12 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
 - Image conversion: HEIC, AVIF, TIFF, and JPEGs carrying EXIF/XMP/IPTC, go through `locret-image` and only its
   output is stored: primary frame, upright, sRGB, at most 2048 px on the long edge, no source metadata (GPS
   included). Bytes travel only over stdin/stdout; no argv, an empty env, a 15 s kill timer. The helper puts itself
-  in a sandbox that denies every file write and all network before reading input, and checks the same size and
-  pixel limits as `ATTACHMENT_LIMITS` (keep the two in step) before decoding. Main re-sniffs what comes back.
+  in a sandbox (`native/shared/Sandbox.swift`) before reading input: no file writes, no network, no reading outside
+  macOS's own folders, no starting or signalling processes, no LaunchServices or Apple events, and no system
+  service but those the helper names. `src/main/test/helper-sandbox.test.ts` asks the kernel; a new allowance needs
+  a line there. ImageIO is told the few types main sends, so camera RAW never reaches its decoders. The helper
+  checks the same size and pixel limits as `ATTACHMENT_LIMITS` (keep the two in step) before decoding. Main
+  re-sniffs what comes back.
 - PDF text comes from pdf.js, given bytes only: no URLs, no WebAssembly, no rendering, no scripting. It runs in a
   utility process per PDF (`chat/pdf-process.ts`), never in main, where a 2 KB file could hold off auto-lock for
   minutes: one at a time, an empty env, no output, SIGKILL after 20 s or 1 GB resident, and on lock and quit. A
@@ -261,7 +267,7 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   thinking`/`writing`/`ready`, their `end`s, `quit`. Never a chat id, title, text, model name or count; an incognito
   or sealed reply shows nothing. The agent is started by `open -n -g` with stdin and stdout on two 0600 FIFOs with
   random names in `<data>/run`, removed once it has them open; nothing else in argv, no environment. It puts itself
-  in the helpers' sandbox (no file writes, no network). Click URLs (`locret-island://open|lock?n=<nonce>`) without
+  in a sandbox (no file writes, no network). Click URLs (`locret-island://open|lock?n=<nonce>`) without
   this run's nonce are dropped; main acts on `open` (`bringForward`, no navigation) and `lock` only while unlocked
   with the setting on, and kills an agent that says anything outside the protocol. It runs only while unlocked with
   the setting on: its lock hook is the first, sends the ends, then stops it, and nothing more goes until the next
