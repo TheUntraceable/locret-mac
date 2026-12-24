@@ -279,6 +279,6 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   it stops refreshing goes stale within three minutes and shows the key alone. Nothing about the island is logged.
 - Entitlements (`scripts/entitlements.mjs`): only Locret and its Electron helpers hold JIT and the microphone.
   llama-server and locret-voice hold `disable-library-validation` alone (their dylibs, while signing is ad hoc), the
-  key, image, audio and island helpers nothing. All keep the hardened runtime.
+  key, image, audio and island helpers nothing. All keep the hardened runtime, and no binary may carry a build path.
 - Renderer stays `contextIsolation`, `sandbox`, no `nodeIntegration`, strict CSP in `src/renderer/index.html`,
   navigation and `window.open` denied.

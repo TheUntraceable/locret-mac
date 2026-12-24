@@ -41,6 +41,11 @@ if [ ! -x "$out" ] || ! fresh; then
     install_name_tool -delete_rpath "$path" "$out"
   done
   strip -x "$out"
+  # C++ keeps its sources' paths for error messages and SwiftPM its resource bundles' as a last resort, both
+  # with the builder's home folder in them. No prefix map reaches the second, so both are overwritten in
+  # place, at the same length.
+  HERE="$here" perl -0777 -pi -e 'my $from = $ENV{HERE}; my $to = "/locret-voice"; $to .= "/" x (length($from) - length($to)); s/\Q$from\E/$to/g' "$out"
+  ! grep -q /Users/ "$out" || { echo "$out still has a path under /Users in it" >&2; exit 1; }
   cp -f "$here/.build/checkouts/mlx-audio-swift/LICENSE" "$out_dir/LICENSE"
   [ ! -f "$out_dir/libswiftCompatibilitySpan.dylib" ] ||
     codesign --force --sign - --options runtime "$out_dir/libswiftCompatibilitySpan.dylib"

@@ -1,9 +1,11 @@
 // Fails the packaging if the app is not signed as entitlements.mjs says: every executable known and holding
-// exactly its own entitlements, everything hardened, nothing unused in Info.plist.
+// exactly its own entitlements, everything hardened, nothing unused in Info.plist, no path from this Mac in a
+// binary.
 //
 //   node scripts/verify-package.mjs [<Locret.app>]
 import { execFileSync, spawnSync } from 'node:child_process';
 import { closeSync, openSync, readdirSync, readFileSync, readSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { EXECUTABLES, UNUSED_INFO } from './entitlements.mjs';
 
@@ -67,6 +69,7 @@ for (const file of files(app)) {
       `${name}: holds ${Object.keys(held).join(', ') || 'nothing'}; should hold ${Object.keys(wanted).join(', ') || 'nothing'}`,
     );
   }
+  if (readFileSync(file).includes(`${homedir()}/`)) problems.push(`${name}: has a path under ${homedir()} in it`);
 }
 for (const name of Object.keys(EXECUTABLES)) if (!seen.has(name)) problems.push(`${name}: missing`);
 
