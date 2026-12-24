@@ -7,8 +7,8 @@ app="$out_dir/Locret Island.app"
 appex="$app/Contents/PlugIns/LocretIslandWidget.appex"
 id=app.locret.desktop.island
 # Live Activities on the Mac, and the Dynamic Island, came with macOS 27.3; older SDKs have no ActivityKit for it.
-sdk=/Library/Developer/CommandLineTools/SDKs/MacOSX27.3.sdk
-target=arm64-apple-macos27.3
+needed=27.3
+target=arm64-apple-macos$needed
 
 # Signing the app is the last step, so its seal exists only once everything before it worked.
 sealed="$app/Contents/_CodeSignature/CodeResources"
@@ -20,9 +20,12 @@ fresh() {
 }
 fresh && exit 0
 
-if [ ! -d "$sdk" ]; then
-  echo "native/locret-island needs the macOS 27.3 SDK at $sdk (Command Line Tools for macOS 27.3 or later)." >&2
-  exit 1
+sdk=$(xcrun --show-sdk-path)
+version=$(plutil -extract Version raw "$sdk/SDKSettings.plist")
+if [ "$(printf '%s\n' "$needed" "$version" | sort -V | head -1)" != "$needed" ]; then
+  # Not an error: the app runs without the agent and says so in Settings. verify-package.mjs refuses to ship that.
+  echo "native/locret-island: SKIPPED, it needs the macOS $needed SDK and this is $version. There will be no Dynamic Island." >&2
+  exit 0
 fi
 
 rm -rf "$app"

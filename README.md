@@ -60,8 +60,11 @@ That's all of it.
 There's no download yet, so you build it yourself. You need:
 
 - a Mac with Apple silicon
-- the Command Line Tools with the macOS 27.3 SDK
-- [Bun](https://bun.sh) and [Node.js](https://nodejs.org)
+- the Command Line Tools or Xcode, with the macOS 27.3 SDK or later (`xcrun --show-sdk-version` prints yours)
+- [Bun](https://bun.sh), and [Node.js](https://nodejs.org) 24 or 22.13 and later
+- about 3 GB of free disk space
+
+You don't need any accounts, keys or environment variables.
 
 ```sh
 git clone https://github.com/TheUntraceable/locret-mac.git
@@ -70,11 +73,13 @@ bun install
 bun run package
 ```
 
-The app ends up at `dist/mac-arm64/Locret.app`. Drag it to Applications. The first build takes a few minutes, because it fetches [llama.cpp](https://github.com/ggml-org/llama.cpp) and compiles the voice code.
+The app ends up at `dist/mac-arm64/Locret.app`. Drag it to Applications. The first build takes 5 to 10 minutes, because it downloads Electron, [llama.cpp](https://github.com/ggml-org/llama.cpp) and Apple's MLX shaders, and compiles the voice code.
 
-It has only been tested on macOS 27.3. How big a model you can run depends on your memory. The voice is a separate 3 GB download inside the app.
+It has only been tested on macOS 27.3. There is no model in the repo, so the app first asks you to install one from Hugging Face. How big a model you can run depends on your memory. Search by meaning (310 MB) and the voice (3 GB) are separate downloads inside the app.
 
 ## Work on it
+
+After `bun install`, `bun run dev` is all you need. The first run does the same downloads and compiling as the first build, and later ones start in seconds.
 
 | Command                | What it does                                                       |
 | ---------------------- | ------------------------------------------------------------------ |
@@ -82,6 +87,10 @@ It has only been tested on macOS 27.3. How big a model you can run depends on yo
 | `bun run dev:insecure` | The same, without Touch ID. Only for testing, never for real chats |
 | `bun run check`        | Types, lint, tests and a build                                     |
 | `bun run screenshots`  | Takes pictures of every screen, using made-up chats                |
+
+The two `dev` commands keep their data in `~/Library/Application Support/Locret-dev` and `Locret-dev-insecure`, away from the real app's.
+
+With an SDK older than 27.3, the build skips the Dynamic Island helper and says so. The app runs without it, but `bun run package` refuses to finish.
 
 It's Electron, React and TypeScript, with small Swift and C++ helpers. [CLAUDE.md](CLAUDE.md) explains how the code is laid out and the security rules that must not be broken.
 

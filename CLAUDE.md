@@ -9,7 +9,8 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
 - `bun run typecheck` / `lint` (Biome, warnings fail) / `test` (Vitest) / `build`
 - `bun run package` — `dist/mac-arm64/Locret.app`, arm64, ad-hoc signed, fuses flipped, `THIRD_PARTY_NOTICES.txt`
   rewritten, and the result checked by `scripts/verify-package.mjs`
-- `bun run check` — typecheck + lint + test + build; must pass before handing work back
+- `bun run check` — typecheck + lint + native helpers + test + build; must pass before handing work back. `test` on
+  its own needs the helpers there already (`build:native`)
 
 ## Layout
 
@@ -67,10 +68,11 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
   which must be the MLX version in `Package.resolved`: bump the two together. `build.sh` corrects one line of the
   pinned checkout (Ming's length limit, which cut sentences off) and fails if that line has moved
 - `native/locret-island` — Swift agent app (`Locret Island.app`, LSUIElement, `app.locret.desktop.island`) with a
-  WidgetKit extension inside, built by swiftc against the macOS 27.3 SDK (the build fails without it) to
-  `resources/bin/locret-island/`. macOS takes Live Activities only from an app LaunchServices started, so
-  `src/main/island/agent.ts` starts it with `open`; the extension must stay signed with the app sandbox
-  (`widget.entitlements`). Lock now is a `Link` to its URL scheme, since App Intents need a team id
+  WidgetKit extension inside, built by swiftc against the macOS 27.3 SDK or later to `resources/bin/locret-island/`.
+  An older SDK skips it with a warning, which is fine for development; `verify-package.mjs` fails without it.
+  macOS takes Live Activities only from an app LaunchServices started, so `src/main/island/agent.ts` starts it with
+  `open`; the extension must stay signed with the app sandbox (`widget.entitlements`). Lock now is a `Link` to its
+  URL scheme, since App Intents need a team id
 - `native/locret-server` — C++ host for llama-server, built to `resources/bin/locret-server/locret-server`: the program
   the app starts. It watches for the app's exit, enters its sandbox, then calls the `llama_server()` that
   llama-server's own `main` calls, in `../llama-server/libllama-server-impl.dylib` (so a local build of llama.cpp has

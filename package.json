@@ -7,7 +7,7 @@
   "license": "MIT",
   "main": "out/main/index.js",
   "scripts": {
-    "dev": "bun run build:native && electron-vite dev",
+    "dev": "install-electron && bun run build:native && electron-vite dev",
     "dev:insecure": "LOCRET_DEV_SOFTWARE_KEY=1 bun run dev",
     "build:native": "sh native/locret-key/build.sh && sh native/locret-image/build.sh && sh native/locret-audio/build.sh && sh native/locret-island/build.sh && sh native/locret-voice/build.sh && node scripts/fetch-mlx-metallib.mjs && node scripts/fetch-llama-server.mjs && sh native/locret-server/build.sh",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
@@ -16,7 +16,7 @@
     "build": "bun run build:native && electron-vite build && node scripts/verify-main-bundle.mjs && node scripts/verify-renderer-bundle.mjs",
     "screenshots": "node scripts/screenshots/run.mjs",
     "package": "bun run build && node scripts/fetch-llama-server.mjs --pinned-only && install-electron && node scripts/third-party-notices.mjs && electron-builder --mac --arm64 --dir && node scripts/verify-package.mjs",
-    "check": "bun run typecheck && bun run lint && bun run test && bun run build"
+    "check": "bun run typecheck && bun run lint && bun run build:native && bun run test && bun run build"
   },
   "dependencies": {
     "better-sqlite3-multiple-ciphers": "13.2.0",
