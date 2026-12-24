@@ -1,6 +1,6 @@
 // Fails the packaging if the app is not signed as entitlements.mjs says: every executable known and holding
 // exactly its own entitlements, everything hardened, nothing unused in Info.plist, no path from this Mac in a
-// binary, the third-party notices in place.
+// binary, llama.cpp's web page gone, the third-party notices in place.
 //
 //   node scripts/verify-package.mjs [<Locret.app>]
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -8,6 +8,7 @@ import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync } 
 import { homedir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { EXECUTABLES, UNUSED_INFO } from './entitlements.mjs';
+import { WEB_PAGE_LIBRARY, webPageLeft } from './web-page.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const app = resolve(process.argv[2] ?? join(root, 'dist/mac-arm64/Locret.app'));
@@ -78,6 +79,9 @@ for (const key of UNUSED_INFO) if (key in info) problems.push(`Info.plist: ${key
 if (!info.NSMicrophoneUsageDescription?.startsWith('Locret records')) problems.push('Info.plist: the microphone text');
 for (const name of ['THIRD_PARTY_NOTICES.txt', 'LICENSES.chromium.html'])
   if (!existsSync(join(app, 'Contents/Resources', name))) problems.push(`no ${name}`);
+
+const left = webPageLeft(join(app, WEB_PAGE_LIBRARY));
+if (left > 0) problems.push(`${WEB_PAGE_LIBRARY}: still has ${left} files of llama.cpp's web page`);
 
 const seal = spawnSync('codesign', ['--verify', '--deep', '--strict', app], { encoding: 'utf8' });
 if (seal.status !== 0) problems.push(seal.stderr.trim());

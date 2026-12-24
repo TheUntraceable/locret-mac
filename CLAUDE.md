@@ -86,6 +86,8 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
 - `scripts/third-party-notices.mjs` — writes `THIRD_PARTY_NOTICES.txt` from the licence files on disk, for what the
   bundles' source maps and the linker's object list say is shipped; texts not on disk are listed in it as missing.
   `licenses/` holds the texts nothing on disk has, llama.cpp's own per release: a new `TAG` needs a new folder there
+- `scripts/web-page.mjs` — zeroes the chat page built into llama-server's library in the packaged app: Locret never
+  serves it, and its fonts and pictures are for non-commercial use only. `verify-package.mjs` fails if any is left
 - `docs` — the README's pictures (from `bun run screenshots`) and film
 - `resources/bin/<tool>/` — bundled executables (and their dylibs), shipped outside the asar; find them with
   `bundledBinary(tool, executable)` from `src/main/paths.ts`

@@ -3,10 +3,6 @@ Third-party notices
 Locret includes the software and fonts below, under their own terms. Chromium's, and those of what Electron
 carries besides, are in LICENSES.chromium.html beside this file.
 
-No licence text was found for these, which are also included:
-
-  - the npm packages in the web page built into llama-server, which Locret never serves
-
 ====================================================================================================
 npm packages
 ====================================================================================================

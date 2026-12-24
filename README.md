@@ -3,8 +3,8 @@
 <p align="center">Private chat for AI models on your Mac.<br><b>Your models. Your Mac. Your key.</b></p>
 
 <p align="center">
-  <a href="docs/locret.mp4"><img src="docs/preview.gif" alt="Typing a message in Locret, turning off the Wi-Fi, and the model still answering" width="820"></a><br>
-  <a href="docs/locret.mp4">Watch the whole video</a> (34 seconds, sound on)
+  <a href="docs/locret.mp4"><img src="docs/locret.webp" alt="The Locret film: a key made of sand, then a chat that carries on with the Wi-Fi off, search, a reply read aloud, and the lock" width="820"></a><br>
+  <a href="docs/locret.mp4">Watch it with sound</a> (34 seconds)
 </p>
 
 You pick a model, download it once, then turn off the Wi-Fi. It still works.

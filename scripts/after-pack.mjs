@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { PREBUILT, UNUSED_INFO } from './entitlements.mjs';
+import { blankWebPage, WEB_PAGE_LIBRARY } from './web-page.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 
@@ -23,6 +24,7 @@ export default function afterPack({ appOutDir, packager }) {
       ],
       { stdio: ['ignore', 'ignore', 'pipe'] },
     );
+  blankWebPage(join(app, WEB_PAGE_LIBRARY));
   const llama = join(app, 'Contents/Resources/bin/llama-server');
   for (const file of readdirSync(llama)) if (file.endsWith('.dylib')) sign(join(llama, file), null);
   for (const [file, entitlements] of Object.entries(PREBUILT)) sign(join(app, file), entitlements);

@@ -12,8 +12,8 @@ const modules = join(root, 'node_modules');
 const swift = join(root, 'native/locret-voice/.build');
 const LEGAL = /^(licen[cs]e|notice|copying|copyright|acknowledg)/i;
 
-// Known to be in the app, with no licence text of their own here.
-const missing = ['the npm packages in the web page built into llama-server, which Locret never serves'];
+// In the app, with no licence text of their own here.
+const missing = [];
 
 const read = (file) => readFileSync(file, 'utf8').replace(/\r\n?/g, '\n').trim();
 
@@ -209,11 +209,7 @@ const text = `Third-party notices
 
 Locret includes the software and fonts below, under their own terms. Chromium's, and those of what Electron
 carries besides, are in LICENSES.chromium.html beside this file.
-
-No licence text was found for these, which are also included:
-
-${missing.map((line) => `  - ${line}`).join('\n')}
-
+${missing.length > 0 ? `\nNo licence text was found for these, which are also included:\n\n${missing.map((line) => `  - ${line}`).join('\n')}\n` : ''}
 ${body.join('\n\n')}
 `;
 writeFileSync(join(root, 'THIRD_PARTY_NOTICES.txt'), text);
