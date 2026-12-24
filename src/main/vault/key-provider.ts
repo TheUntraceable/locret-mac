@@ -8,7 +8,8 @@ export type KeyProviderKind = 'secure-enclave' | 'software' | 'recovery';
  * Which sentence the Touch ID sheet finishes "Locret is trying to …" with. The helper maps each name to
  * fixed text of its own, so nothing the app writes ever reaches the sheet.
  */
-export type AuthReason = 'unlock' | 'open-sealed' | 'seal' | 'export' | 'export-sealed' | 'recovery-shares';
+export const AUTH_REASONS = ['unlock', 'open-sealed', 'seal', 'export', 'export-sealed', 'recovery-shares'] as const;
+export type AuthReason = (typeof AUTH_REASONS)[number];
 
 export interface KeyPair {
   /** Opaque handle to the private key. For the Secure Enclave, only this Mac's enclave can use it. */
@@ -60,15 +61,15 @@ const EXIT_CANCELLED = 2;
 const EXIT_UNAVAILABLE = 3;
 const EXIT_BAD_INPUT = 4;
 
+const SECRET_BYTES = 32;
+
+/** What a create command, or any that failed, writes to stdout; an agree writes only the secrets' bytes. */
 interface HelperReply {
-  ok: boolean;
   message?: string;
   keyBlob?: string;
   publicKey?: string;
   kemKeyBlob?: string;
   kemPublicKey?: string;
-  sharedSecret?: string;
-  kemSharedSecret?: string;
 }
 
 export class SecureEnclaveKeyProvider implements KeyAgreementProvider {
@@ -77,7 +78,7 @@ export class SecureEnclaveKeyProvider implements KeyAgreementProvider {
   constructor(private readonly helperPath: string) {}
 
   async createKey(): Promise<KeyPair> {
-    const reply = await this.run('create', null);
+    const reply = parseReply(await this.run('create', null));
     if (!reply.keyBlob || !reply.publicKey) throw new AppError('internal', 'Key helper returned no key');
     return { keyBlob: Buffer.from(reply.keyBlob, 'base64'), publicKey: Buffer.from(reply.publicKey, 'base64') };
   }
@@ -95,13 +96,12 @@ export class SecureEnclaveKeyProvider implements KeyAgreementProvider {
         reason,
       }),
     );
-    const reply = await this.run('agree', request, signal);
-    if (!reply.sharedSecret) throw new AppError('internal', 'Key helper returned no shared secret');
-    return Buffer.from(reply.sharedSecret, 'base64');
+    const [sharedSecret] = splitSecrets(await this.run('agree', request, signal), 1);
+    return sharedSecret as Buffer;
   }
 
   async createHybridKey(): Promise<HybridKeyPair> {
-    const reply = await this.run('create-hybrid', null);
+    const reply = parseReply(await this.run('create-hybrid', null));
     if (!reply.keyBlob || !reply.publicKey || !reply.kemKeyBlob || !reply.kemPublicKey) {
       throw new AppError('internal', 'Key helper returned no key');
     }
@@ -129,21 +129,16 @@ export class SecureEnclaveKeyProvider implements KeyAgreementProvider {
         reason,
       }),
     );
-    const reply = await this.run('agree-hybrid', request, signal);
-    if (!reply.sharedSecret || !reply.kemSharedSecret) {
-      throw new AppError('internal', 'Key helper returned no shared secret');
-    }
-    return {
-      sharedSecret: Buffer.from(reply.sharedSecret, 'base64'),
-      kemSharedSecret: Buffer.from(reply.kemSharedSecret, 'base64'),
-    };
+    const [sharedSecret, kemSharedSecret] = splitSecrets(await this.run('agree-hybrid', request, signal), 2);
+    return { sharedSecret: sharedSecret as Buffer, kemSharedSecret: kemSharedSecret as Buffer };
   }
 
+  /** The helper's stdout when it succeeded. It may hold secrets: the caller zeroes it. */
   private run(
     command: 'create' | 'agree' | 'create-hybrid' | 'agree-hybrid',
     stdin: Buffer | null,
     signal?: AbortSignal,
-  ): Promise<HelperReply> {
+  ): Promise<Buffer> {
     return new Promise((resolve, reject) => {
       // An empty environment: the helper needs nothing from ours, and secrets never travel this way.
       const child = spawn(this.helperPath, [command], { env: {}, stdio: ['pipe', 'pipe', 'ignore'], signal });
@@ -158,16 +153,8 @@ export class SecureEnclaveKeyProvider implements KeyAgreementProvider {
         chunks.forEach((chunk) => {
           chunk.fill(0);
         });
-        let reply: HelperReply;
-        try {
-          reply = JSON.parse(output.toString('utf8')) as HelperReply;
-        } catch {
-          reply = { ok: false };
-        } finally {
-          output.fill(0);
-        }
-        if (code === 0 && reply.ok) return resolve(reply);
-        const detail = reply.message ?? `exit code ${code}`;
+        if (code === 0) return resolve(output);
+        const detail = parseReply(output).message ?? `exit code ${code}`;
         if (code === EXIT_CANCELLED) reject(new AppError('cancelled', 'Touch ID was cancelled'));
         else if (code === EXIT_UNAVAILABLE)
           reject(new AppError('unavailable', `Secure Enclave unavailable: ${detail}`));
@@ -178,5 +165,27 @@ export class SecureEnclaveKeyProvider implements KeyAgreementProvider {
       if (stdin) child.stdin.end(stdin);
       else child.stdin.end();
     });
+  }
+}
+
+function parseReply(output: Buffer): HelperReply {
+  try {
+    return JSON.parse(output.toString('utf8')) as HelperReply;
+  } catch {
+    return {};
+  }
+}
+
+// Each in an allocation of its own, never a string: a string cannot be wiped, and lives until it is collected.
+function splitSecrets(output: Buffer, count: number): Buffer[] {
+  try {
+    if (output.length !== count * SECRET_BYTES) throw new AppError('internal', 'Key helper returned no shared secret');
+    return Array.from({ length: count }, (_, index) => {
+      const secret = Buffer.alloc(SECRET_BYTES);
+      output.copy(secret, 0, index * SECRET_BYTES, (index + 1) * SECRET_BYTES);
+      return secret;
+    });
+  } finally {
+    output.fill(0);
   }
 }

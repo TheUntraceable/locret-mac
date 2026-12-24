@@ -1,5 +1,7 @@
 // Holds no state: the main process keeps the opaque key blobs and sends them back on every use.
 // Protocol: one command in argv[1], one JSON object on stdin (agree commands only), one JSON object on stdout.
+// An agree that succeeds (exit code 0) writes the secrets themselves instead, 32 bytes each and nothing else, so
+// the main process only ever holds them in buffers it can zero.
 
 import CryptoKit
 import CryptoTokenKit
@@ -124,8 +126,20 @@ func authenticationContext(_ request: [String: Any]) -> LAContext {
     return context
 }
 
-func encoded(_ secret: some ContiguousBytes) -> String {
-    secret.withUnsafeBytes { Data($0).base64EncodedString() }
+func respond(secrets: [any ContiguousBytes]) -> Never {
+    for secret in secrets {
+        secret.withUnsafeBytes { bytes in
+            guard bytes.count == 32 else { fail(.failed, "Unexpected secret length") }
+            var sent = 0
+            while sent < bytes.count {
+                let written = write(STDOUT_FILENO, bytes.baseAddress! + sent, bytes.count - sent)
+                if written < 0 && errno == EINTR { continue }
+                guard written > 0 else { exit(Failure.failed.rawValue) }
+                sent += written
+            }
+        }
+    }
+    exit(0)
 }
 
 func agree() -> Never {
@@ -137,7 +151,7 @@ func agree() -> Never {
         let key = try SecureEnclave.P256.KeyAgreement.PrivateKey(
             dataRepresentation: blob, authenticationContext: authenticationContext(request)
         )
-        respond(["ok": true, "sharedSecret": encoded(try key.sharedSecretFromKeyAgreement(with: peer))], exitCode: 0)
+        respond(secrets: [try key.sharedSecretFromKeyAgreement(with: peer)])
     } catch {
         fail(classify(error), describe(error))
     }
@@ -177,7 +191,7 @@ func agreeHybrid() -> Never {
         let kem = try SecureEnclave.MLKEM1024.PrivateKey(dataRepresentation: kemBlob, authenticationContext: context)
         let secret = try key.sharedSecretFromKeyAgreement(with: peer)
         let kemSecret = try kem.decapsulate(ciphertext)
-        respond(["ok": true, "sharedSecret": encoded(secret), "kemSharedSecret": encoded(kemSecret)], exitCode: 0)
+        respond(secrets: [secret, kemSecret])
     } catch {
         fail(classify(error), describe(error))
     }
