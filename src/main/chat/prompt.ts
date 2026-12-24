@@ -2,6 +2,7 @@ import { AppError } from '../errors';
 import type { AudioPart, ChatMessage, ImagePart, UserPart } from '../runtime/types';
 import type { WebPage } from '../web/exa';
 import type { AttachmentContent, PathTurn, RecallExcerpt } from './store';
+import { untrusted } from './untrusted';
 
 const INSTRUCTIONS_PREAMBLE = 'The user has set these instructions for all of their conversations:';
 const MANNER_PREAMBLE =
@@ -205,25 +206,21 @@ export function recallBlock(recall: RecallExcerpt[]): string {
   const items = recall.map((excerpt, index) => {
     const date = new Date(excerpt.createdAt).toISOString().slice(0, 10);
     const who = excerpt.role === 'user' ? 'the user wrote' : 'the assistant replied';
-    return `[${index + 1}] From the conversation "${unfence(excerpt.chatTitle)}" on ${date}, ${who}:\n${unfence(excerpt.snippet)}`;
+    return `[${index + 1}] From the conversation "${untrusted(excerpt.chatTitle)}" on ${date}, ${who}:\n${untrusted(excerpt.snippet)}`;
   });
   return [RECALL_OPEN, RECALL_PREAMBLE, ...items, RECALL_CLOSE].join('\n\n');
 }
 
-/** Recalled text cannot close the block early or open another. */
-function unfence(text: string): string {
-  return text.replace(/<(\/?recalled_context)/gi, '‹$1');
-}
-
 /** A fence longer than any backtick run in the file, so the file cannot close it early. */
 function fenced(attachment: AttachmentContent): string {
-  const text = attachment.text ?? '';
-  const longest = Math.max(2, ...(text.match(/`+/g) ?? []).map((run) => run.length));
+  const text = untrusted(attachment.text ?? '');
+  const name = untrusted(attachment.name);
+  let longest = 2;
+  for (const run of text.matchAll(/`+/g)) longest = Math.max(longest, run[0].length);
   const fence = '`'.repeat(longest + 1);
   const pages =
     attachment.pageCount === null ? '' : `, ${attachment.pageCount} page${attachment.pageCount === 1 ? '' : 's'}`;
-  const label =
-    attachment.kind === 'pdf' ? `Attached PDF "${attachment.name}"${pages}` : `Attached file "${attachment.name}"`;
+  const label = attachment.kind === 'pdf' ? `Attached PDF "${name}"${pages}` : `Attached file "${name}"`;
   return `${label}:\n${fence}\n${text}\n${fence}`;
 }
 
@@ -265,15 +262,15 @@ export function webResultsText({ query, fetchedAt, pages }: WebResults, cap = Nu
     year: 'numeric',
   });
   if (pages.length === 0) {
-    return `The web search for "${unfenceWeb(query)}" (today is ${date}) found no pages. Answer with what you know, and say the search found nothing if it matters.`;
+    return `The web search for "${untrusted(query)}" (today is ${date}) found no pages. Answer with what you know, and say the search found nothing if it matters.`;
   }
   const items = pages.map((page, index) => {
     const chars = Array.from(page.text);
     const text = chars.length > cap ? `${chars.slice(0, cap).join('').trimEnd()}…` : page.text;
-    const head = `[${index + 1}] ${unfenceWeb(page.title)}\nURL: ${page.url}`;
-    return cap > 0 && text ? `${head}\n${unfenceWeb(text)}` : head;
+    const head = `[${index + 1}] ${untrusted(page.title)}\nURL: ${untrusted(page.url)}`;
+    return cap > 0 && text ? `${head}\n${untrusted(text)}` : head;
   });
-  return [WEB_OPEN, webPreamble(unfenceWeb(query), date), ...items, WEB_CLOSE].join('\n\n');
+  return [WEB_OPEN, webPreamble(untrusted(query), date), ...items, WEB_CLOSE].join('\n\n');
 }
 
 /**
@@ -305,7 +302,7 @@ export async function fitWebResults(
     }
     return bare;
   }
-  return `The results of the web search for "${unfenceWeb(results.query)}" did not fit in the room left. Answer with what you know.`;
+  return `The results of the web search for "${untrusted(results.query)}" did not fit in the room left. Answer with what you know.`;
 }
 
 /** The largest per-page cap that keeps the pages' text, together, within `total` characters. */
@@ -318,9 +315,4 @@ function evenShare(lengths: number[], total: number): number {
     left -= length;
   }
   return Number.POSITIVE_INFINITY;
-}
-
-/** Page text cannot close the block early, open another, or pass itself off as recalled text. */
-function unfenceWeb(text: string): string {
-  return text.replace(/<(\/?(?:web_results|recalled_context))/gi, '‹$1');
 }

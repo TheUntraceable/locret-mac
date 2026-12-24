@@ -23,7 +23,8 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
 - `src/main/runtime` — `ModelRuntime` (`types.ts`) and its llama-server implementation: one chat server, one embedding
   server started on first use. Generation code programs against `ModelRuntime`, never against llama-server directly
 - `src/main/chat` — chat and project storage (`store.ts`), the reply loop (`generation.ts`, one reply at a time), prompt assembly
-  and context fitting (`prompt.ts`, the one place that decides what the model sees), attachment sniffing and limits
+  and context fitting (`prompt.ts`, the one place that decides what the model sees; `untrusted.ts` disarms the control
+  tokens and fence tags in text from outside the conversation), attachment sniffing and limits
   (`attachments.ts`), PDF text (`pdf.ts`), the image and audio helpers' callers (`image-helper.ts`,
   `audio-helper.ts`, both over `helper-process.ts`), the incognito chat (`incognito.ts`), sealed chats
   (`sealed.ts`); `chat-handlers.ts` registers their IPC
@@ -142,7 +143,7 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   forced to IPv4, with no key, session, cookie, chat id or model name. Its row in `web_searches` is written before
   it is sent and shown in the reply at once, so every query that left is on record; a lock while it is out writes
   nothing more. Only titles and URLs of the results are stored; page text is in the prompt for that reply alone,
-  inside the `<web_results>` fence built in `prompt.ts` (fence tags neutralised, never the system text), cut to
+  inside the `<web_results>` fence built in `prompt.ts` (through `untrusted`, never the system text), cut to
   the room `buildPrompt` set aside. Never add a tool that fetches a URL, and never send a URL the model or a page
   wrote anywhere: it would let page text leak chat text to any server. Result URLs are shown and copied, never
   opened; the renderer still has no channel that takes a URL. With the setting off every prompt is byte-identical
@@ -150,7 +151,7 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
 - llama-server: listens only on a UNIX socket in `<data>/run` (0700), falling back to 127.0.0.1 only when the socket
   path is too long; per-process API key passed through fd 3, never argv, env or a file. Spawned with a scrubbed env
   (it honours `LLAMA_ARG_*`, which could enable log files or slot saving) and `--no-webui --offline --no-slots
-  --cache-ram 0`; never add `--slot-save-path`, `--log-file`, `--log-prompts-dir`, `--webui`, `--tools`, `--connect`,
+  --cache-ram 0`; never add `--chat-input-special`, `--slot-save-path`, `--log-file`, `--log-prompts-dir`, `--webui`, `--tools`, `--connect`,
   `--media-path` or http(s) image URLs (images go as data: URLs). Its output is kept only until the model is ready and
   then dropped, so nothing captured can hold conversation text.
 - Lock hook: `ModelRuntime.wipeConversationState` (registered with `vault.onLock`) aborts requests, kills the embedding
@@ -206,7 +207,12 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   R, the recovery private keys, the master key and the seal secret never cross. The renderer drops the words when
   the dialog closes and never offers to copy or print them.
 - Recalled text is data: only the user's own messages from other chats, inside the `<recalled_context>` fence in
-  the user turn it was found for (never the system text), with fence tags in it neutralised, replayed unchanged.
+  the user turn it was found for (never the system text), replayed unchanged.
+- Everything the model reads from outside the conversation (web results, recalled snippets and chat titles, attached
+  files' text and names) goes through `untrusted` (`chat/untrusted.ts`), which breaks chat-template control tokens and
+  the prompt's fence tags, spaced or disguised. The chat server also runs with `--no-chat-input-special`; that alone is
+  not enough, since vocabularies list `<think>` and `<tool_call>` as ordinary words. `countTokens` asks
+  `/v1/chat/completions/input_tokens`, which counts as the request does; never tokenize the applied template.
 - Model-saved memories go through `MemoryStore.saveFromTool`: credentials and long numbers are refused, and so is
   anything the user did not say in that message. Search queries reach FTS5 only as quoted prefix terms.
 - Attachments: kind is decided by sniffing the bytes, never the name or declared type. They live only in the
