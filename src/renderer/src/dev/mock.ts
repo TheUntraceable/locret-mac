@@ -23,6 +23,7 @@ import {
   type MemoryItem,
   type Message,
   type MessagePathPage,
+  MIN_EXPORT_PASSPHRASE,
   type ModelFit,
   type ModelRuntimeState,
   type Project,
@@ -915,8 +916,8 @@ export async function installMock(params: URLSearchParams): Promise<void> {
       return new Promise<never>(() => {});
     },
     'vault:export': async ({ passphrase }) => {
-      if (passphrase.length < 8)
-        throw new MockError('invalid-request', 'The passphrase must be at least 8 characters.');
+      if (passphrase.length < MIN_EXPORT_PASSPHRASE)
+        throw new MockError('invalid-request', `The passphrase must be at least ${MIN_EXPORT_PASSPHRASE} characters.`);
       await sleep(700);
       return { status: 'saved', fileName: 'Locret 2026-12-02.locret' };
     },

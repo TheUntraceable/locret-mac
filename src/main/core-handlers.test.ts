@@ -73,7 +73,7 @@ describe('vault export and import handlers', { timeout: 30_000 }, () => {
   it('check the passphrase before showing a dialog', async () => {
     const { vault, dialogs, call } = setup();
     await vault.create();
-    for (const request of [{ passphrase: 'seven77' }, { passphrase: 42 }, {}, null]) {
+    for (const request of [{ passphrase: 'eleven11 ch' }, { passphrase: 42 }, {}, null]) {
       expect(await call('vault:export', request as never)).toMatchObject({
         ok: false,
         error: { code: 'invalid-request' },

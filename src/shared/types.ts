@@ -13,6 +13,9 @@ export interface Page<T> {
 
 // Vault
 
+/** Characters in the passphrase of a new export. */
+export const MIN_EXPORT_PASSPHRASE = 12;
+
 export type VaultState = 'no-vault' | 'locked' | 'unlocked';
 
 /** An import, a key rotation, or recovery shares retired by one. */

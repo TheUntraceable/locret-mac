@@ -2,12 +2,14 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes, scrypt } fro
 import { createReadStream } from 'node:fs';
 import { type FileHandle, open, rename, rm } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
+import { MIN_EXPORT_PASSPHRASE } from '../../shared/types';
 import { AppError } from '../errors';
-import { openVaultDatabase, snapshotDatabase } from './database';
+import { openVaultDatabase, rekeyDatabase, snapshotDatabase } from './database';
 import { type KeyAgreementProvider, newKeyPair } from './key-provider';
+import { forgetSlot } from './recovery';
 import { writeSealKey } from './seal';
 import { removeDatabaseFiles, type Vault } from './vault';
-import { MASTER_KEY_BYTES, wrapMasterKey } from './wrap';
+import { generateMasterKey, MASTER_KEY_BYTES, wrapMasterKey } from './wrap';
 
 /*
  * An export file, all integers big-endian:
@@ -57,7 +59,8 @@ const SCRYPT_P = 1;
 const MIN_LOG2_N = 15;
 const MAX_LOG2_N = 19;
 
-export const MIN_PASSPHRASE_CHARS = 8;
+/** For new exports. Whoever has the file can guess at leisure; one made with a shorter passphrase still imports. */
+export const MIN_PASSPHRASE_CHARS = MIN_EXPORT_PASSPHRASE;
 const MAX_PASSPHRASE_CHARS = 1024;
 
 export const EXPORT_EXTENSION = 'locretvault';
@@ -149,8 +152,10 @@ export async function exportVault(
  * Checks an export completely before returning: header and bounds, then the passphrase, then the
  * snapshot's digest, then that the snapshot opens with the recovered key at a schema this app knows
  * (migrating it forward, as any open does). A seal secret in the file is wrapped to new seal keys on
- * this Mac and stored in the staged database in place of the one wrapped on the Mac it came from.
- * Writes only `staged`; returns the master key.
+ * this Mac and stored in the staged database in place of the one wrapped on the Mac it came from. The
+ * staged database is then re-encrypted under a new master key, so neither the export with its passphrase
+ * nor recovery shares made for the vault it came from open anything written after the import, and the
+ * record of those shares goes. Writes only `staged`; returns the new master key.
  */
 export async function readVaultExport(
   source: string,
@@ -190,14 +195,20 @@ export async function readVaultExport(
       const db = openVaultDatabase(staged, masterKey, { create: false });
       try {
         if (sealSecret && sealKeys) writeSealKey(db, wrapMasterKey(sealSecret, provider.kind, sealKeys, 'seal'));
+        forgetSlot(db);
       } finally {
         db.close();
       }
-      return masterKey;
-    } catch (error) {
-      masterKey.fill(0);
-      throw error;
+      const newKey = generateMasterKey();
+      try {
+        rekeyDatabase(staged, masterKey, newKey);
+      } catch (error) {
+        newKey.fill(0);
+        throw error;
+      }
+      return newKey;
     } finally {
+      masterKey.fill(0);
       sealSecret?.fill(0);
     }
   } catch (error) {

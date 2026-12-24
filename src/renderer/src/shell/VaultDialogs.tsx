@@ -1,4 +1,5 @@
 import { type FormEvent, useEffect, useId, useState } from 'react';
+import { MIN_EXPORT_PASSPHRASE } from '../../../shared/types';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/controls';
 import { Dialog, DialogActions } from '../components/ui/dialog';
@@ -8,8 +9,6 @@ import { call, errorMessage } from '../ipc';
 import { useStore } from '../lib/store';
 import { loadSession } from '../state/session';
 import { setVaultDialog, ui } from '../state/ui';
-
-const MIN_PASSPHRASE = 8;
 
 export function VaultDialogs() {
   const dialog = useStore(ui, (state) => state.vaultDialog);
@@ -54,7 +53,7 @@ function ExportForm() {
     );
   }, []);
 
-  const tooShort = passphrase.length < MIN_PASSPHRASE;
+  const tooShort = [...passphrase].length < MIN_EXPORT_PASSPHRASE;
   const mismatch = confirm !== passphrase;
 
   const submit = async (event: FormEvent) => {
@@ -88,7 +87,7 @@ function ExportForm() {
       <Labelled
         label="Passphrase"
         id={`${id}-p`}
-        error={submitted && tooShort ? `Use at least ${MIN_PASSPHRASE} characters.` : undefined}
+        error={submitted && tooShort ? `Use at least ${MIN_EXPORT_PASSPHRASE} characters.` : undefined}
       >
         <Input
           id={`${id}-p`}

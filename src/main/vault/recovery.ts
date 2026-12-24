@@ -150,6 +150,11 @@ function keyFileOf(slot: RecoverySlot, wrap: Wrap): KeyFileV2 {
   };
 }
 
+/** Drops that record, so no vault.recovery is trusted. */
+export function forgetSlot(db: VaultDatabase): void {
+  db.prepare('DELETE FROM meta WHERE key = ?').run(SLOT_META);
+}
+
 /** Records in the vault the slot made for it; a slot that does not match the record is never wrapped to. */
 function recordSlot(db: VaultDatabase, slot: RecoverySlot): void {
   db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run(
@@ -503,7 +508,7 @@ export class Recovery {
       return false;
     }
     await this.options.vault.rotate((copy) => {
-      copy.prepare('DELETE FROM meta WHERE key = ?').run(SLOT_META);
+      forgetSlot(copy);
       return null;
     });
     return true;

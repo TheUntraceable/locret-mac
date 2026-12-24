@@ -100,7 +100,9 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   scrypt (recorded, bounded before any work) + AES-256-GCM with the header as associated data, and the snapshot's
   SHA-256 in that header. The snapshot is `VACUUM INTO` (ciphertext under the same key, WAL included, never decrypted);
   never a raw copy of `vault.db` (misses the WAL) or the backup API. Paths come only from main's dialogs; passphrases
-  are never logged or kept. Import checks the whole file and re-wraps to this Mac before touching the vault, replaces
+  are never logged or kept. Import checks the whole file, re-encrypts the staged copy under a
+  new master key (so the export and its passphrase, or shares of the vault it came from, open nothing written later)
+  and wraps that to this Mac before touching the vault, replaces
   it only through the lock path and `replacementSteps` (renaming `vault.key.new` is the commit; startup's
   `finishInterruptedImport` settles a crash), and keeps no copy of the old vault.
 - Key file (`vault/wrap.ts`): version 2 needs both enclave keys, P-256 (ECDH with an ephemeral key) and ML-KEM-1024

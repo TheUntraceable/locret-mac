@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 export function ensurePrivateDir(dir: string): void {
@@ -7,11 +7,20 @@ export function ensurePrivateDir(dir: string): void {
   chmodSync(dir, 0o700);
 }
 
-/** Atomic replace with owner-only permissions; readers never see a half-written file. */
+/**
+ * Atomic replace with owner-only permissions; readers never see a half-written file, and nor does a Mac that
+ * loses power: the contents reach the disk before the name does.
+ */
 export function writePrivateFile(path: string, data: string): void {
   const temp = join(dirname(path), `.${process.pid}.${Date.now()}.tmp`);
   try {
-    writeFileSync(temp, data, { mode: 0o600, flag: 'wx' });
+    const fd = openSync(temp, 'wx', 0o600);
+    try {
+      writeFileSync(fd, data);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
     renameSync(temp, path);
   } catch (error) {
     rmSync(temp, { force: true });

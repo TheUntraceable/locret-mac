@@ -8,6 +8,7 @@ import type { RecoveryDraft, VaultReplaced } from '../../shared/types';
 import { AppError } from '../errors';
 import { chatHarness } from '../test/chat-harness';
 import { tempDirs } from '../test/helpers';
+import { openVaultDatabase } from './database';
 import type { AuthReason, KeyAgreementProvider } from './key-provider';
 import { decodeSlot, deriveRecoveryKeys, encodeSlot, Recovery, readSlot } from './recovery';
 import { readSealKey } from './seal';
@@ -661,6 +662,28 @@ describe('keeping the slot in step', { timeout: 60_000 }, () => {
     expect(await h.call('vault:import', { passphrase: 'correct horse battery' })).toEqual({ status: 'imported' });
     expect(existsSync(h.vault.files.recovery)).toBe(false);
     expect((await h.call('vault:info')).recovery).toBeNull();
+  });
+
+  it('an imported vault has a master key of its own: the export’s, and shares from before it, do not open it', async () => {
+    const h = await chatHarness(tempDir());
+    await h.converse([[`${MARK} hello`, 'Hi.']]);
+    const draft = await makeShares(h);
+    const slotText = readFileSync(h.vault.files.recovery, 'utf8');
+    const exportedKey = h.vault.withMasterKey((key) => Buffer.from(key));
+    const file = join(tempDir(), 'vault.locretvault');
+    await exportVault(h.vault, file, 'correct horse battery');
+    h.paths.import = file;
+    await h.call('vault:import', { passphrase: 'correct horse battery' });
+    expect((await h.call('chats:list', { filter: 'recents' })).items).toHaveLength(1);
+    expect(await h.call('vault:verify')).toMatchObject({ ok: true });
+    h.vault.lock();
+    expect(() => openVaultDatabase(h.vault.files.database, exportedKey, { create: false })).toThrow();
+
+    writeFileSync(h.vault.files.recovery, slotText);
+    copyFileSync(await foreignKeyFile(), h.vault.files.keyFile);
+    expect((await h.refused('recovery:recover', { shares: texts(draft, [1, 2]) })).message).toMatch(
+      /doesn’t open this vault’s database/,
+    );
   });
 });
 
