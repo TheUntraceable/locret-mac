@@ -1,6 +1,7 @@
 // Loads the production renderer (out/renderer, built first) from app://locret with its strict CSP
 // untouched, renders a chat with KaTeX, a table, lowlight code and Base UI popups, and fails if the
-// policy refused anything or if KaTeX's inline styles did not apply. Writes a PNG of what it saw.
+// policy refused anything, KaTeX's inline styles did not apply or the highlighting worker did not
+// run. Writes a PNG of what it saw.
 //
 //   bun run build && node_modules/.bin/electron scripts/csp-check/main.mjs [out.png]
 import { writeFileSync } from 'node:fs';
@@ -52,6 +53,10 @@ async function run() {
     if (Date.now() > deadline) throw new Error('the chat with maths never rendered');
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
+  while (!(await js(`document.querySelectorAll('.typeset-code').length === 2`))) {
+    if (Date.now() > deadline) throw new Error('the code never rendered');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
   // Base UI positions popups with inline styles: open a menu and a tooltip to exercise them.
   await js(`document.querySelector('[aria-label^="Model:"]').click()`);
   await new Promise((resolve) => setTimeout(resolve, 600));
@@ -59,7 +64,9 @@ async function run() {
   const report = await js(`(() => {
     const strut = document.querySelector('.katex .strut');
     const positioner = document.querySelector('[role=menu]')?.parentElement;
-    const keyword = document.querySelector('.hljs-keyword');
+    const [keyword, inLongCode] = [...document.querySelectorAll('.typeset-code')].map((code) =>
+      code.querySelector('.hljs-keyword'),
+    );
     return {
       csp: document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content,
       katexInlineStyle: strut?.getAttribute('style') ?? null,
@@ -68,6 +75,7 @@ async function run() {
       katexFont: getComputedStyle(document.querySelector('.katex')).fontFamily,
       katexFontLoaded: [...document.fonts].some((f) => f.family.includes('KaTeX') && f.status === 'loaded'),
       highlighted: keyword ? getComputedStyle(keyword).fontWeight : null,
+      longCodeHighlighted: Boolean(inLongCode),
       menuPositioned: positioner ? getComputedStyle(positioner).position + ' ' + positioner.style.transform + positioner.style.left : null,
       styleElements: document.querySelectorAll('style').length,
     };
@@ -78,6 +86,7 @@ async function run() {
   if (!report.katexStyleApplied) problems.push('KaTeX inline styles did not apply');
   if (!report.katexFontLoaded) problems.push('no KaTeX font loaded');
   if (report.highlighted !== '600') problems.push('code was not highlighted');
+  if (!report.longCodeHighlighted) problems.push('long code was not highlighted: the worker did not run');
   if (!report.menuPositioned) problems.push('the Base UI menu did not open');
   if (problems.length > 0) {
     fail(new Error(`\n  ${problems.join('\n  ')}`));

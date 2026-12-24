@@ -534,6 +534,29 @@ export const scenarios = [
     },
   },
   {
+    name: 'web-search',
+    steps: async (page) => {
+      await page.key('n', ['meta']);
+      await page.click('main [aria-label="Chat settings"]');
+      await page.click('[aria-label="Web search"]');
+      await page.shot('setting');
+      await page.key('Escape');
+      await page.shot('on');
+      await page.click('main textarea');
+      // As long as a query may be, with a word too long for a line.
+      await page.type(`${'which trains still run through the tunnel in the evening '.repeat(6)}${'x'.repeat(64)}`);
+      await page.key('Enter');
+      await page.waitFor(`document.body.innerText.includes('Searched the web for')`);
+      await page.wait(1200);
+      await page.shot('query');
+      await page.click({ text: 'Searched the web for', selector: 'main button', prefix: true });
+      await page.wait(300);
+      await page.shot('pages');
+      await page.click({ text: 'example.net', selector: 'a', prefix: true });
+      await page.wait(300);
+    },
+  },
+  {
     name: 'long-chat-older',
     steps: async (page) => {
       await openChat('Planning the garden rebuild')(page);

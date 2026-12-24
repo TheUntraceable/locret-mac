@@ -2,7 +2,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, test } from 'vitest';
 import { splitBlocks } from './blocks';
-import { linkKind } from './link';
+import { LinkAddress, linkHost, linkKind, siteFirst } from './link';
 import { Markdown } from './markdown';
 
 const render = (markdown: string) => renderToStaticMarkup(createElement(Markdown, { markdown }));
@@ -40,6 +40,30 @@ describe('links never navigate', () => {
     expect(linkKind('')).toBe('none');
     expect(linkKind('#fn-1')).toBe('fragment');
     expect(linkKind('https://a.b')).toBe('external');
+  });
+
+  test('says which site a link really goes to', () => {
+    const padded = `https://trusted.example${'.sign-in'.repeat(30)}@evil.example/path?q=1`;
+    expect(linkHost(padded)).toBe('evil.example');
+    expect(siteFirst(padded)).toBe('evil.example/path?q=1');
+    expect(linkHost('https://trusted.example:pass@evil.example:8443')).toBe('evil.example:8443');
+    expect(linkHost('https://trusted.example\\@evil.example')).toBe('trusted.example');
+    expect(linkHost('https://tr\u0443sted.example')).toMatch(/^xn--/);
+    expect(linkHost('HTTPS://Example.COM/')).toBe('example.com');
+    expect(siteFirst('https://example.com/')).toBe('example.com');
+    for (const href of ['mailto:someone@example.com', 'not an address', '/path', '']) {
+      expect(linkHost(href)).toBeNull();
+      expect(siteFirst(href)).toBe(href);
+    }
+  });
+
+  test('shows the site and the whole address, cut nowhere', () => {
+    const href = `https://trusted.example/${'a'.repeat(300)}@evil.example`;
+    const html = renderToStaticMarkup(createElement(LinkAddress, { href, host: linkHost(href) }));
+    expect(html).toContain('>trusted.example</div>');
+    expect(html).toContain(`>${href}</div>`);
+    expect(html).toContain('wrap-anywhere');
+    expect(html).not.toMatch(/truncate|line-clamp/);
   });
 });
 

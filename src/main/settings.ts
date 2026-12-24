@@ -55,9 +55,9 @@ export class SettingsStore {
     }
     const next: Record<string, unknown> = { ...this.#settings };
     for (const [key, value] of Object.entries(patch)) {
-      const valid = (VALIDATORS as Record<string, (value: unknown) => boolean>)[key];
-      if (!valid) throw new AppError('invalid-request', `Unknown setting ${key}`);
-      if (!valid(value)) throw new AppError('invalid-request', `Invalid value for ${key}`);
+      // `in` or a plain lookup would find what every object inherits, such as "constructor".
+      if (!Object.hasOwn(VALIDATORS, key)) throw new AppError('invalid-request', `Unknown setting ${key}`);
+      if (!VALIDATORS[key as keyof Settings](value)) throw new AppError('invalid-request', `Invalid value for ${key}`);
       next[key] = value;
     }
     this.#settings = next as unknown as Settings;
@@ -83,7 +83,7 @@ function load(path: string): Settings {
   }
   const settings: Record<string, unknown> = { ...DEFAULT_SETTINGS };
   for (const [key, valid] of Object.entries(VALIDATORS)) {
-    if (key in stored && (valid as (value: unknown) => boolean)(stored[key])) settings[key] = stored[key];
+    if (Object.hasOwn(stored, key) && (valid as (value: unknown) => boolean)(stored[key])) settings[key] = stored[key];
   }
   return settings as unknown as Settings;
 }

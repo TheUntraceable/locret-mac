@@ -104,7 +104,7 @@ function KeyStage({ arrival, waiting, failures, opening, compact }: MarkState & 
   );
 }
 
-const FACTS = ['Encrypted with AES-256', 'Key in the Secure Enclave', 'Chats never leave this Mac'];
+const FACTS = ['Encrypted with AES-256', 'Key in the Secure Enclave', 'Chats stored only on this Mac'];
 
 export function AuthLayout({
   title,

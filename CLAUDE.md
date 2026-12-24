@@ -25,7 +25,8 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
 - `src/main/runtime` — `ModelRuntime` (`types.ts`) and its llama-server implementation: one chat server, one embedding
   server started on first use. Generation code programs against `ModelRuntime`, never against llama-server directly
 - `src/main/chat` — chat and project storage (`store.ts`), the reply loop (`generation.ts`, one reply at a time), prompt assembly
-  and context fitting (`prompt.ts`, the one place that decides what the model sees), attachment sniffing and limits
+  and context fitting (`prompt.ts`, the one place that decides what the model sees; `untrusted.ts` disarms the control
+  tokens and fence tags in text from outside the conversation), attachment sniffing and limits
   (`attachments.ts`), PDF text (`pdf.ts`, over a process of its own: `pdf-process.ts` starts it, `pdf-worker.ts`
   is what runs there), the image and audio helpers' callers (`image-helper.ts`,
   `audio-helper.ts`, both over `helper-process.ts`), the incognito chat (`incognito.ts`), sealed chats
@@ -33,8 +34,9 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
 - `src/main/search` — chunking and Markdown-to-text (`text.ts`), the keyword (FTS5) and vector index with its
   background embedding loop, hybrid search and recall selection (`search-index.ts`), in-memory vectors
   (`vectors.ts`), saved memories and the `save_memory` tool (`memories.ts`); `handlers.ts` registers their IPC
-- `src/main/web` — web search for chats that turned it on: the `web_search` tool and its limits (`tool.ts`), the
-  Exa client behind `SearchWeb` (`exa.ts`). What the model reads of the results is built in `chat/prompt.ts`
+- `src/main/web` — web search for chats that turned it on: the `web_search` tool and its limits (`tool.ts`), what a
+  query may not say (`query-guard.ts`, over the everyday words in `common-words.ts`), the Exa client behind
+  `SearchWeb` (`exa.ts`). What the model reads of the results is built in `chat/prompt.ts`
 - `src/main/speech` — replies read aloud in the owner's voice: their recordings (`voices.ts`), Markdown to what is
   said (`spoken-text.ts`, `numbers.ts`), one reply at a time (`speaker.ts`), lines the model rushed slowed to the
   owner's own pace (`pace.ts`), the helper's caller
@@ -140,8 +142,10 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   `foreign_key_check`. The page layout it assumes is SQLCipher 4's; tests fail if the library's changes.
 - Network: only huggingface.co, only from main, only for downloads the user asked for and a sign-in the user
   started; and `https://mcp.exa.ai/mcp`, only as the Web search rule below allows. No telemetry, update checks,
-  remote fonts or assets. The renderer session cancels every request that is not `app://locret` (or Vite in dev); keep it
-  that way. Every request and every redirect hop goes through `openUrl` with `HUGGING_FACE_ONLY` (HTTPS, default port,
+  remote fonts or assets. The renderer session cancels every request that is not `app://locret` (or Vite in dev), and
+  every download. WebRTC and DNS prefetch pass that check by, so production also resolves no names in Chromium
+  (`refuseNameLookups`; main's requests use Node, never Electron's `net`, for the network) and the window's WebRTC
+  policy is `disable_non_proxied_udp`: each stops what the other lets through. Keep it that way. Every request and every redirect hop goes through `openUrl` with `HUGGING_FACE_ONLY` (HTTPS, default port,
   `huggingface.co`/`hf.co` and their subdomains); never `fetch` or `https` directly. Downloads are pinned to the commit
   hash and must match Hugging Face's published SHA-256 before they are installed.
 - Hugging Face sign-in (`models/hf-auth.ts`, opt-in): OAuth device flow (RFC 8628) as a public client Locret
@@ -163,18 +167,23 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   chat with the setting on and a model that calls tools, and `exaSearch` has no other caller. Only the query the
   model wrote leaves (collapsed to one line, at most 400 characters, at most 3 a reply), as one keyless JSON-RPC
   POST through `openUrl` with `EXA_SEARCH_ONLY` (that exact URL: no other host, path, port or query string),
-  forced to IPv4, with no key, session, cookie, chat id or model name. Its row in `web_searches` is written before
-  it is sent and shown in the reply at once, so every query that left is on record; a lock while it is out writes
-  nothing more. Only titles and URLs of the results are stored; page text is in the prompt for that reply alone,
-  inside the `<web_results>` fence built in `prompt.ts` (fence tags neutralised, never the system text), cut to
+  forced to IPv4, with no key, session, cookie, chat id or model name. Before it is recorded or sent, `queryRefusal`
+  refuses an address, an operator such as `site:`, encoded text, and any telling word or number found in the memories,
+  instructions, recalled snippets or attached files unless the latest message says it or this chat has already sent it;
+  once pages or files are in the prompt, words from earlier turns too. The model is told why; nothing is recorded or
+  shown, since nothing left. It is a net, not a wall: a paraphrase gets through. A query's row in `web_searches` is
+  written before it is sent and shown in the reply at once, whole (characters that would not show are taken out first),
+  so every query that left is on record; a lock while it is out writes nothing more. Only titles and URLs of the
+  results are stored; page text is in the prompt for that reply alone, inside the `<web_results>` fence built in
+  `prompt.ts` (through `untrusted`, never the system text), cut to
   the room `buildPrompt` set aside. Never add a tool that fetches a URL, and never send a URL the model or a page
   wrote anywhere: it would let page text leak chat text to any server. Result URLs are shown and copied, never
-  opened; the renderer still has no channel that takes a URL. With the setting off every prompt is byte-identical
+  opened, and every link shows its real host apart from the whole address, neither cut short; the renderer still has no channel that takes a URL. With the setting off every prompt is byte-identical
   to what it was before web search.
 - llama-server: listens only on a UNIX socket in `<data>/run` (0700), or when that path is too long for one, in a new
   0700 folder in the user's temp directory (`socketDirectory`), never on a port; per-process API key passed through fd 3, never argv, env or a file. Spawned with an empty env
   (it honours `LLAMA_ARG_*`, which could enable log files or slot saving) and `--no-webui --offline --no-slots
-  --cache-ram 0`; never add `--slot-save-path`, `--log-file`, `--log-prompts-dir`, `--webui`, `--tools`, `--connect`,
+  --cache-ram 0`; never add `--chat-input-special`, `--slot-save-path`, `--log-file`, `--log-prompts-dir`, `--webui`, `--tools`, `--connect`,
   `--media-path` or http(s) image URLs (images go as data: URLs). Its output is kept only until the model is ready and
   then dropped, so nothing captured can hold conversation text.
 - llama-server's process is `native/locret-server`: one process, not a supervisor and a child, so nothing is left to
@@ -240,9 +249,15 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   R, the recovery private keys, the master key and the seal secret never cross. The renderer drops the words when
   the dialog closes and never offers to copy or print them.
 - Recalled text is data: only the user's own messages from other chats, inside the `<recalled_context>` fence in
-  the user turn it was found for (never the system text), with fence tags in it neutralised, replayed unchanged.
+  the user turn it was found for (never the system text), replayed unchanged.
+- Everything the model reads from outside the conversation (web results, recalled snippets and chat titles, attached
+  files' text and names) goes through `untrusted` (`chat/untrusted.ts`), which breaks chat-template control tokens and
+  the prompt's fence tags, spaced or disguised. The chat server also runs with `--no-chat-input-special`; that alone is
+  not enough, since vocabularies list `<think>` and `<tool_call>` as ordinary words. `countTokens` asks
+  `/v1/chat/completions/input_tokens`, which counts as the request does; never tokenize the applied template.
 - Model-saved memories go through `MemoryStore.saveFromTool`: credentials and long numbers are refused, and so is
-  anything the user did not say in that message. Search queries reach FTS5 only as quoted prefix terms.
+  anything the user did not say in that message (nearly every distinct word of the fact, and every name and number, must
+  be in it). A reply that has read web pages saves nothing. Search queries reach FTS5 only as quoted prefix terms.
 - Attachments: kind is decided by sniffing the bytes, never the name or declared type. They live only in the
   `attachments` table; no temp files, so no shelling out to converters that need them (`sips`). Images go to the
   model only in formats sniffed and tested to decode (PNG, JPEG, GIF, WebP, BMP); llama-server drops large HEIC/AVIF
@@ -308,5 +323,13 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
 - Entitlements (`scripts/entitlements.mjs`): only Locret and its Electron helpers hold JIT and the microphone.
   llama-server and locret-voice hold `disable-library-validation` alone (their dylibs, while signing is ad hoc), the
   key, image, audio and island helpers nothing. All keep the hardened runtime, and no binary may carry a build path.
+- A packaged app exits at once if any argument starts with `-` (`launch.ts`), whatever it is: Chromium's switches can
+  open a debugging port or run another program in place of its own. Only what macOS itself passes is let through
+  (`-psn_…`, `-NS…`, `-Apple…`). Never add a command-line option.
+- Typesetting a reply is bounded, because some Markdown and code takes time in the square of its length and the last
+  chat opens again on unlock (`src/renderer/src/typeset`). A block whose estimated cost (`cost.ts`) is over the limit,
+  or that comes after the text has used up its time, is shown as it was written; the estimate may only ever be too
+  high. Code over 2,000 characters is highlighted in a worker that is ended after a second. `plainText` takes long
+  lines in pieces for the same reason.
 - Renderer stays `contextIsolation`, `sandbox`, no `nodeIntegration`, strict CSP in `src/renderer/index.html`,
   navigation and `window.open` denied.

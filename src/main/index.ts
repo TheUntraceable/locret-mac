@@ -21,6 +21,7 @@ import { registerCoreHandlers } from './core-handlers';
 import { IpcRouter } from './ipc';
 import { launchIslandAgent } from './island/agent';
 import { Island } from './island/coordinator';
+import { refusesArguments } from './launch';
 import { installMenu, popupOn } from './menu';
 import { embeddingModelStatus, freeDiskBytes, registerModelHandlers } from './model-handlers';
 import { DownloadManager } from './models/downloads';
@@ -51,6 +52,7 @@ import {
   createMainWindow,
   isMainFrameOf,
   prepareRendererSession,
+  refuseNameLookups,
   registerAppScheme,
   resetRenderer,
   setTranslucent,
@@ -62,6 +64,7 @@ const dataDir = dataDirectory();
 app.setPath('userData', dataDir);
 app.setPath('sessionData', join(dataDir, 'Session'));
 registerAppScheme();
+refuseNameLookups();
 app.enableSandbox();
 
 async function keyProvider(): Promise<KeyAgreementProvider> {
@@ -303,11 +306,8 @@ async function start(): Promise<void> {
   });
 }
 
-// Someone at the keyboard could relaunch the app with a debugging port and read chats once the owner
-// unlocks. The fuses already refuse Node's inspector; Chromium's remote debugging is refused here.
-const debuggable = ['remote-debugging-port', 'remote-debugging-pipe'].some((name) => app.commandLine.hasSwitch(name));
-
-if (app.isPackaged && debuggable) {
+// The fuses already refuse Node's own switches; Chromium's are refused here.
+if (app.isPackaged && refusesArguments(process.argv.slice(1))) {
   app.exit(1);
 } else if (app.requestSingleInstanceLock()) {
   start().catch((error: unknown) => {

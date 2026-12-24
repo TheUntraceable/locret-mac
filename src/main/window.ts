@@ -32,6 +32,15 @@ export function registerAppScheme(): void {
   protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true } }]);
 }
 
+/**
+ * WebRTC and `dns-prefetch` reach the network without going through `onBeforeRequest` or the CSP, and looking a
+ * name up is enough to carry text out. The renderer needs no names; main's own requests use Node, which
+ * Chromium's rules do not touch. Dev has to find Vite. Must run before the app is ready.
+ */
+export function refuseNameLookups(): void {
+  if (!import.meta.env.DEV) app.commandLine.appendSwitch('host-resolver-rules', 'MAP * ~NOTFOUND');
+}
+
 /** `unlocked` says whether the vault is open now: nothing is recorded behind the lock screen. */
 export function prepareRendererSession(unlocked: () => boolean): Session {
   const ses = session.fromPartition(PARTITION);
@@ -79,6 +88,9 @@ export function prepareRendererSession(unlocked: () => boolean): Session {
     callback({ cancel: !allowed });
   });
 
+  // Nothing in the app is saved by a download; main writes files, through its own dialogs.
+  ses.on('will-download', (event) => event.preventDefault());
+
   ses.protocol.handle('app', (request) => {
     const url = new URL(request.url);
     const systemFont = isAppUrl(url) ? SYSTEM_FONTS.get(url.pathname) : undefined;
@@ -120,6 +132,8 @@ export function createMainWindow(ses: Session): BrowserWindow {
   window.once('ready-to-show', () => window.show());
 
   const contents = window.webContents;
+  // WebRTC's other half: the resolver rules stop names and TCP, but not UDP to a bare address, which this does.
+  contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
   contents.on('will-navigate', (event) => event.preventDefault());
   contents.on('will-redirect', (event) => event.preventDefault());
   contents.on('will-attach-webview', (event) => event.preventDefault());

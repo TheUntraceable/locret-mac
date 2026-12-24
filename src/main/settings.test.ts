@@ -1,4 +1,4 @@
-import { statSync, writeFileSync } from 'node:fs';
+import { existsSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_SETTINGS, SettingsStore } from './settings';
@@ -23,6 +23,16 @@ describe('settings', () => {
       const store = new SettingsStore(path);
       expect(() => store.update(patch)).toThrow();
       expect(store.get()).toEqual(DEFAULT_SETTINGS);
+    },
+  );
+
+  it.each(['constructor', 'toString', 'valueOf', 'hasOwnProperty', '__proto__'])(
+    'does not know %s, which every object has, as a setting',
+    (key) => {
+      const path = join(tempDir(), 'settings.json');
+      const store = new SettingsStore(path);
+      expect(() => store.update(JSON.parse(`{"${key}":"text"}`))).toThrow(`Unknown setting ${key}`);
+      expect(existsSync(path)).toBe(false);
     },
   );
 

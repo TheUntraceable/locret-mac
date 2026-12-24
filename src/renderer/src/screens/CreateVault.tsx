@@ -108,7 +108,7 @@ export function CreateVault({
       body={
         keyMissing
           ? `Your chats are here, but vault.key isn’t. ${recovery ? 'Use your recovery shares, or restore' : 'Restore'} the file from a backup and reopen Locret. A new vault keeps this one in a folder of its own.`
-          : 'Everything stays on this Mac.'
+          : 'Your chats are stored only on this Mac.'
       }
       mark={mark}
       action={

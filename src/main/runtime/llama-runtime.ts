@@ -135,6 +135,8 @@ export class LlamaRuntime implements ModelRuntime {
       '--jinja',
       '--reasoning-format',
       'deepseek',
+      // A control token written in a message, a file or a web page stays text; only the template's own count.
+      '--no-chat-input-special',
     ];
     let server: LlamaServer;
     try {
@@ -331,26 +333,23 @@ export class LlamaRuntime implements ModelRuntime {
     const abort = new AbortController();
     this.#inflight.add(abort);
     try {
-      const applied = (await chat.server.json(
+      // Counted as a chat request is, not by tokenizing the applied template: there a control token written in a
+      // message could not be told from the template's own, and would count as one token where the model reads several.
+      const counted = (await chat.server.json(
         'POST',
-        '/apply-template',
+        '/v1/chat/completions/input_tokens',
         { messages: textOnly, ...(tools?.length ? { tools: tools.map(toWireTool) } : {}) },
         abort.signal,
-      )) as { prompt?: unknown };
-      if (typeof applied.prompt !== 'string')
-        throw new AppError('unavailable', 'The model server did not apply its template');
-      const tokenized = (await chat.server.json(
-        'POST',
-        '/tokenize',
-        { content: applied.prompt, add_special: false, parse_special: true },
-        abort.signal,
-      )) as { tokens?: unknown[] };
-      let tokens = (tokenized.tokens?.length ?? 0) + images * IMAGE_TOKEN_ESTIMATE;
+      )) as { input_tokens?: unknown };
+      if (typeof counted.input_tokens !== 'number') {
+        throw new AppError('unavailable', 'The model server did not count the prompt');
+      }
+      let tokens = counted.input_tokens + images * IMAGE_TOKEN_ESTIMATE;
       let exact = images === 0;
       for (const part of audio) {
-        const counted = await this.#audioTokens(chat, part, abort.signal);
-        exact &&= counted !== null;
-        tokens += counted ?? estimateAudioTokens(part);
+        const taken = await this.#audioTokens(chat, part, abort.signal);
+        exact &&= taken !== null;
+        tokens += taken ?? estimateAudioTokens(part);
       }
       return { tokens, exact };
     } finally {

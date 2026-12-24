@@ -1071,8 +1071,8 @@ function About() {
         <Fact label="Locret" value={`Version ${version}`} />
       </div>
       <p className="mt-4 text-muted text-sm leading-5">
-        No accounts, no telemetry, no cloud. Models run on this Mac, and your chats never leave it, except the searches
-        the model writes in a chat where you turn on web search.
+        No accounts, no telemetry, no cloud. Models run on this Mac, and your chats are stored only here. In a chat
+        where you turn on web search, the searches the model writes go to Exa, and can repeat words from it.
       </p>
     </>
   );

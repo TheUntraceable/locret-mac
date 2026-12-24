@@ -18,11 +18,12 @@ import type { ChatMessage, ChatStats, ModelRuntime, ToolCall, ToolDefinition } f
 import { MEMORY_BUDGET_CHARS, type MemoryStore, SAVE_MEMORY_TOOL } from '../search/memories';
 import type { SearchIndex } from '../search/search-index';
 import type { SearchWeb, WebPage } from '../web/exa';
+import { type QueryContext, queryRefusal } from '../web/query-guard';
 import { MAX_QUERY_CHARS, MAX_WEB_SEARCHES, searchQuery, WEB_SEARCH_TOOL } from '../web/tool';
 import type { IncognitoChats } from './incognito';
-import { buildPrompt, fitWebResults, type Prompt } from './prompt';
+import { buildPrompt, fitWebResults, type Prompt, type PromptInput } from './prompt';
 import type { SealedChats } from './sealed';
-import type { ChatStore, NewRecall } from './store';
+import type { ChatStore, NewRecall, PathTurn } from './store';
 
 export interface GenerationOptions {
   /** The vault's chats, and the global instructions every chat gets. */
@@ -102,10 +103,21 @@ interface Running {
   /** The last request's stats; `earlier` holds those of requests that ended in tool calls. */
   stats: ChatStats | null;
   earlier: ChatStats[];
-  /** Set when web search is offered: the most tokens a request may take with results in it, and searches sent. */
-  web: { limit: number; sent: number } | null;
+  /** Set when web search is offered. */
+  web: WebAccess | null;
   /** Web search is on for the chat, but the model cannot call tools. */
   webUnavailable: boolean;
+}
+
+interface WebAccess {
+  /** The most tokens a request may take with results in it. */
+  limit: number;
+  /** Searches this reply has sent. */
+  sent: number;
+  /** Pages have come back, so the model has read text from the web. */
+  read: boolean;
+  /** What each query is checked against before it is sent. */
+  context: QueryContext;
 }
 
 interface UserTurn {
@@ -128,6 +140,10 @@ function mayBeEmptyThink(text: string): boolean {
   const close = start.slice('<think>'.length).trimStart();
   return close.length < '</think>'.length && '</think>'.startsWith(close);
 }
+
+const NOT_SAVED_AFTER_WEB =
+  'Not saved: nothing is saved to memory in a reply that has read web pages. If the user asked you to remember ' +
+  'something, tell them to ask again in a message of its own.';
 
 const DEFAULT_REPLY_RESERVE = 4096;
 /** Room for web search results across one reply: at most this, and never over a quarter of the context. */
@@ -448,7 +464,6 @@ export class Generations {
       const webRoom = tools.includes(WEB_SEARCH_TOOL)
         ? Math.min(WEB_RESULTS_TOKENS, Math.floor(capabilities.contextLength / 4))
         : 0;
-      if (webRoom > 0) running.web = { limit: capabilities.contextLength - reserve, sent: 0 };
       const { vector, recall } = await context;
       if (this.#over(running)) return;
       // A sealed chat reads them but has no query vector: its text never reaches the embedding model.
@@ -457,17 +472,17 @@ export class Generations {
         : this.options.memories.forPrompt(Math.min(MEMORY_BUDGET_CHARS, capabilities.contextLength), (text) =>
             vector ? this.options.search.memoryRelevance(vector, text) : null,
           );
+      const input = {
+        instructions: this.options.store.instructions(),
+        manner: this.options.manner?.() ?? '',
+        project: store.chatProject(running.chatId),
+        systemPrompt: running.settings.systemPrompt,
+        memories,
+        turns,
+      };
       const build = (withRecall: NewRecall[]) =>
         buildPrompt(
-          {
-            instructions: this.options.store.instructions(),
-            manner: this.options.manner?.() ?? '',
-            project: store.chatProject(running.chatId),
-            systemPrompt: running.settings.systemPrompt,
-            memories,
-            turns,
-            recall: withRecall,
-          },
+          { ...input, recall: withRecall },
           // With the tools, as the request will carry them: the model's template writes their definitions
           // out with words of its own, a few hundred tokens that would otherwise come out of the reply's room.
           async (messages) => (await runtime.countTokens(messages, tools)).tokens,
@@ -490,6 +505,14 @@ export class Generations {
       if (this.#over(running)) return;
       running.promptTokens = prompt.tokens;
       running.omitted = prompt.omitted;
+      if (webRoom > 0) {
+        running.web = {
+          limit: capabilities.contextLength - reserve,
+          sent: 0,
+          read: false,
+          context: this.#queryContext(store, { ...input, turns: turns.slice(prompt.omitted), recall: shown }),
+        };
+      }
       if (shown.length > 0) {
         store.saveRecall(running.messageId, shown);
         const sources = store.getMessage(running.messageId).recall;
@@ -569,6 +592,32 @@ export class Generations {
       console.warn('Recall skipped:', error instanceof Error ? error.message : error);
       return { vector: null, recall: [] };
     }
+  }
+
+  /** What a web search may and may not say, from what the model is shown for this reply. */
+  #queryContext(store: ChatStore, input: PromptInput): QueryContext {
+    const { turns, project } = input;
+    const earlier = turns.slice(0, -1);
+    const files = turns.flatMap((turn) => turn.attachments);
+    const said = (role: PathTurn['role']) => earlier.filter((turn) => turn.role === role).map((turn) => turn.content);
+    return {
+      message: turns.at(-1)?.content ?? '',
+      sent: earlier.flatMap((turn) => store.webSearches(turn.id).map((search) => search.query)),
+      private: [
+        input.instructions,
+        input.manner ?? '',
+        project ? `${project.name}\n${project.instructions}` : '',
+        input.systemPrompt ?? '',
+        ...input.memories.texts,
+        ...[...input.recall, ...turns.flatMap((turn) => turn.recall)].map(
+          (excerpt) => `${excerpt.chatTitle}\n${excerpt.snippet}`,
+        ),
+        ...files.map((file) => `${file.name}\n${file.text ?? ''}`),
+      ],
+      typed: said('user'),
+      replies: said('assistant'),
+      steerable: files.length > 0,
+    };
   }
 
   /**
@@ -662,6 +711,8 @@ export class Generations {
             : `The tools are ${names.join(' and ')}.`;
       return `There is no tool named "${call.name}". ${offered}`;
     }
+    // Whatever the user said, the page's words are now among those the model could be passing off as theirs.
+    if (web?.read) return NOT_SAVED_AFTER_WEB;
     const outcome = this.options.memories.saveFromTool(
       call.arguments,
       { chatId: running.chatId, messageId: running.messageId },
@@ -679,13 +730,13 @@ export class Generations {
   }
 
   /**
-   * Records the query, then sends it: the row is written before anything leaves, so what was sent is on record
+   * Checks the query, records it, then sends it: the row is written before anything leaves, so what was sent is on record
    * even if the vault locks before the answer, after which nothing more is written. The pages are cut to the
    * room set aside when the prompt was built; only their titles and URLs are stored.
    */
   async #webSearch(
     running: Running,
-    web: NonNullable<Running['web']>,
+    web: WebAccess,
     call: ToolCall,
     tools: ToolDefinition[],
     history: ChatMessage[],
@@ -696,7 +747,10 @@ export class Generations {
     if (web.sent >= MAX_WEB_SEARCHES) {
       return `Not run: at most ${MAX_WEB_SEARCHES} web searches per reply. Answer now with what you have.`;
     }
+    const refusal = queryRefusal(query, web.context);
+    if (refusal !== null) return refusal;
     web.sent++;
+    web.context.sent.push(query);
     const searchId = store.addWebSearch(running.chatId, running.messageId, query);
     this.#emitWebSearch(running, searchId);
     let pages: WebPage[];
@@ -714,6 +768,10 @@ export class Generations {
       return `The web search failed: ${reason} Answer with what you know, and tell the user the search did not work.`;
     }
     if (this.#over(running)) return '';
+    if (pages.length > 0) {
+      web.read = true;
+      web.context.steerable = true;
+    }
     store.finishWebSearch(searchId, { results: pages.map(({ title, url }) => ({ title, url })), error: null });
     this.#emitWebSearch(running, searchId);
     const { runtime } = this.options;

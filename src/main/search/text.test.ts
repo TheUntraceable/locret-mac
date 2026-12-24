@@ -56,6 +56,20 @@ describe('plain text', () => {
       ].join('\n'),
     );
   });
+
+  it.each(['*a_ ', '__a ', '![', '[a](', '~~a ', '<a ', '|   '])('is not held up by a long line of %j', (unit) => {
+    // Three to nine seconds each, before long lines were taken in pieces.
+    const started = performance.now();
+    plainText(unit.repeat(100_000 / unit.length));
+    plainText(`${' '.repeat(100_000)}a`);
+    expect(performance.now() - started).toBeLessThan(1_500);
+  });
+
+  it('loses nothing where it cuts a long line', () => {
+    const words = Array.from({ length: 3_000 }, (_, index) => `word${index}`);
+    expect(plainText(words.map((word) => `**${word}**`).join(' '))).toBe(words.join(' '));
+    expect(plainText('字'.repeat(10_000))).toBe('字'.repeat(10_000));
+  });
 });
 
 describe('chunking', () => {

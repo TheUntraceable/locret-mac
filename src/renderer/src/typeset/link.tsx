@@ -12,6 +12,20 @@ export function linkKind(href: string | undefined): LinkKind {
   return href.startsWith('#') ? 'fragment' : 'external';
 }
 
+/**
+ * The site a link really goes to, as a browser reads it: whatever is before an @ is only a user name, and a name
+ * in look-alike letters comes out in its xn-- form. Null where there is none, as in a mail address.
+ */
+export function linkHost(href: string): string | null {
+  return URL.parse(href)?.host || null;
+}
+
+/** An address with its site first, so cutting its end off cannot make it look like another. */
+export function siteFirst(href: string): string {
+  const url = URL.parse(href);
+  return url?.host ? `${url.host}${url.pathname === '/' ? '' : url.pathname}${url.search}` : href;
+}
+
 type AnchorProps = AnchorHTMLAttributes<HTMLAnchorElement>;
 
 // Main blocks every navigation, and Locret opens no web pages, so a link in a reply never goes
@@ -37,7 +51,17 @@ export function TypesetLink({ href, children, ...props }: AnchorProps) {
   );
 }
 
+export function LinkAddress({ href, host }: { href: string; host: string | null }) {
+  return (
+    <div className="selectable wrap-anywhere max-h-48 min-w-0 flex-1 overflow-y-auto py-1 font-sans text-sm">
+      {host && <div className="font-medium text-fg">{host}</div>}
+      <div className="text-muted">{href}</div>
+    </div>
+  );
+}
+
 function ExternalLink({ href, children, ...props }: AnchorProps & { href: string }) {
+  const host = linkHost(href);
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     await copyText(href);
@@ -55,11 +79,10 @@ function ExternalLink({ href, children, ...props }: AnchorProps & { href: string
       <Popover.Portal>
         <Popover.Positioner side="top" align="start" sideOffset={6} collisionPadding={12} className="z-40">
           <Popover.Popup
-            className={`${POPUP_CLASS} flex max-w-[min(440px,calc(100vw-32px))] items-center gap-1 py-1 pr-1 pl-3`}
+            className={`${POPUP_CLASS} flex max-w-[min(440px,calc(100vw-32px))] items-start gap-2 py-1 pr-1 pl-3`}
           >
-            <span className="selectable min-w-0 flex-1 truncate font-sans text-muted text-sm" title={href}>
-              {href}
-            </span>
+            {/* Both in full: an address cut short can pass for another site's. */}
+            <LinkAddress href={href} host={host} />
             <button
               type="button"
               onClick={() => void copy()}

@@ -1,10 +1,11 @@
 import 'katex/dist/katex.min.css';
 import './typeset.css';
-import { memo, useId, useMemo } from 'react';
+import { memo, useId, useMemo, useState } from 'react';
 import ReactMarkdown, { type Components, type Options } from 'react-markdown';
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
 import { splitBlocks } from './blocks';
 import { CodeBlock } from './code';
+import { affordable, MathsBudget } from './cost';
 import { TypesetLink } from './link';
 import { katexOptions, prepareMath, remarkPluginsFor } from './math';
 import { rehypeKatex } from './rehype-katex';
@@ -107,7 +108,7 @@ function rehypeUntrusted(idPrefix: string) {
   return () => (tree: HastNode) => walk(tree, false);
 }
 
-function typeset(markdown: string, idPrefix: string) {
+function typeset(markdown: string, idPrefix: string, affordsMaths: (length: number) => boolean) {
   try {
     // react-markdown's Markdown is a plain function with no hooks. Called here rather than
     // rendered, a failure inside its parser (thousands of nested quotes overflow the stack) falls
@@ -116,7 +117,11 @@ function typeset(markdown: string, idPrefix: string) {
       children: prepareMath(markdown),
       remarkPlugins: remarkPluginsFor(markdown),
       // Sanitising comes first: KaTeX's markup, inline styles and all, is trusted and added after.
-      rehypePlugins: [[rehypeSanitize, sanitizeSchema], rehypeUntrusted(idPrefix), rehypeKatex(katexOptions)],
+      rehypePlugins: [
+        [rehypeSanitize, sanitizeSchema],
+        rehypeUntrusted(idPrefix),
+        rehypeKatex(katexOptions, affordsMaths),
+      ],
       remarkRehypeOptions: { clobberPrefix: idPrefix, handlers: remarkRehypeHandlers },
       components,
     });
@@ -128,19 +133,31 @@ function typeset(markdown: string, idPrefix: string) {
 // Each block is its own memoised fragment, so while a reply streams only the block being written is
 // parsed and typeset again; finished blocks are never touched. Fragments keep every block a direct
 // child of .typeset, so the spacing rules between blocks still apply.
-const TypesetBlock = memo(function TypesetBlock({ text, idPrefix }: { text: string; idPrefix: string }) {
-  return typeset(text, idPrefix);
+const TypesetBlock = memo(function TypesetBlock(props: {
+  start: number;
+  text: string;
+  idPrefix: string;
+  maths: MathsBudget;
+}) {
+  return typeset(props.text, props.idPrefix, props.maths.forBlock(props.start));
 });
 
 /** Font family, size, line height and colour come from the container. */
 export const Markdown = memo(function Markdown({ markdown }: { markdown: string }) {
   const idPrefix = `${useId().replace(/[^\w-]/g, '')}-`;
-  const blocks = useMemo(() => splitBlocks(markdown), [markdown]);
+  const blocks = useMemo(() => affordable(splitBlocks(markdown), markdown), [markdown]);
+  const [maths] = useState(() => new MathsBudget());
   return (
     <div className="typeset">
-      {blocks.map((block) => (
-        <TypesetBlock key={block.start} text={block.text} idPrefix={idPrefix} />
-      ))}
+      {blocks.map(({ start, text, plain }) =>
+        plain ? (
+          <div key={start} className="typeset-plain">
+            {text}
+          </div>
+        ) : (
+          <TypesetBlock key={start} start={start} text={text} idPrefix={idPrefix} maths={maths} />
+        ),
+      )}
     </div>
   );
 });
