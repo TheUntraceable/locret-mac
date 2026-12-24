@@ -21,6 +21,7 @@ import {
   stereo,
   svf,
 } from './dsp.mjs';
+import { addFoley } from './foley.mjs';
 import { master } from './master.mjs';
 import {
   bassNote,
@@ -143,9 +144,16 @@ const TRACKS = {
   outro: 'outro',
 };
 
+// Nothing but beat, bass, chords and melody: these are left out whole when the film goes without music.
+const MUSIC_TRACKS = new Set(['drums', 'sub', 'bass', 'pad', 'lead', 'texture']);
+
 const DUCK = { build: 0.35, sub: 0.8, bass: 0.5, pad: 0.45, texture: 0.35, lead: 0.12 };
 
-export function render(sheet) {
+/**
+ * The film's sound. Without `music` only its effects are left, none of them on notes or on the beat, and the
+ * scenes the music carried get the sounds of what is done in them.
+ */
+export function render(sheet, { music = true } = {}) {
   const { at, until } = cueLookup(sheet);
   const beat = 60 / sheet.bpm;
   const bar = 4 * beat;
@@ -154,9 +162,19 @@ export function render(sheet) {
   const sends = Object.fromEntries(Object.keys(BUSES).map((name) => [name, stereo(n)]));
   const kicks = [];
   const add = (name, sig, t, { gain = 0, pan = 0, send = 0 } = {}) => {
+    if (!music && MUSIC_TRACKS.has(name)) return;
     place(tracks[name], sig, t, db(gain), pan);
     if (send) place(sends[TRACKS[name]], sig, t, db(gain) * send, pan);
   };
+  // A note, chord or beat on a track that also carries effects.
+  const addNote = (...args) => {
+    if (music) add(...args);
+  };
+  // Blocks and grains are tuned to the music; without it they are knocks and ticks of no particular pitch.
+  const loose = seeded('loose');
+  const blockHz = (midi) => (music ? midiHz(midi) : between(loose, 150, 230));
+  const tickOf = (rng, hz, dur) =>
+    music ? grainTone(rng, hz, dur) : grainNoise(loose, between(loose, 1800, 5200), dur);
   const monoBus = () => new Float32Array(n);
   const addMono = (buf, sig, t, gain = 0) => {
     const s = secs(t);
@@ -198,7 +216,7 @@ export function render(sheet) {
       ];
       for (const [m, det, g] of voices) {
         const v = saw(len, midiHz(m) * (1 + det), rng());
-        for (let i = 0; i < len; i++) a[i] += v[i] * g;
+        if (music) for (let i = 0; i < len; i++) a[i] += v[i] * g;
       }
       svf(a, (i) => 170 + 60 * Math.sin(0.7 * (i / SR) + d) + 110 * lean(i / SR));
       for (let i = 0; i < len; i++)
@@ -207,7 +225,7 @@ export function render(sheet) {
     for (let i = 0; i < len; i++) {
       const t = i / SR;
       const floor = 1 - held(t);
-      const sub = Math.sin(TAU * midiHz(29) * t) * 0.6 * floor;
+      const sub = music ? Math.sin(TAU * midiHz(29) * t) * 0.6 * floor : 0;
       const env = Math.sin((Math.PI / 2) * ramp(t, 0, 0.7)) ** 2;
       out.l[i] = (out.l[i] * (0.3 + 0.7 * floor) + sub) * env;
       out.r[i] = (out.r[i] * (0.3 + 0.7 * floor) + sub) * env;
@@ -232,8 +250,8 @@ export function render(sheet) {
     const t = at('touch');
     const thud = filter(kick(rng, { vel: 0.6, decay: 0.09, punch: 0.2 }), biquad('lowpass', 260, 0.7));
     add('print', thud, t, { gain: -9 });
-    add('print', bell(rng, 72, { vel: 0.8, decay: 1, bright: 0.8 }), t, { gain: -15, pan: -0.12, send: 0.5 });
-    add('print', bell(rng, 77, { vel: 0.9, decay: 1.4, bright: 0.8 }), t + beat / 2, {
+    addNote('print', bell(rng, 72, { vel: 0.8, decay: 1, bright: 0.8 }), t, { gain: -15, pan: -0.12, send: 0.5 });
+    addNote('print', bell(rng, 77, { vel: 0.9, decay: 1.4, bright: 0.8 }), t + beat / 2, {
       gain: -15,
       pan: 0.12,
       send: 0.5,
@@ -340,7 +358,7 @@ export function render(sheet) {
 
     // The key built from the bottom up out of the storm: single blocks, then a run, climbing to C6.
     for (const [t, midi, vel] of blockRun(rng, at('build'), slam - 0.012, 6)) {
-      add('intro', block(rng, midiHz(midi), { vel }), t, { gain: -13, pan: between(rng, -0.2, 0.2), send: 0.12 });
+      add('intro', block(rng, blockHz(midi), { vel }), t, { gain: -13, pan: between(rng, -0.2, 0.2), send: 0.12 });
     }
 
     // From the middle of the build, a low swell leaning into the clunk, pressing on each beat.
@@ -353,7 +371,7 @@ export function render(sheet) {
       const u = i / lean.length;
       const sinceBeat = (t - drop + 100 * beat) % beat;
       ph += (TAU * midiHz(29) * (1 + 0.5 * u * u)) / SR;
-      lean[i] = (Math.sin(ph) + rumble[i] * 4) * u ** 2 * (0.7 + 0.3 * Math.exp(-sinceBeat / 0.1));
+      lean[i] = (Math.sin(ph) + rumble[i] * 4) * u ** 2 * (0.7 + (music ? 0.3 * Math.exp(-sinceBeat / 0.1) : 0));
     }
     add('intro', fade(saturate(lean, 1.8), 0.2, 0.001), leanFrom, { gain: -9 });
     add('intro', theClunk, at('key-turn'), { gain: 0 });
@@ -374,13 +392,18 @@ export function render(sheet) {
       attack: 1.2,
       release: 0.35,
     });
-    add('intro', pad, from, { gain: -17.5, send: 0.7 });
+    addNote('intro', pad, from, { gain: -17.5, send: 0.7 });
     MOTIF.slice(0, 3).forEach(([beats, midi], k) => {
-      add('intro', bell(rng, midi + 12, { vel: 0.8, decay: k ? 1.6 : 0.9, bright: 0.45 }), first + beats * 2 * beat, {
-        gain: -20,
-        pan: [-0.6, 0.6, -0.35][k],
-        send: 0.95,
-      });
+      addNote(
+        'intro',
+        bell(rng, midi + 12, { vel: 0.8, decay: k ? 1.6 : 0.9, bright: 0.45 }),
+        first + beats * 2 * beat,
+        {
+          gain: -20,
+          pan: [-0.6, 0.6, -0.35][k],
+          send: 0.95,
+        },
+      );
     });
 
     // The key snapping round to face us: a light swish that stops on a soft, firm tick.
@@ -445,7 +468,7 @@ export function render(sheet) {
       wind[i] *= (0.3 + 0.7 * u) * r;
     }
     add('build', riser, from, { gain: -9, send: 0.3 });
-    add('build', saturate(shepard, 1.3), from, { gain: -23, send: 0.5 });
+    addNote('build', saturate(shepard, 1.3), from, { gain: -23, send: 0.5 });
     add('build', wind, from, { gain: -22, send: 0.2 });
 
     // The push itself: air rushing at the key, climbing faster and faster, which steps back for the turn's clicks
@@ -475,7 +498,7 @@ export function render(sheet) {
         attack: seg.from === buildFrom ? 0.8 : 0.08,
         release: 0.3,
       });
-      add('build', pad, seg.from, { gain: -18, send: 0.45 });
+      addNote('build', pad, seg.from, { gain: -18, send: 0.45 });
     }
     // The pulse joins a beat before the burst, so the push itself has no beat; the first kick follows the burst.
     const pulseFrom = buildFrom + Math.max(0, Math.floor((face - buildFrom) / beat) - 1) * beat;
@@ -485,13 +508,13 @@ export function render(sheet) {
         vel: (0.3 + 0.7 * u) * (Math.round((t - pulseFrom) / (beat / 2)) % 2 ? 0.75 : 1),
         bright: 0.2 + 0.8 * u,
       });
-      add('build', sub, t, { gain: -18 });
-      add('build', mid, t, { gain: -15 });
+      addNote('build', sub, t, { gain: -18 });
+      addNote('build', mid, t, { gain: -15 });
     }
     for (let t = pulseFrom + 2 * beat; t < silenceFrom - beat / 2 + 1e-6; t += t < drop - beat * 2 ? beat : beat / 2) {
       const u = ramp(t, pulseFrom, silenceFrom);
       const k = filter(kick(rng, { vel: 0.35 + 0.65 * u, decay: 0.18 }), biquad('lowpass', 250 * 7 ** u, 0.7));
-      add('build', k, t, { gain: -8 });
+      addNote('build', k, t, { gain: -8 });
       kicks.push(t);
     }
   }
@@ -549,23 +572,30 @@ export function render(sheet) {
       const match = level(soft) / level(tones);
       for (let i = 0; i < len; i++) {
         const t = from + i / SR;
-        const x = smooth(ramp(t, settle, settled));
+        const x = music ? smooth(ramp(t, settle, settled)) : 0;
         const env = Math.sin((Math.PI / 2) * ramp(t, from + 0.15, from + 0.6)) ** 2;
         ch[i] = (soft[i] * (1 - x) + tones[i] * match * x * 1.4) * env;
       }
     }
-    add('intro', out, from, { gain: -27, send: 0.6 });
+    add('intro', out, from, { gain: music ? -27 : -22, send: 0.6 });
 
     // The grains flying into place as the app is painted from its centre outwards: fine ticks on the chord's notes,
     // starting in the middle and spreading to the sides as they thicken, done by its end.
     const fine = seeded('settle');
     for (const t of scatter(fine, settle, settled - 0.02, (t) => 8 + 60 * ramp(t, settle, settled) ** 2)) {
       const u = ramp(t, settle, settled);
-      add('intro', block(fine, midiHz(pick(fine, CHORDS.Ebadd9.notes) + 24), { vel: 0.6 + 0.4 * u }), t, {
-        gain: -18.5,
-        pan: (fine() < 0.5 ? -1 : 1) * (0.05 + 0.75 * u) * between(fine, 0.7, 1),
-        send: 0.2,
-      });
+      add(
+        'intro',
+        block(fine, music ? midiHz(pick(fine, CHORDS.Ebadd9.notes) + 24) : between(fine, 700, 1500), {
+          vel: 0.6 + 0.4 * u,
+        }),
+        t,
+        {
+          gain: -18.5,
+          pan: (fine() < 0.5 ? -1 : 1) * (0.05 + 0.75 * u) * between(fine, 0.7, 1),
+          send: 0.2,
+        },
+      );
     }
   }
 
@@ -711,17 +741,17 @@ export function render(sheet) {
       [back, { lo: 400, hi: 9000, decay: 0.6, gain: -19 }],
       [security, { lo: 150, hi: 4500, decay: 1.3, gain: -16 }],
     ]) {
-      add('accents', grainWash(rng, { lo: sound.lo, hi: sound.hi, decay: sound.decay }), t, {
+      addNote('accents', grainWash(rng, { lo: sound.lo, hi: sound.hi, decay: sound.decay }), t, {
         gain: sound.gain,
         send: 0.5,
       });
     }
-    add('accents', kick(rng, { hz: midiHz(34), decay: 0.9, punch: 0.5, vel: 0.8 }), security, { gain: -9 });
+    addNote('accents', kick(rng, { hz: midiHz(34), decay: 0.9, punch: 0.5, vel: 0.8 }), security, { gain: -9 });
     // The motif an octave down and slower to fade: the same idea, now serious.
     for (const [beats, midi, len, vel] of MOTIF) {
       const t = security + beats * beat;
       if (t >= lock) continue;
-      add('accents', bell(rng, midi - 12, { vel, decay: 0.6 + len * 0.6, bright: 2 }), t, {
+      addNote('accents', bell(rng, midi - 12, { vel, decay: 0.6 + len * 0.6, bright: 2 }), t, {
         gain: -13,
         pan: 0.3 * Math.sin(beats * 2),
         send: 0.6,
@@ -731,11 +761,11 @@ export function render(sheet) {
     const recall = new Float32Array(secs(3));
     recall.set(bell(rng, 84, { vel: 0.9, decay: 0.5, bright: 1.3 }).subarray(0, recall.length));
     const echoes = pingPong(recall, { time: (3 * beat) / 4, feedback: 0.55, tone: 2400 });
-    add('accents', recall, at('cut-recall'), { gain: -12, send: 0.35 });
-    add('accents', echoes, at('cut-recall'), { gain: -12, send: 0.3 });
+    addNote('accents', recall, at('cut-recall'), { gain: -12, send: 0.35 });
+    addNote('accents', echoes, at('cut-recall'), { gain: -12, send: 0.3 });
 
     [82, 84, 87, 89].forEach((m, k) => {
-      add(
+      addNote(
         'accents',
         pluck(rng, m, { vel: 0.75 + 0.1 * k, decay: 0.12, bright: 1.5 }),
         at('cut-search') + (k * beat) / 8,
@@ -747,7 +777,7 @@ export function render(sheet) {
       );
     });
 
-    add('accents', vowel(rng, 72, 0.42, { vel: 0.9 }), at('cut-voice'), { gain: -10, send: 0.45 });
+    addNote('accents', vowel(rng, 72, 0.42, { vel: 0.9 }), at('cut-voice'), { gain: -10, send: 0.45 });
 
     // The chat sealed: the print's crack again, small and soft, its particles closing on one pitch, then a latch.
     const seal = at('seal');
@@ -755,11 +785,11 @@ export function render(sheet) {
     const softCrack = stereo(crack.l.length);
     softCrack.l.set(filter(Float32Array.from(crack.l), biquad('lowpass', 2500, 0.7)));
     softCrack.r.set(filter(Float32Array.from(crack.r), biquad('lowpass', 2500, 0.7)));
-    add('accents', softCrack, seal, { gain: -20, send: 0.2 });
+    add('accents', softCrack, seal, { gain: music ? -20 : -11, send: 0.2 });
     for (const t of scatter(rng, seal + 0.08, latch - 0.06, (t) => 8 * 6 ** ramp(t, seal, latch))) {
       const u = ramp(t, seal, latch);
-      add('accents', grainTone(rng, midiHz(84 + (2 * rng() - 1) * 10 * (1 - u) ** 1.5), between(rng, 0.005, 0.01)), t, {
-        gain: -32 + 6 * u + between(rng, -3, 0),
+      add('accents', tickOf(rng, midiHz(84 + (2 * rng() - 1) * 10 * (1 - u) ** 1.5), between(rng, 0.005, 0.01)), t, {
+        gain: (music ? -32 : -20) + 6 * u + between(rng, -3, 0),
         pan: between(rng, -0.6, 0.6) * (1 - u),
         send: 0.3,
       });
@@ -797,8 +827,8 @@ export function render(sheet) {
         decay: between(rng, 0.0005, 0.001),
       });
       const thock = grainTone(rng, between(rng, 220, 360), 0.025);
-      add('sfx', tap, t, { gain: -21, pan: between(rng, -0.15, 0.15), send: 0.25 });
-      add('sfx', thock, t, { gain: -30 + 6 * vel });
+      add('sfx', tap, t, { gain: music ? -21 : -13, pan: between(rng, -0.15, 0.15), send: 0.25 });
+      add('sfx', thock, t, { gain: (music ? -30 : -22) + 6 * vel });
       if (rng() < 0.35)
         add('sfx', click(rng, { hz: 2600, body: 0.2, vel: vel * 0.3 }), t + between(rng, 0.06, 0.1), { gain: -24 });
       t += between(rng, 0.075, 0.2) * (rng() < 0.12 ? 2.2 : 1);
@@ -820,7 +850,7 @@ export function render(sheet) {
     add('sfx', click(rng, { hz: 2600, body: 0.6, vel: 0.9 }), send, { gain: -17, send: 0.2 });
     add('sfx', blip(700, 1100, 0.03), send, { gain: -26, send: 0.3 });
     for (const t of scatter(rng, send + 0.3, send + 2.8, () => 16)) {
-      add('sfx', grainTone(rng, midiHz(pick(rng, [84, 87, 89, 91, 96])), between(rng, 0.008, 0.016)), t, {
+      addNote('sfx', grainTone(rng, midiHz(pick(rng, [84, 87, 89, 91, 96])), between(rng, 0.008, 0.016)), t, {
         gain: between(rng, -38, -32),
         pan: between(rng, -0.3, 0.3),
         send: 0.5,
@@ -850,11 +880,13 @@ export function render(sheet) {
 
     const len = secs(span);
     const fwd = stereo(len + secs(0.4));
-    place(
-      fwd,
-      padChord(rng, CHORDS.C7sus.notes, 0.12, { start: 0, cutoff: () => 3200, attack: 0.004, release: 0.35 }),
-      0,
-    );
+    const swell = padChord(rng, CHORDS.C7sus.notes, 0.12, {
+      start: 0,
+      cutoff: () => 3200,
+      attack: 0.004,
+      release: 0.35,
+    });
+    if (music) place(fwd, swell, 0);
     place(fwd, grainWash(rng, { decay: 1, lo: 300, hi: 9000, len: span }), 0, 0.8);
     place(fwd, clap(rng, { vel: 1, decay: 0.2 }), 0, 0.6);
     // A long tail and a slow wash, so that played backwards the swell is already there under the first particles.
@@ -883,7 +915,7 @@ export function render(sheet) {
     for (const t of scatter(rng, from, grainsTo, (t) => 30 * 12 ** ramp(t, from, grainsTo))) {
       const u = (t - from) / (grainsTo - from);
       const m = rng() < u ? pick(rng, [65, 72, 77]) : pick(rng, PENTATONIC) + 12 * Math.floor(rng() * 3);
-      const g = grainTone(rng, midiHz(m), between(rng, 0.01, 0.03));
+      const g = tickOf(rng, midiHz(m), between(rng, 0.01, 0.03));
       add('outro', g, t, { gain: -28 + 6 * u + between(rng, -4, 0), pan: between(rng, -1, 1) * (1 - u) });
     }
     // The push run backwards: where the dive's tones climbed an octave, these fall one, and the sub under them
@@ -905,7 +937,7 @@ export function render(sheet) {
       sph += (TAU * base) / 2 / SR;
       suck[i] = Math.sin(sph) * u ** 2.5;
     }
-    add('outro', yieldTo(fade(saturate(shepard, 1.3), 0.05, 0.006)), from, { gain: -21 });
+    addNote('outro', yieldTo(fade(saturate(shepard, 1.3), 0.05, 0.006)), from, { gain: -21 });
     add('outro', yieldTo(fade(saturate(suck, 2.2), 0.05, 0.006)), from, { gain: -14 });
 
     // Back out of the key it is built again, quickly and more softly, and pulled in onto the clunk.
@@ -913,7 +945,7 @@ export function render(sheet) {
     for (const [t, midi, vel] of blockRun(rng, slam - 0.7, slam - 0.012, 10)) {
       // Rounded off, so that against the swell they read as blocks rather than clicks.
       const soft = filter(
-        filter(block(rng, midiHz(midi), { vel }), biquad('lowpass', 3200, 0.7)),
+        filter(block(rng, blockHz(midi), { vel }), biquad('lowpass', 3200, 0.7)),
         biquad('lowpass', 3200, 0.7),
       );
       add('sfx', soft, t, { gain: -18, pan: between(rng, -0.15, 0.15), send: 0.1 });
@@ -925,7 +957,7 @@ export function render(sheet) {
     add('outro', kick(rng, { vel: 1.1, decay: 0.6, punch: 1.1 }), end, { gain: -3 });
     add('outro', grainWash(rng, { decay: 0.9, lo: 300, hi: 7500, len: 3 }), end, { gain: -19, send: 0.5 });
     const final = CHORDS.Fmadd9.notes;
-    add(
+    addNote(
       'outro',
       padChord(rng, final, 0.25, {
         start: end,
@@ -936,13 +968,15 @@ export function render(sheet) {
       end,
       { gain: -14, send: 0.6 },
     );
-    add('outro', bell(rng, 72, { vel: 0.9, decay: 0.7 }), end, { gain: -12, pan: -0.1, send: 0.6 });
-    add('outro', bell(rng, 77, { vel: 1, decay: 0.8 }), end + beat / 2, { gain: -12, pan: 0.1, send: 0.6 });
-    add('outro', bell(rng, 53, { vel: 0.7, decay: 0.8, bright: 0.5 }), end, { gain: -16, send: 0.4 });
+    addNote('outro', bell(rng, 72, { vel: 0.9, decay: 0.7 }), end, { gain: -12, pan: -0.1, send: 0.6 });
+    addNote('outro', bell(rng, 77, { vel: 1, decay: 0.8 }), end + beat / 2, { gain: -12, pan: 0.1, send: 0.6 });
+    addNote('outro', bell(rng, 53, { vel: 0.7, decay: 0.8, bright: 0.5 }), end, { gain: -16, send: 0.4 });
   }
 
+  if (!music) addFoley(sheet, add);
+
   const duck = new Float32Array(n);
-  for (const k of kicks) {
+  for (const k of music ? kicks : []) {
     const s = secs(k);
     for (let i = 0; i < secs(1) && s + i < n; i++) {
       const t = i / SR;
@@ -1024,7 +1058,7 @@ export function render(sheet) {
       mix.r[i] += bus.r[i];
     }
   }
-  const out = master(mix, { targetLufs: -14, ceilingDb: -1.7 });
+  const out = master(mix, { targetLufs: music ? -14 : -18, ceilingDb: -1.7 });
   // The master's filters ring for a few milliseconds after the gate; the hushes are made exact after them.
   for (const [from, to] of [
     [silenceFrom, drop],

@@ -1,6 +1,7 @@
 import { clamp01, easeInOut, easeOut, mix, smooth, span } from './camera.js';
-import { hash2, seeded } from './random.js';
+import { hash2 } from './random.js';
 import { T } from './shots.js';
+import { syllables } from './syllables.js';
 
 // [from, to, text, extra]: the wording is fixed; each is up for at least two seconds, except the model's,
 // which has only the gap between the name leaving and the Wi-Fi glyph arriving on its line.
@@ -305,23 +306,6 @@ function css(format) {
 .cursor { left: 0; top: 0; width: 17px; height: 25px; transform-origin: 0 0; }
 .black { inset: 0; background: #000; }
 `;
-}
-
-/** Speech's shape: syllables of uneven length and loudness, gathered into words, with breaths between. */
-function syllables() {
-  const random = seeded(2405);
-  const list = [];
-  let at = 0.08;
-  while (at < 2.2) {
-    const count = 1 + Math.floor(random() * 3);
-    for (let i = 0; i < count; i++) {
-      const length = 0.09 + random() * 0.14;
-      list.push({ at, length, peak: 0.55 + 0.45 * random() });
-      at += length + 0.015;
-    }
-    at += random() < 0.2 ? 0.22 + random() * 0.15 : 0.04 + random() * 0.06;
-  }
-  return list;
 }
 
 function loudness(list, at) {
