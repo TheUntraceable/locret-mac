@@ -275,5 +275,8 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   the setting on: its lock hook is the first, sends the ends, then stops it, and nothing more goes until the next
   unlock. The agent ends every activity on quit, end of input and SIGTERM, and any an earlier run left at start; one
   it stops refreshing goes stale within three minutes and shows the key alone. Nothing about the island is logged.
+- A packaged app exits at once if any argument starts with `-` (`launch.ts`), whatever it is: Chromium's switches can
+  open a debugging port or run another program in place of its own. Only what macOS itself passes is let through
+  (`-psn_…`, `-NS…`, `-Apple…`). Never add a command-line option.
 - Renderer stays `contextIsolation`, `sandbox`, no `nodeIntegration`, strict CSP in `src/renderer/index.html`,
   navigation and `window.open` denied.
