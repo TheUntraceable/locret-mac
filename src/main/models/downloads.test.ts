@@ -197,7 +197,10 @@ describe('DownloadManager', () => {
     const ranges = hf.requests.filter((request) => request.path.startsWith('/cdn/')).map((request) => request.range);
     expect(ranges[0]).toBeUndefined();
     expect(ranges.at(-1)).toMatch(/^bytes=\d+-$/);
-    expect(Number(ranges.at(-1)?.slice(6, -1))).toBeGreaterThanOrEqual(paused.receivedBytes);
+    // Bytes are counted before they reach the disk, so a resume may fetch the unwritten tail again. It must never skip ahead.
+    const resumedFrom = Number(ranges.at(-1)?.slice(6, -1));
+    expect(resumedFrom).toBeGreaterThan(0);
+    expect(resumedFrom).toBeLessThanOrEqual(paused.receivedBytes);
   });
 
   it('resumes after an app restart from the partial file left on disk', async () => {
