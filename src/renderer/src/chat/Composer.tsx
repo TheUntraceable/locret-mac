@@ -8,6 +8,7 @@ import {
   GlobeOff,
   Mic,
   Paperclip,
+  Phone,
   SlidersHorizontal,
   Square,
   X,
@@ -23,15 +24,18 @@ import { type Draft, drafts, NEW_CHAT_DRAFT } from '../lib/drafts';
 import type { QueuedMessage } from '../lib/queue';
 import { useStore } from '../lib/store';
 import { composerFocus } from '../shell/commands';
+import { currentCall, endCall, startCall } from '../state/call';
 import { chats, updateChat } from '../state/chats';
 import { sendMessage } from '../state/conversations';
 import { incognito } from '../state/incognito';
 import { generationFor, live, useGenerating } from '../state/live';
 import { loadInstalled, models, useChatModels } from '../state/models';
 import { replyQueue } from '../state/queue';
+import { saving, useCanSpeak } from '../state/speech';
 import { navigate, openChat } from '../state/ui';
 import { attachFiles, attachProblems, attachRecording, pickFiles, recordAudio, setAttachProblem } from './attach';
 import { FileChip } from './attachments';
+import { CallBar } from './CallBar';
 import { ChatSettingsPopover } from './ChatSettingsPopover';
 import {
   changeChatSettings,
@@ -43,12 +47,15 @@ import {
   useChosenModel,
   webSearchOn,
 } from './chat-settings';
+import { LevelMeter } from './LevelMeter';
 import { ModelPicker } from './ModelPicker';
 import { cancelRecording, type RecordingState, recording } from './recorder';
 import { formatDuration } from './wav';
 
 const MAX_HEIGHT = 240;
 const sending = new Set<string>();
+/** The chat whose composer is on screen; undefined while there is no composer. */
+let onScreen: Id | null | undefined;
 
 export function Composer({ chatId, chat }: { chatId: Id | null; chat: Chat | null }) {
   const key = chatId ?? NEW_CHAT_DRAFT;
@@ -80,22 +87,26 @@ export function Composer({ chatId, chat }: { chatId: Id | null; chat: Chat | nul
   const audioModel = installed.find((candidate) => candidate.audio);
   const recordingNow = useStore(recording, (state) => state);
   const recordingHere = recordingNow !== null && recordingNow.chatId === chatId ? recordingNow : null;
+  const canSpeak = useCanSpeak();
+  const callIn = useStore(currentCall, (state) => state?.chatId ?? null);
+  const callHere = callIn !== null && callIn === chatId;
+  const savingAudio = useStore(saving, (state) => state !== null);
   const hasDraft = draft.text.trim() !== '' || draft.attachments.length > 0;
   const canSend = hasDraft && model !== null && !blind && !deaf && !elsewhere && !recordingHere;
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the height is measured again whenever the text changes
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the height is measured again whenever the text changes, or the field comes back
   useLayoutEffect(() => {
     const element = field.current;
     if (!element) return;
     element.style.height = 'auto';
     element.style.height = `${Math.min(element.scrollHeight, MAX_HEIGHT)}px`;
     element.style.overflowY = element.scrollHeight > MAX_HEIGHT ? 'auto' : 'hidden';
-  }, [draft.text]);
+  }, [draft.text, callHere]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: focus follows each request and each chat opened
+  // biome-ignore lint/correctness/useExhaustiveDependencies: focus follows each request, each chat opened and the end of a call
   useEffect(() => {
     field.current?.focus();
-  }, [focusRequest, key]);
+  }, [focusRequest, key, callHere]);
 
   // Nothing is recorded out of sight: leaving the chat, or the composer going away, ends the recording.
   useEffect(
@@ -104,6 +115,19 @@ export function Composer({ chatId, chat }: { chatId: Id | null; chat: Chat | nul
     },
     [chatId],
   );
+
+  // The same for a call. A new chat's first message moves the composer down the page, which is another one taking
+  // this one's place at once, so it is asked afterwards whether the chat still has one.
+  useEffect(() => {
+    onScreen = chatId;
+    return () => {
+      onScreen = undefined;
+      queueMicrotask(() => {
+        const now = currentCall.get();
+        if (now && now.chatId !== onScreen) endCall();
+      });
+    };
+  }, [chatId]);
 
   /** The draft leaves the composer for the queue, or to be sent once the reply is stopped. */
   const take = (id: Id): Draft => {
@@ -142,6 +166,16 @@ export function Composer({ chatId, chat }: { chatId: Id | null; chat: Chat | nul
       drafts.addAttachments(id, sent.attachments);
     }
     sending.delete(key);
+  };
+
+  const startCallHere = async () => {
+    if (!model) return;
+    // As when sending: the model shown is the one that will answer.
+    const pin = implicit ? { modelId: model.id } : {};
+    const id = await ensureChat(chatId, pin);
+    if (!id || (chatId && implicit && !(await updateChat(id, { settings: pin })))) return;
+    setAttachProblem(id, null);
+    await startCall(id);
   };
 
   const sendNow = () => {
@@ -259,164 +293,170 @@ export function Composer({ chatId, chat }: { chatId: Id | null; chat: Chat | nul
           </button>
         </div>
       )}
-      <div className="relative rounded-card border border-border bg-surface transition-colors duration-(--duration-fast) focus-within:border-border-strong">
-        {draft.attachments.length > 0 && (
-          <div className="flex flex-wrap gap-2 px-3 pt-3">
-            {draft.attachments.map((attachment) => (
-              <FileChip key={attachment.id} attachment={attachment} onRemove={() => remove(attachment.id)} />
-            ))}
-          </div>
-        )}
-        <textarea
-          ref={field}
-          value={draft.text}
-          rows={1}
-          placeholder={generating ? 'Queue a message' : 'Message Locret'}
-          aria-label="Message"
-          onChange={(event) => drafts.setText(key, event.target.value)}
-          onKeyDown={(event) => {
-            const composing = event.nativeEvent.isComposing || event.keyCode === 229;
-            if (event.key === 'Enter' && !event.shiftKey && !composing) {
-              event.preventDefault();
-              if (event.metaKey) sendNow();
-              else void submit();
-            }
-            if (event.key === 'Escape' && generating) {
-              event.preventDefault();
-              stop();
-            }
-          }}
-          onPaste={(event) => {
-            const files = [...event.clipboardData.files];
-            if (files.length === 0) return;
-            if (!event.clipboardData.getData('text/plain')) event.preventDefault();
-            void attachFiles(chatId, files);
-          }}
-          className="selectable block max-h-60 w-full resize-none bg-transparent px-4 pt-3.5 pb-1 text-[15px] text-fg leading-[23px] outline-none placeholder:text-faint"
-        />
-        <div className="flex items-center gap-1 px-2 pt-1 pb-2">
-          <IconButton label="Attach files" size="sm" onClick={() => void pickFiles(chatId)}>
-            <Paperclip {...ICON} />
-          </IconButton>
-          {(model?.audio || recordingHere) && (
-            <IconButton
-              label="Record audio"
-              size="sm"
-              active={recordingHere !== null}
-              disabled={recordingNow !== null}
-              className={recordingHere ? 'disabled:text-fg' : ''}
-              onClick={() => void recordAudio(chatId)}
-            >
-              <Mic {...ICON} />
-            </IconButton>
+      {callHere ? (
+        <CallBar chatId={callIn} />
+      ) : (
+        <div className="relative rounded-card border border-border bg-surface transition-colors duration-(--duration-fast) focus-within:border-border-strong">
+          {draft.attachments.length > 0 && (
+            <div className="flex flex-wrap gap-2 px-3 pt-3">
+              {draft.attachments.map((attachment) => (
+                <FileChip key={attachment.id} attachment={attachment} onRemove={() => remove(attachment.id)} />
+              ))}
+            </div>
           )}
-          <ChatSettingsPopover
-            chat={chat}
-            side="top"
-            align="start"
-            trigger={
-              <IconButton label="Chat settings" size="sm">
-                <SlidersHorizontal {...ICON} />
-              </IconButton>
-            }
+          <textarea
+            ref={field}
+            value={draft.text}
+            rows={1}
+            placeholder={generating ? 'Queue a message' : 'Message Locret'}
+            aria-label="Message"
+            onChange={(event) => drafts.setText(key, event.target.value)}
+            onKeyDown={(event) => {
+              const composing = event.nativeEvent.isComposing || event.keyCode === 229;
+              if (event.key === 'Enter' && !event.shiftKey && !composing) {
+                event.preventDefault();
+                if (event.metaKey) sendNow();
+                else void submit();
+              }
+              if (event.key === 'Escape' && generating) {
+                event.preventDefault();
+                stop();
+              }
+            }}
+            onPaste={(event) => {
+              const files = [...event.clipboardData.files];
+              if (files.length === 0) return;
+              if (!event.clipboardData.getData('text/plain')) event.preventDefault();
+              void attachFiles(chatId, files);
+            }}
+            className="selectable block max-h-60 w-full resize-none bg-transparent px-4 pt-3.5 pb-1 text-[15px] text-fg leading-[23px] outline-none placeholder:text-faint"
           />
-          {model?.reasoning && (
-            <IconButton
-              label={thinking ? 'Thinking is on' : 'Thinking is off'}
-              size="sm"
-              aria-pressed={thinking}
-              active={thinking}
-              onClick={() => changeChatSettings(chat, { thinking: !thinking })}
-            >
-              {thinking ? <Brain {...ICON} /> : <BrainOff {...ICON} />}
+          <div className="flex items-center gap-1 px-2 pt-1 pb-2">
+            <IconButton label="Attach files" size="sm" onClick={() => void pickFiles(chatId)}>
+              <Paperclip {...ICON} />
             </IconButton>
-          )}
-          {!local && (
-            <IconButton
-              label={web ? 'Web search is on' : 'Web search is off'}
-              size="sm"
-              aria-pressed={web}
-              active={web}
-              onClick={() => changeChatSettings(chat, { webSearch: !web })}
-            >
-              {web ? <Globe {...ICON} /> : <GlobeOff {...ICON} />}
-            </IconButton>
-          )}
-          {recordingHere ? <RecordingStatus state={recordingHere} /> : <div className="flex-1" />}
-          <ModelPicker
-            installed={installed}
-            chosen={model}
-            contextLength={current.contextLength}
-            onChoose={(choice) => changeChatSettings(chat, { modelId: choice.id })}
-          />
-          {recordingHere ? (
-            <>
-              <IconButton label="Discard recording" size="sm" className="ml-1" onClick={cancelRecording}>
-                <X {...ICON} />
+            {(model?.audio || recordingHere) && (
+              <IconButton
+                label="Record audio"
+                size="sm"
+                active={recordingHere !== null}
+                disabled={recordingNow !== null || callIn !== null}
+                className={recordingHere ? 'disabled:text-fg' : ''}
+                onClick={() => void recordAudio(chatId)}
+              >
+                <Mic {...ICON} />
               </IconButton>
-              <Tip label="Finish recording">
+            )}
+            {model?.audio && canSpeak && (
+              <IconButton
+                label="Start a call"
+                size="sm"
+                disabled={recordingNow !== null || elsewhere !== undefined || savingAudio || queued.length > 0}
+                onClick={() => void startCallHere()}
+              >
+                <Phone {...ICON} />
+              </IconButton>
+            )}
+            <ChatSettingsPopover
+              chat={chat}
+              side="top"
+              align="start"
+              trigger={
+                <IconButton label="Chat settings" size="sm">
+                  <SlidersHorizontal {...ICON} />
+                </IconButton>
+              }
+            />
+            {model?.reasoning && (
+              <IconButton
+                label={thinking ? 'Thinking is on' : 'Thinking is off'}
+                size="sm"
+                aria-pressed={thinking}
+                active={thinking}
+                onClick={() => changeChatSettings(chat, { thinking: !thinking })}
+              >
+                {thinking ? <Brain {...ICON} /> : <BrainOff {...ICON} />}
+              </IconButton>
+            )}
+            {!local && (
+              <IconButton
+                label={web ? 'Web search is on' : 'Web search is off'}
+                size="sm"
+                aria-pressed={web}
+                active={web}
+                onClick={() => changeChatSettings(chat, { webSearch: !web })}
+              >
+                {web ? <Globe {...ICON} /> : <GlobeOff {...ICON} />}
+              </IconButton>
+            )}
+            {recordingHere ? <RecordingStatus state={recordingHere} /> : <div className="flex-1" />}
+            <ModelPicker
+              installed={installed}
+              chosen={model}
+              contextLength={current.contextLength}
+              onChoose={(choice) => changeChatSettings(chat, { modelId: choice.id })}
+            />
+            {recordingHere ? (
+              <>
+                <IconButton label="Discard recording" size="sm" className="ml-1" onClick={cancelRecording}>
+                  <X {...ICON} />
+                </IconButton>
+                <Tip label="Finish recording">
+                  <button
+                    type="button"
+                    aria-label="Finish recording"
+                    disabled={recordingHere.finishing}
+                    onClick={() => void attachRecording()}
+                    className="no-drag ml-1 flex size-8 items-center justify-center rounded-full bg-accent text-accent-fg hover:bg-accent/90 disabled:bg-surface-3 disabled:text-faint"
+                  >
+                    <Check size={16} strokeWidth={2.25} aria-hidden />
+                  </button>
+                </Tip>
+              </>
+            ) : generating ? (
+              <Tip label="Stop" shortcut="Esc">
                 <button
                   type="button"
-                  aria-label="Finish recording"
-                  disabled={recordingHere.finishing}
-                  onClick={() => void attachRecording()}
-                  className="no-drag ml-1 flex size-8 items-center justify-center rounded-full bg-accent text-accent-fg hover:bg-accent/90 disabled:bg-surface-3 disabled:text-faint"
+                  aria-label="Stop"
+                  onClick={stop}
+                  className="no-drag ml-1 flex size-8 items-center justify-center rounded-full bg-accent text-accent-fg hover:bg-accent/90"
                 >
-                  <Check size={16} strokeWidth={2.25} aria-hidden />
+                  <Square size={11} strokeWidth={0} fill="currentColor" aria-hidden />
                 </button>
               </Tip>
-            </>
-          ) : generating ? (
-            <Tip label="Stop" shortcut="Esc">
-              <button
-                type="button"
-                aria-label="Stop"
-                onClick={stop}
-                className="no-drag ml-1 flex size-8 items-center justify-center rounded-full bg-accent text-accent-fg hover:bg-accent/90"
-              >
-                <Square size={11} strokeWidth={0} fill="currentColor" aria-hidden />
-              </button>
-            </Tip>
-          ) : (
-            <Tip label="Send" shortcut="↵">
-              <button
-                type="button"
-                aria-label="Send"
-                disabled={!canSend}
-                onClick={() => void submit()}
-                className="no-drag ml-1 flex size-8 items-center justify-center rounded-full bg-accent text-accent-fg transition-colors duration-(--duration-fast) hover:bg-accent/90 disabled:bg-surface-3 disabled:text-faint"
-              >
-                <ArrowUp size={17} strokeWidth={2} aria-hidden />
-              </button>
-            </Tip>
+            ) : (
+              <Tip label="Send" shortcut="↵">
+                <button
+                  type="button"
+                  aria-label="Send"
+                  disabled={!canSend}
+                  onClick={() => void submit()}
+                  className="no-drag ml-1 flex size-8 items-center justify-center rounded-full bg-accent text-accent-fg transition-colors duration-(--duration-fast) hover:bg-accent/90 disabled:bg-surface-3 disabled:text-faint"
+                >
+                  <ArrowUp size={17} strokeWidth={2} aria-hidden />
+                </button>
+              </Tip>
+            )}
+          </div>
+          {generating && (
+            // In the padding under the composer, so it comes and goes without moving the conversation.
+            <p className="absolute top-full right-1 mt-1 flex gap-3 text-faint text-xs" aria-hidden>
+              <span>
+                <Kbd>↵</Kbd> queue
+              </span>
+              <span>
+                <Kbd>⌘↵</Kbd> send now
+              </span>
+              <span>
+                <Kbd>esc</Kbd> stop
+              </span>
+            </p>
           )}
         </div>
-        {generating && (
-          // In the padding under the composer, so it comes and goes without moving the conversation.
-          <p className="absolute top-full right-1 mt-1 flex gap-3 text-faint text-xs" aria-hidden>
-            <span>
-              <Kbd>↵</Kbd> queue
-            </span>
-            <span>
-              <Kbd>⌘↵</Kbd> send now
-            </span>
-            <span>
-              <Kbd>esc</Kbd> stop
-            </span>
-          </p>
-        )}
-      </div>
+      )}
     </div>
   );
 }
-
-const LEVEL_BARS = [
-  { above: 0.08, height: 'h-1.5' },
-  { above: 0.22, height: 'h-2' },
-  { above: 0.4, height: 'h-2.5' },
-  { above: 0.6, height: 'h-3' },
-  { above: 0.8, height: 'h-3.5' },
-];
 
 /** That the microphone is live, for how long, and that it hears something. */
 export function RecordingStatus({ state }: { state: RecordingState }) {
@@ -429,14 +469,7 @@ export function RecordingStatus({ state }: { state: RecordingState }) {
     <div className="flex min-w-0 flex-1 items-center gap-2 pl-1.5 text-sm" role="status" aria-label="Recording">
       <span className="size-2 shrink-0 animate-pulse rounded-full bg-danger" aria-hidden />
       <span className="text-fg tabular-nums">{formatDuration(now - state.startedAt)}</span>
-      <span className="flex h-4 items-center gap-0.5" aria-hidden>
-        {LEVEL_BARS.map((bar) => (
-          <span
-            key={bar.above}
-            className={`w-0.5 rounded-full transition-colors duration-(--duration-fast) ${bar.height} ${state.level >= bar.above ? 'bg-fg-2' : 'bg-border-strong'}`}
-          />
-        ))}
-      </span>
+      <LevelMeter level={state.level} />
       <span className="truncate text-faint">{state.finishing ? 'Saving…' : 'Recording'}</span>
     </div>
   );

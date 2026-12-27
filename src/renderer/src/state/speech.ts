@@ -2,6 +2,7 @@ import { type Id, type SpeechSource, VOICE_FORMAT, type VoiceRecording } from '.
 import { toast } from '../components/ui/toast';
 import { call, errorMessage } from '../ipc';
 import { createStore, useStore } from '../lib/store';
+import { currentCall } from './call';
 import { type Loadable, models } from './models';
 import { settings } from './settings';
 import { ui } from './ui';
@@ -38,6 +39,8 @@ export interface SpeechState {
   messageId: Id | null;
   /** Nothing has been heard of it yet. */
   starting: boolean;
+  /** Held part way, or before its first sound, until `resumeSpeech`. */
+  paused: boolean;
 }
 
 export const speech = createStore<SpeechState | null>(null);
@@ -65,6 +68,19 @@ export function stopSpeech() {
   // Closing drops the sound queued in it, at once.
   void current.context.close();
   if (current.id) void call('speech:stop', { speechId: current.id }).catch(() => {});
+}
+
+/** Silences what is being read, to go on from the same place. */
+export function pauseSpeech() {
+  if (!playback || speech.get()?.paused) return;
+  void playback.context.suspend();
+  speech.set((state) => state && { ...state, paused: true });
+}
+
+export function resumeSpeech() {
+  if (!playback || !speech.get()?.paused) return;
+  void playback.context.resume();
+  speech.set((state) => state && { ...state, paused: false });
 }
 
 /** The reply being saved as an audio file, from the click until main has written it. */
@@ -99,7 +115,7 @@ async function speak(source: SpeechSource, chatId: Id | null) {
   stopSpeech();
   const current: Playback = { id: null, context: new AudioContext({ sampleRate: VOICE_FORMAT.sampleRate }), endsAt: 0 };
   playback = current;
-  speech.set({ chatId, messageId: 'messageId' in source ? source.messageId : null, starting: true });
+  speech.set({ chatId, messageId: 'messageId' in source ? source.messageId : null, starting: true, paused: false });
   const over = () => playback !== current;
   try {
     const { speechId } = await call('speech:start', source);
@@ -158,21 +174,22 @@ export const trySample = () => speak({ sample: true }, null);
 
 /**
  * A reply has begun in the chat on screen: whatever was being read gives way to it, and it is read as it is
- * written if the owner asked for that. The answer to a `queued` message waits for the one before to be read.
+ * written if the owner asked for that, or is on a call there. The answer to a `queued` message waits for the one before to be read.
  */
 export function replyBegan(chatId: Id, messageId: Id, queued: boolean) {
   const { route } = ui.get();
   if (route.name !== 'chat' || route.chatId !== chatId) return;
   const state = settings.get();
-  const wanted = state.status === 'ready' && state.value.speakReplies === true;
+  const onCall = currentCall.get()?.chatId === chatId;
+  const wanted = onCall || (state.status === 'ready' && state.value.speakReplies === true);
   const speaks = wanted && hasModel(models.get()) && hasRecording(voice.get());
   if (queued && speech.get()) {
     if (speaks) following = { chatId, messageId };
     return;
   }
   stopSpeech();
-  // Reading aloud would end a save, which only the owner may do.
-  if (speaks && !saving.get()) void readAloud(chatId, messageId);
+  // Reading aloud would end a save, which only the owner may do; on a call they are waiting to be answered.
+  if (speaks && (onCall || !saving.get())) void readAloud(chatId, messageId);
 }
 
 /** On every change of screen: the stop button is in the chat being read, or in Settings, so it ends when that is left. */

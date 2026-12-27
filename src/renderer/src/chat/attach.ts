@@ -3,7 +3,9 @@ import { call, errorMessage } from '../ipc';
 import { drafts } from '../lib/drafts';
 import { createStore } from '../lib/store';
 import { ensureChat } from './chat-settings';
-import { finishRecording, RecordingError, recording, startRecording } from './recorder';
+import { RecordingError } from './microphone';
+import { finishRecording, recording, startRecording } from './recorder';
+import { recordingName } from './wav';
 
 export interface AttachProblem {
   title: string;
@@ -138,8 +140,7 @@ export async function attachRecording() {
   if (!chatId) return;
   const bytes = await finishRecording();
   if (!bytes) return;
-  const time = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-  await attachFiles(chatId, [new File([bytes], `Recording ${time.replaceAll(':', '.')}.wav`, { type: 'audio/wav' })]);
+  await attachFiles(chatId, [new File([bytes], recordingName('Recording'), { type: 'audio/wav' })]);
 }
 
 // As main words it, so a file refused here reads the same as one main refuses.

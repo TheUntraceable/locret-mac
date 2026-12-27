@@ -20,6 +20,10 @@ let package = Package(
                 .product(name: "MLXAudioCodecs", package: "mlx-audio-swift"),
                 .product(name: "MLXAudioTTS", package: "mlx-audio-swift"),
             ]
-        )
+        ),
+        .executableTarget(
+            name: "locret-listen",
+            dependencies: [.product(name: "MLXAudioVAD", package: "mlx-audio-swift")]
+        ),
     ]
 )

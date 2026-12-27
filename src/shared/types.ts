@@ -148,6 +148,8 @@ export interface Settings {
   speakReplies?: boolean;
   /** Against the owner's own pace, taken from their recordings. Absent means 1. */
   speechSpeed?: SpeechSpeed;
+  /** Talking over a reply on a call stops it. Absent means on. */
+  voiceInterrupts?: boolean;
   /** Fixed status words in the Dynamic Island, which macOS keeps outside the vault. Absent means off. */
   dynamicIsland?: boolean;
 }
@@ -630,6 +632,39 @@ export type SpeechSource = { messageId: Id } | { sample: true };
 /** The next stretch of speech: 16-bit little-endian mono samples at `VOICE_FORMAT.sampleRate`. */
 export interface SpeechChunk {
   samples: Uint8Array;
+}
+
+// Calls: the owner talks, main works out when a turn begins and ends, and each turn is sent as a recording
+
+/** The most sound one `call:feed` may carry; what has queued up beyond it goes in the next. */
+export const CALL_FEED_SECONDS = 2;
+
+/**
+ * What the page was doing while it heard the sound it sends. `thinking` is from the end of a turn until any of the
+ * reply to it is heard, `speaking` is while a reply is coming out, and `quiet` is neither.
+ */
+export const CALL_ACTIVITIES = ['quiet', 'thinking', 'speaking'] as const;
+export type CallActivity = (typeof CALL_ACTIVITIES)[number];
+
+/** Something the page must act on. Places in the sound are counted in samples since the call began. */
+export type CallEvent =
+  | { type: 'began'; from: number }
+  /** The turn that last ended had not: it is open again, from where it first began. */
+  | { type: 'carried-on' }
+  | { type: 'ended'; from: number; to: number }
+  /** Someone may be talking over the reply. `dismissed` or `interrupted` follows. */
+  | { type: 'suspected' }
+  | { type: 'dismissed' }
+  /** The owner has cut in, and a turn has begun with what they are saying. */
+  | { type: 'interrupted'; from: number };
+
+export interface CallVerdict {
+  /** Speech is being heard at this moment, whether or not it has come to anything. */
+  hearing: boolean;
+  /** No later event will point to sound before this, a turn that is carried on with aside. */
+  keepFrom: number;
+  /** In the order they happened; most feeds have none, and a long one can have several. */
+  events: CallEvent[];
 }
 
 /** Bytes of one second of `AUDIO_FORMAT`. */

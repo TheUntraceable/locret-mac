@@ -114,26 +114,29 @@ function sqlite() {
   return { name: 'SQLite and the ciphers in it (sqlite3.c)', texts };
 }
 
-/** The Swift packages with code in locret-voice, from the linker's own list of objects. */
+/** The Swift packages with code in locret-voice or locret-listen, from the linker's own lists of objects. */
 function swiftPackages() {
-  const list = join(swift, 'release/locret-voice.product/Objects.LinkFileList');
-  if (!existsSync(list)) fail(`${list} is missing; delete resources/bin/locret-voice and run bun run build:native`);
+  const objects = ['locret-voice', 'locret-listen'].map((program) => {
+    const list = join(swift, `release/${program}.product/Objects.LinkFileList`);
+    if (!existsSync(list)) fail(`${list} is missing; delete resources/bin/locret-voice and run bun run build:native`);
+    return read(list);
+  });
   const checkouts = join(swift, 'checkouts');
   const names = readdirSync(checkouts).filter((name) => !name.startsWith('.'));
   const linked = new Set();
-  for (const [, module] of read(list).matchAll(/\/([^/\n]+)\.build\/[^\n]*/g)) {
-    if (module === 'locret_voice') continue;
+  for (const [, module] of objects.join('\n').matchAll(/\/([^/\n]+)\.build\/[^\n]*/g)) {
+    if (module === 'locret_voice' || module === 'locret_listen') continue;
     const owner = names.find((name) =>
       [`Sources/${module}`, `Source/${module}`].some((path) => existsSync(join(checkouts, name, path))),
     );
     const name = owner ?? names.find((other) => other.toLowerCase() === module.toLowerCase());
-    if (!name) fail(`no Swift package has the module ${module}, which locret-voice links`);
+    if (!name) fail(`no Swift package has the module ${module}, which a program in bin/locret-voice links`);
     linked.add(name);
   }
   return [...linked].sort().map((name) => {
     const directory = join(checkouts, name);
     const texts = [...legalFiles(directory)].map((file) => [relative(directory, file), read(file)]);
-    if (texts.length === 0) missing.push(`${name}, a Swift package in locret-voice`);
+    if (texts.length === 0) missing.push(`${name}, a Swift package in bin/locret-voice`);
     return { name, texts };
   });
 }
@@ -179,6 +182,14 @@ const parts = [
         name: 'Swift runtime (libswiftCompatibilitySpan.dylib)',
         texts: [['the same licence, as in swift-collections', checkout('swift-collections/LICENSE.txt')]],
       },
+    ],
+  ],
+  [
+    'Models (bin/locret-voice/listen)',
+    [
+      kept('Silero VAD v6, as converted in mlx-community/silero-vad-v6', 'silero-vad'),
+      kept('Smart Turn v3, as converted in mlx-community/smart-turn-v3', 'smart-turn'),
+      kept('Whisper, whose tiny model Smart Turn is trained from', 'whisper'),
     ],
   ],
   [

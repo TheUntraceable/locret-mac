@@ -16,32 +16,13 @@ import MLXAudioCodecs
 import MLXAudioCore
 import MLXAudioTTS
 
-// Replies go to a private copy of stdout; whatever a library prints goes nowhere.
-let output = FileHandle(fileDescriptor: dup(STDOUT_FILENO))
-let nowhere = open("/dev/null", O_WRONLY)
-dup2(nowhere, STDOUT_FILENO)
-dup2(nowhere, STDERR_FILENO)
-let outputLock = NSLock()
-
-func reply(_ header: [String: Any], _ body: Data = Data()) {
-    var header = header
-    if !body.isEmpty { header["bytes"] = body.count }
-    guard var message = try? JSONSerialization.data(withJSONObject: header) else { exit(1) }
-    message.append(0x0a)
-    message.append(body)
-    outputLock.withLock {
-        do { try output.write(contentsOf: message) } catch { exit(0) }
-    }
-}
+let output = Output()
 
 // The sandbox of native/shared/Sandbox.swift, with what speaking needs besides: the shaders beside this program,
 // the voice model wherever Locret or a development build of it keeps its models, macOS's shader compiler, and
 // its cache of compiled shaders, the one thing written; without that every start would spend over ten seconds
 // compiling them again.
 func sandboxRules() -> String {
-    var size = UInt32(PATH_MAX)
-    var program = [CChar](repeating: 0, count: Int(size))
-    guard _NSGetExecutablePath(&program, &size) == 0 else { return "" }
     // Where VOICE_MODEL is installed; see src/shared/types.ts, `dataDirectory` in src/main/paths.ts and `#install`
     // in src/main/models/downloads.ts: a folder named after the repo and the download, or, from before each
     // install had a folder of its own, the repo alone.
@@ -53,9 +34,8 @@ func sandboxRules() -> String {
             $0 == repo || ($0.hasPrefix(repo + "-") && UUID(uuidString: String($0.dropFirst(repo.count + 1))) != nil)
         }.map { "\(root)/\($0)" }
     }
-    let readable = [(String(cString: program) as NSString).deletingLastPathComponent] + models
     return """
-        (allow file-read-data \(subpaths(readable.compactMap(resolved))))
+        (allow file-read-data \(subpaths([programFolder()].compactMap { $0 } + models.compactMap(resolved))))
         (allow mach-lookup
             (xpc-service-name "com.apple.MTLCompilerService") (global-name "com.apple.bsd.dirhelper"))
         \(shaderCache())
@@ -73,24 +53,10 @@ func shaderCache() -> String {
     return "(allow file-read-data file-write* \(subpaths(folders)))"
 }
 
-/// The path the kernel knows a file by, or nil if there is none. (Foundation's version of this drops /private.)
-func resolved(_ path: String) -> String? {
-    guard let real = realpath(path, nil) else { return nil }
-    defer { free(real) }
-    return String(cString: real)
-}
-
-func subpaths(_ paths: [String]) -> String {
-    paths.map { "(subpath \(quoted($0)))" }.joined(separator: " ")
-}
-
 guard enterSandbox(sandboxRules()) == nil else {
-    reply(["error": "sandbox unavailable"])
+    output.reply(["error": "sandbox unavailable"])
     exit(1)
 }
-
-let maxHeaderBytes = 1 << 20
-let maxBodyBytes = 64 << 20
 
 struct Clip: Decodable { let bytes: Int; let text: String }
 struct Request: Decodable {
@@ -100,41 +66,6 @@ struct Request: Decodable {
     var model: String?
     var chosen: Int?
     var clips: [Clip]?
-}
-
-final class Input: @unchecked Sendable {
-    private var buffer = Data()
-
-    /// read(2) and not FileHandle, which would wait for all it was asked for.
-    private func fill() -> Bool {
-        var chunk = [UInt8](repeating: 0, count: 1 << 16)
-        var count: Int
-        repeat { count = read(STDIN_FILENO, &chunk, chunk.count) } while count < 0 && errno == EINTR
-        guard count > 0 else { return false }
-        buffer.append(contentsOf: chunk[..<count])
-        return true
-    }
-    func line() -> Data? {
-        while true {
-            if let newline = buffer.firstIndex(of: 0x0a) {
-                let line = Data(buffer[buffer.startIndex..<newline])
-                buffer = Data(buffer[(newline + 1)...])
-                return line
-            }
-            guard buffer.count <= maxHeaderBytes, fill() else { return nil }
-        }
-    }
-    func bytes(_ count: Int) -> Data? {
-        guard count >= 0, count <= maxBodyBytes else { return nil }
-        while buffer.count < count { guard fill() else { return nil } }
-        let body = Data(buffer.prefix(count))
-        buffer = Data(buffer.dropFirst(count))
-        return body
-    }
-}
-
-func samples(_ pcm: Data) -> [Float] {
-    pcm.withUnsafeBytes { raw in raw.bindMemory(to: Int16.self).map { Float(Int16(littleEndian: $0)) / 32768 } }
 }
 
 func pcm(_ samples: ArraySlice<Float>) -> Data {
@@ -204,9 +135,9 @@ while let line = input.line() {
         }
         do {
             voice = try await Voice(directory: URL(fileURLWithPath: path), clips: recordings, chosen: chosen)
-            reply(["ok": true])
+            output.reply(["ok": true])
         } catch {
-            reply(["error": "the voice model could not be loaded"])
+            output.reply(["error": "the voice model could not be loaded"])
             exit(1)
         }
     case "speak":
@@ -216,11 +147,11 @@ while let line = input.line() {
             await previous?.value
             do {
                 try Task.checkCancellation()
-                reply(["id": id], try await voice.speak(text))
+                output.reply(["id": id], try await voice.speak(text))
             } catch is CancellationError {
-                reply(["id": id, "error": "stopped"])
+                output.reply(["id": id, "error": "stopped"])
             } catch {
-                reply(["id": id, "error": "that could not be spoken"])
+                output.reply(["id": id, "error": "that could not be spoken"])
             }
         }
     case "stop":

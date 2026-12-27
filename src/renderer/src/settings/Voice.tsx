@@ -2,14 +2,8 @@ import { Mic, Play, Square, Trash2 } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { type Id, type SpeechSpeed, VOICE_LIMITS, VOICE_MODEL, type VoiceRecording } from '../../../shared/types';
 import { RecordingStatus } from '../chat/Composer';
-import {
-  cancelRecording,
-  finishRecording,
-  RecordingError,
-  recording,
-  startRecording,
-  VOICE_SAMPLE,
-} from '../chat/recorder';
+import { RecordingError } from '../chat/microphone';
+import { cancelRecording, finishRecording, recording, startRecording, VOICE_SAMPLE } from '../chat/recorder';
 import { formatDuration } from '../chat/wav';
 import { Button, IconButton } from '../components/ui/button';
 import { Select, Switch, Textarea } from '../components/ui/controls';
@@ -36,6 +30,7 @@ const SPEEDS = [
 export function Voice() {
   const canSpeak = useCanSpeak();
   const speakReplies = useStore(settings, (state) => state.status === 'ready' && state.value.speakReplies === true);
+  const interrupts = useStore(settings, (state) => state.status !== 'ready' || state.value.voiceInterrupts !== false);
   const speed = useStore(settings, (state) => (state.status === 'ready' ? (state.value.speechSpeed ?? 1) : 1));
   const sample = useStore(speech, (state) => (state ? (state.starting ? 'starting' : 'speaking') : 'idle'));
   return (
@@ -60,6 +55,16 @@ export function Voice() {
           />
         </Row>
         <Row
+          label="Interrupt by talking"
+          description="Locret stops speaking when you talk over it on a call. Turn this off if it cuts itself off on loud speakers."
+        >
+          <Switch
+            label="Interrupt by talking"
+            checked={interrupts}
+            onCheckedChange={(next) => void updateSettings({ voiceInterrupts: next })}
+          />
+        </Row>
+        <Row
           label="Try it"
           description={canSpeak ? 'Hear a line in your voice.' : 'Needs the voice model and a recording of you.'}
         >
@@ -79,7 +84,7 @@ export function Voice() {
   );
 }
 
-/** How replies read aloud are worded: it goes to the model with each one, while that is on. */
+/** How replies read aloud are worded: it goes to the model with each one. */
 function Manner() {
   const [saved, setSaved] = useState<string | null>(null);
   const [text, setText] = useState('');
@@ -112,7 +117,8 @@ function Manner() {
         How you talk
       </label>
       <p className="mt-0.5 mb-3 text-muted text-sm">
-        Replies are worded this way while “Read replies aloud” is on. Add the words and phrases you really use.
+        Replies are worded this way on a call, and while “Read replies aloud” is on. Add the words and phrases you
+        really use.
       </p>
       <Textarea
         id={id}

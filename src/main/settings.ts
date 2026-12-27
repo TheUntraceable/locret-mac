@@ -32,6 +32,7 @@ const VALIDATORS: { [K in keyof Settings]-?: (value: unknown) => value is Settin
   appearance: (value): value is Appearance => (APPEARANCES as readonly unknown[]).includes(value),
   speakReplies: (value): value is boolean => typeof value === 'boolean',
   speechSpeed: (value): value is SpeechSpeed => (SPEECH_SPEEDS as readonly unknown[]).includes(value),
+  voiceInterrupts: (value): value is boolean => typeof value === 'boolean',
   dynamicIsland: (value): value is boolean => typeof value === 'boolean',
 };
 

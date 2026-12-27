@@ -27,7 +27,9 @@ int main(int argc, char **argv) {
 
 type Question = [operation: string, subject: string];
 
-const VOICE_HELPER = join(AUDIO_HELPER, '..', '..', 'locret-voice', 'locret-voice');
+const VOICE_FOLDER = join(AUDIO_HELPER, '..', '..', 'locret-voice');
+const VOICE_HELPER = join(VOICE_FOLDER, 'locret-voice');
+const LISTEN_HELPER = join(VOICE_FOLDER, 'locret-listen');
 const voiceDir = VOICE_MODEL.repoId.replace('/', '__');
 // As installs are named now: after the repo and the download (`#install` in models/downloads.ts).
 const voiceModel = join('models', `${voiceDir}-0b8f3c52-6a1d-4e7f-9c20-5d3e8a7b1f46`, 'config.json');
@@ -111,11 +113,42 @@ describe('the sandbox of the native helpers', () => {
     ]);
   });
 
-  it('gives the voice helper only its model, its shaders and the shader cache besides', async () => {
+  /** The user's cache folder, and in it that of compiled Metal shaders. */
+  function caches(): { cache: string; shaders: string } {
     const userCache = execFileSync('/usr/bin/getconf', ['DARWIN_USER_CACHE_DIR'], { encoding: 'utf8' }).trim();
     const cache = realpathSync(userCache);
     const shaders = join(cache, 'com.apple.metal');
     mkdirSync(shaders, { recursive: true });
+    return { cache, shaders };
+  }
+
+  it('gives the listening helper only the folder it is in besides', async () => {
+    const { shaders } = caches();
+    const allowed: Question[] = [
+      ...ALLOWED,
+      ['file-read-data', LISTEN_HELPER],
+      ['file-read-data', join(VOICE_FOLDER, 'mlx.metallib')],
+      ['file-read-data', join(VOICE_FOLDER, 'listen', 'silero-vad', 'model.safetensors')],
+      ['file-read-data', join(VOICE_FOLDER, 'listen', 'smart-turn', 'model.safetensors')],
+    ];
+    const refused: Question[] = [
+      ...REFUSED,
+      ['file-read-data', owned('Locret', 'vault.db')],
+      ['file-write-data', owned('Locret', 'vault.db')],
+      ['file-read-data', owned('Locret', voiceModel)],
+      ['file-write-create', VOICE_FOLDER],
+      ['file-read-data', shaders],
+      ['file-write-create', shaders],
+      ['mach-lookup', 'com.apple.bsd.dirhelper'],
+    ];
+    expect(await answers(LISTEN_HELPER, [...refused, ...allowed])).toEqual([
+      ...all('refused', refused),
+      ...all('allowed', allowed),
+    ]);
+  });
+
+  it('gives the voice helper only its model, its shaders and the shader cache besides', async () => {
+    const { cache, shaders } = caches();
     const allowed: Question[] = [
       ...ALLOWED,
       ['file-read-data', owned('Locret', voiceModel)],

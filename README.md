@@ -17,6 +17,7 @@ Locret is a Mac app for chatting with AI models that run on your own machine. Ev
 - **Remembers.** It brings up things you said in past chats when they matter, and shows you what it used.
 - **Finds chats by meaning.** Search "pay rise" and get the chat about your salary.
 - **Talks back in your voice.** Record a few lines and replies are read aloud sounding like you, made on your Mac. Any reply can be saved as an audio file.
+- **Takes calls.** Click Call and just talk. It works out when you've finished, answers in your voice, and stops when you cut in. Needs a model that can hear.
 - **Seals chats.** Give a really private chat its own key, so it stays shut even while the app is open.
 - **Goes incognito.** That chat is never saved.
 - **Searches the web, if you let it.** Off unless you turn it on for a chat. More on that [below](#what-goes-online).

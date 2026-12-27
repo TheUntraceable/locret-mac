@@ -41,8 +41,8 @@ export interface GenerationOptions {
   memories: MemoryStore;
   /** Reached only from a vault chat whose owner turned web search on, with a model that can call tools. */
   searchWeb: SearchWeb;
-  /** How replies are to be worded while they are read aloud; empty when they are not. */
-  manner?: () => string;
+  /** How replies in this chat are to be worded while they are read aloud; empty when they are not. */
+  manner?: (chatId: Id) => string;
   /** A chat is being deleted or closed: whatever else is being done with its text must end too. */
   onChatEnd?: (chatId: Id) => void;
   /** How the reply is getting on, for status shown outside the window; says nothing of the chat or its text. */
@@ -182,12 +182,7 @@ export class Generations {
   }
 
   send(chatId: Id, content: string, attachmentIds: Id[]): StartedGeneration {
-    const { incognito, sealed } = this.options;
-    const store = incognito.hasChat(chatId)
-      ? incognito.store
-      : sealed.hasChat(chatId)
-        ? sealed.store
-        : this.options.store;
+    const store = this.#storeOfChat(chatId);
     const chat = store.getChat(chatId);
     const model = this.#prepare(chat, null);
     const files = store.attachmentsFor(chatId, attachmentIds, null);
@@ -232,6 +227,17 @@ export class Generations {
     const { chatId, role, content, status } = store.getMessage(messageId);
     if (role !== 'assistant') throw new AppError('invalid-request', 'Only replies can be read aloud');
     return { chatId, content, finished: status !== 'streaming', private: store.kind !== 'vault' };
+  }
+
+  /** The model a reply in this chat would come from now, or null when there is none to choose. */
+  replyModel(chatId: Id): ModelRecord | null {
+    return this.#choose(this.#storeOfChat(chatId).getChat(chatId), null);
+  }
+
+  #storeOfChat(chatId: Id): ChatStore {
+    const { incognito, sealed } = this.options;
+    if (incognito.hasChat(chatId)) return incognito.store;
+    return sealed.hasChat(chatId) ? sealed.store : this.options.store;
   }
 
   #storeOf(messageId: Id): ChatStore {
@@ -296,6 +302,15 @@ export class Generations {
     if (this.#running && !this.#running.closed) {
       throw new AppError('busy', 'A reply is still being written. Stop it or wait for it to finish.');
     }
+    const model = this.#choose(chat, override);
+    if (model) return model;
+    throw new AppError(
+      'unavailable',
+      'No model to reply with. Download a chat model, or choose one for this chat or as the default in Settings.',
+    );
+  }
+
+  #choose(chat: Chat, override: Id | null): ModelRecord | null {
     const { models, settings, runtime } = this.options;
     const candidates = [override, chat.settings.modelId, settings.get().defaultModelId, runtime.state().modelId];
     for (const modelId of candidates) {
@@ -303,11 +318,7 @@ export class Generations {
       if (record?.kind === 'chat') return record;
     }
     const installed = models.records().filter((record) => record.kind === 'chat');
-    if (installed.length === 1 && installed[0]) return installed[0];
-    throw new AppError(
-      'unavailable',
-      'No model to reply with. Download a chat model, or choose one for this chat or as the default in Settings.',
-    );
+    return installed.length === 1 && installed[0] ? installed[0] : null;
   }
 
   /** Before anything is written: a model is never asked about images or audio it has no encoder for. */
@@ -474,7 +485,7 @@ export class Generations {
           );
       const input = {
         instructions: this.options.store.instructions(),
-        manner: this.options.manner?.() ?? '',
+        manner: this.options.manner?.(running.chatId) ?? '',
         project: store.chatProject(running.chatId),
         systemPrompt: running.settings.systemPrompt,
         memories,

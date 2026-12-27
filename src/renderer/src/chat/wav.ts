@@ -24,12 +24,26 @@ export function encodeWav(
   view.setUint16(34, bitsPerSample, true);
   ascii(36, 'data');
   view.setUint32(40, dataBytes, true);
+  bytes.set(pcm16(samples), headerBytes);
+  return bytes;
+}
+
+/** Mono samples as they are inside that file, with no header. */
+export function pcm16(samples: Float32Array): Uint8Array<ArrayBuffer> {
+  const bytes = new Uint8Array(samples.length * 2);
+  const view = new DataView(bytes.buffer);
   for (let index = 0; index < samples.length; index++) {
     const sample = samples[index] ?? 0;
     const value = Number.isFinite(sample) ? Math.round(sample * 32768) : 0;
-    view.setInt16(headerBytes + index * 2, Math.max(-32768, Math.min(32767, value)), true);
+    view.setInt16(index * 2, Math.max(-32768, Math.min(32767, value)), true);
   }
   return bytes;
+}
+
+/** What a recording made now is called. */
+export function recordingName(kind: 'Recording' | 'Call'): string {
+  const time = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  return `${kind} ${time.replaceAll(':', '.')}.wav`;
 }
 
 /** Root mean square of a block of samples, for the level shown while recording. */
@@ -39,6 +53,9 @@ export function loudness(samples: Float32Array): number {
   for (const sample of samples) sum += sample * sample;
   return Math.sqrt(sum / samples.length);
 }
+
+/** The same as a place on a meter, 0 to 1. Speech sits far below full scale; this puts a normal voice around the middle. */
+export const meterLevel = (samples: Float32Array) => Math.min(1, loudness(samples) * 6);
 
 /** 75 seconds as "1:15". */
 export function formatDuration(milliseconds: number): string {

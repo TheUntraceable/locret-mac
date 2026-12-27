@@ -206,6 +206,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
   let speechPassages = 0;
   let savingSpeech = false;
   let manner = DEFAULT_MANNER;
+  let mockCall: { id: Id; heard: number; quietSince: number; talkingSince: number | null } | null = null;
   // `projects=some` files a few seeded chats in three projects; `projects=many` adds five more.
   const projectsParam = params.get('projects');
   const seededProjects =
@@ -1535,6 +1536,36 @@ export async function installMock(params: URLSearchParams): Promise<void> {
     },
     'speech:cancel-save': () => {
       savingSpeech = false;
+      return undefined;
+    },
+
+    // Whoever is on the call pauses, talks for a while and waits for the answer, over and over. They never carry on
+    // or cut in.
+    'call:start': () => {
+      mockCall = { id: newId('call'), heard: 0, quietSince: 0, talkingSince: null };
+      return { callId: mockCall.id };
+    },
+    'call:feed': ({ callId, samples, activity }) => {
+      if (mockCall?.id !== callId) return null;
+      mockCall.heard += samples.byteLength / 2;
+      const { heard, talkingSince } = mockCall;
+      if (talkingSince !== null) {
+        if (heard - talkingSince < 3 * AUDIO_FORMAT.sampleRate) {
+          return { hearing: true, keepFrom: talkingSince, events: [] };
+        }
+        mockCall.talkingSince = null;
+        mockCall.quietSince = heard;
+        return { hearing: false, keepFrom: heard, events: [{ type: 'ended', from: talkingSince, to: heard }] };
+      }
+      if (activity !== 'quiet') mockCall.quietSince = heard;
+      if (heard - mockCall.quietSince < 2.5 * AUDIO_FORMAT.sampleRate) {
+        return { hearing: false, keepFrom: heard, events: [] };
+      }
+      mockCall.talkingSince = heard;
+      return { hearing: true, keepFrom: heard, events: [{ type: 'began', from: heard }] };
+    },
+    'call:end': () => {
+      mockCall = null;
       return undefined;
     },
 

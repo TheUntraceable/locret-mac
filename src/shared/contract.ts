@@ -3,6 +3,8 @@ import type {
   AppCommand,
   AttachmentData,
   AttachmentMeta,
+  CallActivity,
+  CallVerdict,
   Chat,
   ChatChanged,
   ChatListFilter,
@@ -215,6 +217,15 @@ export interface RequestMap {
   'speech:save': Request<{ messageId: Id }, ExportResult>;
   /** Ends the save in progress, if there is one. */
   'speech:cancel-save': Request<undefined, undefined>;
+
+  /** Begins a call in a chat, in place of any other. It is over once ten seconds pass without a `call:feed`. */
+  'call:start': Request<{ chatId: Id }, { callId: Id }>;
+  /**
+   * What the microphone has heard since the last one, as bare `AUDIO_FORMAT` samples, at most `CALL_FEED_SECONDS` of
+   * them; one at a time. Null once the call is over. No sound is stored or sent back.
+   */
+  'call:feed': Request<{ callId: Id; samples: Uint8Array; activity: CallActivity }, CallVerdict | null>;
+  'call:end': Request<{ callId: Id }, undefined>;
 }
 
 /** Every main → renderer event. */
@@ -331,6 +342,9 @@ export const REQUEST_CHANNELS = Object.keys({
   'speech:stop': 1,
   'speech:save': 1,
   'speech:cancel-save': 1,
+  'call:start': 1,
+  'call:feed': 1,
+  'call:end': 1,
 } satisfies Record<RequestChannel, 1>) as RequestChannel[];
 
 export const EVENT_CHANNELS = Object.keys({

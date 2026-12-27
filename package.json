@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "install-electron && bun run build:native && electron-vite dev",
     "dev:insecure": "LOCRET_DEV_SOFTWARE_KEY=1 bun run dev",
-    "build:native": "sh native/locret-key/build.sh && sh native/locret-image/build.sh && sh native/locret-audio/build.sh && sh native/locret-island/build.sh && sh native/locret-voice/build.sh && node scripts/fetch-mlx-metallib.mjs && node scripts/fetch-llama-server.mjs && sh native/locret-server/build.sh",
+    "build:native": "sh native/locret-key/build.sh && sh native/locret-image/build.sh && sh native/locret-audio/build.sh && sh native/locret-island/build.sh && sh native/locret-voice/build.sh && node scripts/fetch-mlx-metallib.mjs && node scripts/fetch-listen-models.mjs && node scripts/fetch-llama-server.mjs && sh native/locret-server/build.sh",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "lint": "biome check --error-on-warnings .",
     "test": "vitest run",

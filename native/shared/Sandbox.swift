@@ -1,4 +1,4 @@
-// The sandbox the image, audio and voice helpers put themselves in before they read a byte of input. Decoders
+// The sandbox the image, audio, voice and listening helpers put themselves in before they read a byte of input. Decoders
 // are a large attack surface and what goes through them is private, so the kernel holds a helper that has been
 // taken over to its stdin and stdout: it can write no file, reach no network, start or signal no process,
 // open nothing through LaunchServices, talk to no system service bar those named, and read no file but

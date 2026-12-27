@@ -52,6 +52,14 @@ describe('settings', () => {
     expect(() => new SettingsStore(path).update({ appearance: 'light' })).toThrow();
   });
 
+  it('keeps talking over a reply on until it is turned off', () => {
+    const path = join(tempDir(), 'settings.json');
+    expect(new SettingsStore(path).get().voiceInterrupts).toBeUndefined();
+    new SettingsStore(path).update({ voiceInterrupts: false });
+    expect(new SettingsStore(path).get().voiceInterrupts).toBe(false);
+    expect(() => new SettingsStore(path).update({ voiceInterrupts: 'no' })).toThrow();
+  });
+
   it('keeps the Dynamic Island off until it is turned on', () => {
     const path = join(tempDir(), 'settings.json');
     expect(new SettingsStore(path).get().dynamicIsland).toBeUndefined();

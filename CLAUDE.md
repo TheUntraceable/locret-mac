@@ -43,6 +43,11 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
   owner's own pace (`pace.ts`), the helper's caller
   (`voice-helper.ts`); `handlers.ts` registers their IPC. The renderer side is `state/speech.ts` (pulls passages with
   `speech:next` and plays them) and `settings/Voice.tsx`
+- `src/main/call` — calls: when the owner's turns begin and end and when they cut in (`turns.ts`: pure, counted in
+  32 ms blocks, every threshold in `TURN_RULES`), the one call there can be (`calls.ts`); `handlers.ts` registers its
+  IPC. The renderer side is `state/call.ts` (the microphone, the recording each turn is cut from, sending it) and
+  `chat/CallBar.tsx`. `listen-helper.ts` is `locret-listen`'s caller (`ListenProcess` in `listen.ts`). It and
+  `voice-helper.ts` talk to their helpers through `src/main/helper-channel.ts`: the framing, the time limits, the kill
 - `src/main/island` — status in the Dynamic Island: the agent's caller and its line protocol (`agent.ts`), and what
   to show when (`coordinator.ts`: the key while unlocked, counting down in the last minute before auto-lock, and a
   reply being written while the window is elsewhere); `island:status` tells the General page whether it can be on
@@ -52,7 +57,7 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
   `shell/Sidebar.tsx`. Sealed chats: `state/sealed.ts` (the list, the one open, Touch ID in progress) and
   `chat/sealing.tsx` (the closed view, seal/unseal/delete dialogs)
 - `src/shared` — `contract.ts` is the single source of truth for every IPC channel and event; `types.ts` its payloads
-- `native/shared` — the sandbox the image, audio and voice helpers put themselves in, compiled into each
+- `native/shared` — the sandbox the image, audio, voice and listening helpers put themselves in, compiled into each
 - `native/locret-key` — Swift Secure Enclave helper, built to `resources/bin/locret-key/Locret`: `create`/`agree`
   (P-256), `create-hybrid`/`agree-hybrid` (P-256 + ML-KEM-1024, macOS 26+, one `LAContext` for both keys). An agree
   request names its Touch ID reason from a fixed list (`AuthReason` in `key-provider.ts`); no text reaches the sheet
@@ -66,7 +71,13 @@ Private, local-only AI chat for macOS. Electron + Vite + React + TypeScript + Ta
   `resources/bin/locret-voice/`; spawned by `src/main/speech/voice-helper.ts` and kept running between passages.
   Built without Xcode, so its Metal shaders come from `scripts/fetch-mlx-metallib.mjs` (pinned wheel + SHA-256),
   which must be the MLX version in `Package.resolved`: bump the two together. `build.sh` corrects one line of the
-  pinned checkout (Ming's length limit, which cut sentences off) and fails if that line has moved
+  pinned checkout (Ming's length limit, which cut sentences off) and fails if that line has moved.
+  The same package builds `locret-listen` beside it: whether each 32 ms of a call is speech (Silero VAD) and whether
+  the speaker has finished (Smart Turn), on the processor, so with no shader compiler or cache in its sandbox. What the
+  two programs share is `Shared/Helper.swift`, symlinked into both like the sandbox
+- `scripts/fetch-listen-models.mjs` — places those two models in `resources/bin/locret-voice/listen/` (pinned commits +
+  SHA-256); part of `build:native`, and shipped in the app. A new one needs its licence in `licenses/` and in
+  `third-party-notices.mjs`, and its files in `verify-package.mjs`
 - `native/locret-island` — Swift agent app (`Locret Island.app`, LSUIElement, `app.locret.desktop.island`) with a
   WidgetKit extension inside, built by swiftc against the macOS 27.3 SDK or later to `resources/bin/locret-island/`.
   An older SDK skips it with a warning, which is fine for development; `verify-package.mjs` fails without it.
@@ -278,12 +289,28 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   minutes; keep the two in step). It goes to llama-server as an `input_audio` part with base64 in the request,
   never a path or URL. Recordings are not transcribed, indexed or embedded. A draft head (`mtp-*.gguf`) is never
   listed or installed as a model.
-- Microphone (`src/main/microphone.ts`, `chat/recorder.ts`): the renderer session refuses every permission except
+- Microphone (`src/main/microphone.ts`, `chat/microphone.ts`, `chat/recorder.ts`): the renderer session refuses every permission except
   audio capture for the app's own page, in the main frame, while unlocked; camera, screen, and a request for
-  audio with video stay refused. Recording starts only from the composer's Record button (shown when the chat's
-  model hears audio) or the one in Settings › Voice, is always visible while it runs, stops when the chat is left, and lives only in renderer
-  memory until it is attached through `attachments:add` like any file, or saved through `voice:add`; a lock discards the page and the stream.
-  CSP allows `media-src blob:` only so a stored recording can be played back. No new IPC channel.
+  audio with video stay refused. It is opened only by the composer's Record or Call button (shown when the chat's
+  model hears audio) or Record in Settings › Voice, one at a time, is always visible while it is open, and is closed when the chat is left.
+  A recording lives only in renderer memory until it is attached through `attachments:add` like any file, or saved through
+  `voice:add`; a lock discards the page and the stream. CSP allows `media-src blob:` only so a stored recording can be played back.
+- Call (`src/main/call`, `state/call.ts`): started only by the owner's click, always visible, and ended when its chat
+  is left or closed, at lock (a hook beside the speaker's), at quit, by any error, and after ten seconds with no sound
+  from the page. Microphone sound goes from the page to main (`call:feed`, at most two seconds a request), from there to
+  `locret-listen` over stdin, and nowhere else; what comes back to the page is when turns begin and end, never sound.
+  Main keeps at most the last 8 s of the turn in progress, and a third of a second between turns, in memory only. The page
+  keeps the turn until its reply is heard, in case the owner carries on with it, out of the store and React. A finished turn is stored only as an
+  ordinary audio attachment, through `attachments:add` and `messages:send` or `messages:edit`, so an incognito or sealed
+  chat keeps its own rules; an unfinished one is dropped with the call. There is no speech-to-text. Auto-lock is held off
+  only from the beginning of a turn to its end (and by the reply, as ever): a call nobody speaks into locks. The helper
+  lives exactly as long as the call and is never restarted by itself: no argv, an empty env, stdin and stdout only.
+- Listening (`locret-listen`): the sound of a call reaches it only over stdin, and only probabilities come back over
+  stdout. It enters the image helper's sandbox before reading, which here also allows reading its own folder (its two
+  models and MLX's shaders) and nothing else: not the voice model, no shader compiler or cache, no file written. It
+  runs on the processor with MLX's compile step off, which would start a C++ compiler; keep it so. Nothing it hears is
+  stored or logged; it holds the end of the last block and Silero's state until it is killed. Its models ship with the
+  app, pinned by commit and SHA-256 in `scripts/fetch-listen-models.mjs`; the app never fetches them.
 - Speech: the owner's recordings and the words said in them live only in vault.db (`voice_recordings`); they and the
   text being spoken reach `locret-voice` only over stdin, and sound comes back only over stdout. No argv, an empty
   env, and the image helper's sandbox before reading, which here also allows reading its own folder and the voice
@@ -299,7 +326,7 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   renderer cannot hold auto-lock off. The voice model's files are named, sized and hashed in main
   (`VOICE_MODEL_FILES`), since Hugging Face publishes no SHA-256 for its small ones; the renderer cannot ask for others.
   How the owner talks (`spoken_manner` meta row, never settings.json) joins the system text, after the global
-  instructions, only while replies are read aloud and there is a voice; otherwise the text is byte-identical.
+  instructions, only when there is a voice and replies are read aloud or the chat is on a call; otherwise the text is byte-identical.
 - Image conversion: HEIC, AVIF, TIFF, and JPEGs carrying EXIF/XMP/IPTC, go through `locret-image` and only its
   output is stored: primary frame, upright, sRGB, at most 2048 px on the long edge, no source metadata (GPS
   included). Bytes travel only over stdin/stdout; no argv, an empty env, a 15 s kill timer. The helper puts itself
@@ -333,7 +360,7 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   it stops refreshing goes stale within three minutes and shows the key alone. Nothing about the island is logged.
 - Entitlements (`scripts/entitlements.mjs`): only Locret and its Electron helpers hold JIT and the microphone.
   llama-server and locret-voice hold `disable-library-validation` alone (their dylibs, while signing is ad hoc), the
-  key, image, audio and island helpers nothing. All keep the hardened runtime, and no binary may carry a build path.
+  key, image, audio, listening and island helpers nothing. All keep the hardened runtime, and no binary may carry a build path.
 - A packaged app exits at once if any argument starts with `-` (`launch.ts`), whatever it is: Chromium's switches can
   open a debugging port or run another program in place of its own. Only what macOS itself passes is let through
   (`-psn_…`, `-NS…`, `-Apple…`). Never add a command-line option.

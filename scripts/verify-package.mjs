@@ -1,6 +1,6 @@
 // Fails the packaging if the app is not signed as entitlements.mjs says: every executable known and holding
 // exactly its own entitlements, everything hardened, nothing unused in Info.plist, no path from this Mac in a
-// binary, llama.cpp's web page gone, the third-party notices in place.
+// binary, llama.cpp's web page gone, the third-party notices and the models a call listens with in place.
 //
 //   node scripts/verify-package.mjs [<Locret.app>]
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -79,6 +79,11 @@ for (const key of UNUSED_INFO) if (key in info) problems.push(`Info.plist: ${key
 if (!info.NSMicrophoneUsageDescription?.startsWith('Locret records')) problems.push('Info.plist: the microphone text');
 for (const name of ['THIRD_PARTY_NOTICES.txt', 'LICENSES.chromium.html'])
   if (!existsSync(join(app, 'Contents/Resources', name))) problems.push(`no ${name}`);
+for (const model of ['silero-vad', 'smart-turn'])
+  for (const file of ['config.json', 'model.safetensors']) {
+    const name = `Contents/Resources/bin/locret-voice/listen/${model}/${file}`;
+    if (!existsSync(join(app, name))) problems.push(`${name}: missing`);
+  }
 
 const left = webPageLeft(join(app, WEB_PAGE_LIBRARY));
 if (left > 0) problems.push(`${WEB_PAGE_LIBRARY}: still has ${left} files of llama.cpp's web page`);

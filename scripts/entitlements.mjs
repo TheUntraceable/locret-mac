@@ -23,6 +23,7 @@ const BUILT = {
   'Contents/Resources/bin/locret-audio/locret-audio': null,
   'Contents/Resources/bin/locret-server/locret-server': LIBRARIES,
   'Contents/Resources/bin/locret-voice/locret-voice': LIBRARIES,
+  'Contents/Resources/bin/locret-voice/locret-listen': null,
   [`${ISLAND}/MacOS/Locret Island`]: null,
   [`${ISLAND}/PlugIns/LocretIslandWidget.appex/Contents/MacOS/LocretIslandWidget`]: WIDGET,
 };

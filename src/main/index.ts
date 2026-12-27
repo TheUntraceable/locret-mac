@@ -10,6 +10,9 @@ import {
   powerMonitor,
   shell,
 } from 'electron';
+import { Calls } from './call/calls';
+import { registerCallHandlers } from './call/handlers';
+import { ListenHelper } from './call/listen-helper';
 import { Generations } from './chat/generation';
 import { IncognitoChats } from './chat/incognito';
 import { PdfReader } from './chat/pdf';
@@ -27,7 +30,7 @@ import { embeddingModelStatus, freeDiskBytes, registerModelHandlers } from './mo
 import { DownloadManager } from './models/downloads';
 import { HfAccount } from './models/hf-auth';
 import { HUGGING_FACE_ONLY } from './models/net';
-import { ModelRegistry } from './models/registry';
+import { hearsAudio, ModelRegistry } from './models/registry';
 import { NativeMenus } from './native-menu';
 import { bundledBinary, dataDirectory, INSECURE_DEV_KEY } from './paths';
 import { ensurePrivateDir } from './private-files';
@@ -130,7 +133,10 @@ async function start(): Promise<void> {
     vault,
     runtime,
     endReply: (chatId) => generations.endChat(chatId),
-    endSpeech: () => speaker.reset(),
+    endSpeech: () => {
+      speaker.reset();
+      calls.reset();
+    },
     emit: (event, payload) => router.emit(event, payload),
     onSecret: (secret) => recovery.coverSeal(secret),
   });
@@ -168,8 +174,12 @@ async function start(): Promise<void> {
     search,
     memories,
     searchWeb: exaSearch(),
-    manner: () => (settings.get().speakReplies && speaker.canSpeak() ? voices.manner() : ''),
-    onChatEnd: (chatId) => speaker.chatEnded(chatId),
+    manner: (chatId) =>
+      (settings.get().speakReplies || calls.active(chatId)) && speaker.canSpeak() ? voices.manner() : '',
+    onChatEnd: (chatId) => {
+      speaker.chatEnded(chatId);
+      calls.chatEnded(chatId);
+    },
     onPhase: (progress) => island.replyPhase(progress),
   });
   const voices = new VoiceStore(() => vault.database);
@@ -183,6 +193,17 @@ async function start(): Promise<void> {
   });
   registry.onChange(() => speaker.modelsChanged());
   registerSpeechHandlers(router, { voices, speaker, dialogs });
+  const calls = new Calls({
+    hears: (chatId) => {
+      const model = generations.replyModel(chatId);
+      return model !== null && hearsAudio(model);
+    },
+    canSpeak: () => speaker.canSpeak(),
+    interrupts: () => settings.get().voiceInterrupts ?? true,
+    autoLock,
+    open: () => new ListenHelper(bundledBinary('locret-voice', 'locret-listen')),
+  });
+  registerCallHandlers(router, calls);
   registerSearchHandlers(router, { search, memories });
   const menus = new NativeMenus(popupOn(() => window));
   router.handle('menu:popup', (request) => menus.popup(request));
@@ -225,6 +246,7 @@ async function start(): Promise<void> {
   // under them.
   vault.onLock(() => island.onLock());
   vault.onLock(() => speaker.reset());
+  vault.onLock(() => calls.reset());
   vault.onLock(() => pdf.reset());
   vault.onLock(() => generations.onLock());
   vault.onLock(() => incognito.discard());
@@ -237,6 +259,7 @@ async function start(): Promise<void> {
   // Children outlive their parent on macOS; whatever way the main process ends, the servers end with it.
   process.once('exit', () => {
     speaker.reset();
+    calls.reset();
     pdf.reset();
     runtime.shutdown();
   });
