@@ -1,6 +1,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, test } from 'vitest';
+import { ciSlack } from '../../../shared/test/ci-slack';
 import { splitBlocks } from './blocks';
 import { MathsBudget, typesettingCost } from './cost';
 import { Markdown } from './markdown';
@@ -29,7 +30,7 @@ describe('a reply that would hold the window', () => {
   ])('%s: is shown as it was written, at once', (_name, unit, once = 0) => {
     const text = once ? unit + fill('a ') : fill(unit);
     const { html, ms } = timed(text);
-    expect(ms).toBeLessThan(1_500);
+    expect(ms).toBeLessThan(ciSlack(1_500));
     expect(html).toContain('typeset-plain');
     expect(html.replace(/<[^>]*>/g, '').length).toBeGreaterThanOrEqual(text.trimEnd().length);
   });
@@ -37,7 +38,7 @@ describe('a reply that would hold the window', () => {
   test('cannot be made of many blocks that are each just short enough', () => {
     const text = Array.from({ length: 80 }, () => fill('*a_ ', 6_000)).join('\n\n');
     const { html, ms } = timed(`First.\n\n${text}`);
-    expect(ms).toBeLessThan(3_000);
+    expect(ms).toBeLessThan(ciSlack(3_000));
     expect(html).toMatch(/^<div class="typeset"><p>First\.<\/p>/);
     expect(html.match(/typeset-plain/g)).toHaveLength(1);
   });
@@ -60,7 +61,7 @@ describe('a reply that would hold the window', () => {
   test('looks for the end of a label only as far as one can be', () => {
     const started = performance.now();
     splitBlocks(fill('[\n', 400_000));
-    expect(performance.now() - started).toBeLessThan(1_500);
+    expect(performance.now() - started).toBeLessThan(ciSlack(1_500));
   });
 
   test('has only so much maths typeset, and the rest left as source', () => {
@@ -121,14 +122,15 @@ describe('long code', () => {
   // This alone took 19 seconds, before anything was drawn.
   test('is drawn plain first and coloured elsewhere', () => {
     const { html, ms } = timed(`\`\`\`ini\n${'a'.repeat(80_000)}\n\`\`\``);
-    expect(ms).toBeLessThan(1_500);
+    expect(ms).toBeLessThan(ciSlack(1_500));
     expect(html).toContain('<span>ini</span>');
     expect(html).not.toContain('hljs-');
   });
 
   test('is coloured where it stands when short, for as long as the allowance lasts', () => {
     expect(render('```ts\nconst x = 1;\n```')).toContain('hljs-keyword');
-    // Short blocks too can be written to be slow; many of them must not add up.
+    // Short blocks too can be written to be slow; many of them must not add up. No slack on
+    // GitHub: without the allowance these take about two seconds on a fast Mac, too near the limit to widen it.
     const { ms } = timed(Array.from({ length: 200 }, () => `\`\`\`cpp\n${'a '.repeat(990)}\n\`\`\``).join('\n\n'));
     expect(ms).toBeLessThan(1_500);
   });

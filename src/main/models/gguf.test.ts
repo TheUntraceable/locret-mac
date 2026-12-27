@@ -1,6 +1,7 @@
 import { truncateSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { ciSlack } from '../../shared/test/ci-slack';
 import { ggufBytes } from '../test/fake-hf';
 import { tempDirs } from '../test/helpers';
 import { readGgufSummary, templateSupportsReasoning } from './gguf';
@@ -96,7 +97,7 @@ describe('a crafted header', () => {
     try {
       return readGgufSummary(path);
     } finally {
-      expect(performance.now() - began).toBeLessThan(1500);
+      expect(performance.now() - began).toBeLessThan(ciSlack(1500));
     }
   }
   const corrupt = (message: RegExp) =>

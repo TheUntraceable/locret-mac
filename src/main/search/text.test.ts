@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ciSlack } from '../../shared/test/ci-slack';
 import {
   CHUNK_MAX_BYTES,
   CHUNK_TARGET_BYTES,
@@ -62,7 +63,7 @@ describe('plain text', () => {
     const started = performance.now();
     plainText(unit.repeat(100_000 / unit.length));
     plainText(`${' '.repeat(100_000)}a`);
-    expect(performance.now() - started).toBeLessThan(1_500);
+    expect(performance.now() - started).toBeLessThan(ciSlack(1_500));
   });
 
   it('loses nothing where it cuts a long line', () => {

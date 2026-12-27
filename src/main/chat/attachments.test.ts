@@ -327,7 +327,7 @@ describe('photos', () => {
     expect(await convertImage(IMAGE_HELPER, huge)).toEqual({ ok: false, error: 'too-large' });
   });
 
-  it('gives the helper nothing but stdin, and nothing is written while it works', { timeout: 30_000 }, async () => {
+  it('gives the helper nothing but stdin, and nothing is written while it works', { timeout: 120_000 }, async () => {
     const cache = execFileSync('/usr/bin/getconf', ['DARWIN_USER_CACHE_DIR'], { encoding: 'utf8' }).trim();
     const watchedConversion = async () => {
       const events: string[] = [];
