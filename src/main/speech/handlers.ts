@@ -6,9 +6,14 @@ import type { VoiceStore } from './voices';
 
 const MAX_BYTES = VOICE_FORMAT.headerBytes + (VOICE_LIMITS.rawSeconds + 1) * VOICE_FORMAT.sampleRate * 2;
 
+/** As with the vault's files, only main's own dialog names a path. Null means the owner cancelled. */
+export interface SpeechDialogs {
+  audioPath(defaultName: string): Promise<string | null>;
+}
+
 export function registerSpeechHandlers(
   router: IpcRouter,
-  { voices, speaker }: { voices: VoiceStore; speaker: Speaker },
+  { voices, speaker, dialogs }: { voices: VoiceStore; speaker: Speaker; dialogs: SpeechDialogs },
 ): void {
   // The helper holds the recordings it was started with; a change starts it afresh next time.
   const changed = <T>(value: T): T => {
@@ -42,6 +47,11 @@ export function registerSpeechHandlers(
   router.handle('speech:next', (request) => speaker.next(id(request, 'speechId')));
   router.handle('speech:stop', (request) => {
     speaker.stop(id(request, 'speechId'));
+    return undefined;
+  });
+  router.handle('speech:save', (request) => speaker.save(id(request, 'messageId'), dialogs.audioPath));
+  router.handle('speech:cancel-save', () => {
+    speaker.cancelSave();
     return undefined;
   });
 }

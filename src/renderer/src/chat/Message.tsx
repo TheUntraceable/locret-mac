@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  Download,
   Gauge,
   Globe,
   History,
@@ -30,7 +31,7 @@ import { updateChat } from '../state/chats';
 import { conversations, focusMessage, retryMessage, switchVersion } from '../state/conversations';
 import { thinkingTimes, useLiveReply } from '../state/live';
 import { models, useChatModels } from '../state/models';
-import { readAloud, speech, stopSpeech, useCanSpeak } from '../state/speech';
+import { readAloud, saveAudio, saving, speech, stopSaving, stopSpeech, useCanSpeak } from '../state/speech';
 import { openChat } from '../state/ui';
 import { siteFirst, TypesetLink } from '../typeset/link';
 import { Markdown } from '../typeset/markdown';
@@ -87,6 +88,7 @@ function AssistantMessage({ message, latest }: MessageProps) {
   const answering = content.length > 0;
   const [showStats, setShowStats] = useState(false);
   const speaking = useStore(speech, (state) => state?.messageId === message.id);
+  const savingAudio = useStore(saving, (state) => state?.messageId === message.id);
   const notes = replyNotes(message, settings, nextModel?.reasoning ?? false);
 
   return (
@@ -118,10 +120,11 @@ function AssistantMessage({ message, latest }: MessageProps) {
       ) : (
         <>
           <div
-            className={`-ml-1.5 mt-1 flex items-center gap-0.5 transition-opacity duration-(--duration-fast) ${latest || speaking ? '' : 'opacity-0 focus-within:opacity-100 group-hover:opacity-100'}`}
+            className={`-ml-1.5 mt-1 flex items-center gap-0.5 transition-opacity duration-(--duration-fast) ${latest || speaking || savingAudio ? '' : 'opacity-0 focus-within:opacity-100 group-hover:opacity-100'}`}
           >
             {answering && <CopyButton text={content} />}
             {answering && <ReadAloudButton message={message} />}
+            {answering && <SaveAudioButton messageId={message.id} busy={savingAudio} />}
             {/* A note about how the reply ended already offers Retry beside it. */}
             {!notes.some((note) => note.retry) && <RetryButton message={message} />}
             <VersionSwitch message={message} />
@@ -257,6 +260,22 @@ function ReadAloudButton({ message }: { message: Message }) {
       ) : (
         <Square size={11} strokeWidth={0} fill="currentColor" aria-hidden />
       )}
+    </IconButton>
+  );
+}
+
+/** Saves the reply, in the owner's voice, as a file where they choose. */
+function SaveAudioButton({ messageId, busy }: { messageId: Id; busy: boolean }) {
+  const canSpeak = useCanSpeak();
+  if (!canSpeak) return null;
+  return (
+    <IconButton
+      label={busy ? 'Stop saving' : 'Save as audio'}
+      size="sm"
+      active={busy}
+      onClick={() => (busy ? stopSaving() : void saveAudio(messageId))}
+    >
+      {busy ? <LoaderCircle {...ICON_SM} className="animate-spin" /> : <Download {...ICON_SM} />}
     </IconButton>
   );
 }

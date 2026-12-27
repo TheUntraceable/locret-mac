@@ -120,26 +120,32 @@ function readSamples(wav: Uint8Array): Float32Array {
   return samples;
 }
 
-function writeWav(samples: Float32Array): Buffer {
+/** What goes before `dataBytes` of samples in a `VOICE_FORMAT` WAV. */
+export function wavHeader(dataBytes: number): Buffer {
   const { headerBytes, sampleRate, channels, bitsPerSample } = VOICE_FORMAT;
   const blockAlign = (channels * bitsPerSample) / 8;
-  const wav = Buffer.alloc(headerBytes + samples.length * blockAlign);
-  wav.write('RIFF', 0, 'latin1');
-  wav.writeUInt32LE(wav.length - 8, 4);
-  wav.write('WAVEfmt ', 8, 'latin1');
-  wav.writeUInt32LE(16, 16);
-  wav.writeUInt16LE(1, 20);
-  wav.writeUInt16LE(channels, 22);
-  wav.writeUInt32LE(sampleRate, 24);
-  wav.writeUInt32LE(sampleRate * blockAlign, 28);
-  wav.writeUInt16LE(blockAlign, 32);
-  wav.writeUInt16LE(bitsPerSample, 34);
-  wav.write('data', 36, 'latin1');
-  wav.writeUInt32LE(samples.length * blockAlign, 40);
+  const header = Buffer.alloc(headerBytes);
+  header.write('RIFF', 0, 'latin1');
+  header.writeUInt32LE(headerBytes + dataBytes - 8, 4);
+  header.write('WAVEfmt ', 8, 'latin1');
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(channels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(sampleRate * blockAlign, 28);
+  header.writeUInt16LE(blockAlign, 32);
+  header.writeUInt16LE(bitsPerSample, 34);
+  header.write('data', 36, 'latin1');
+  header.writeUInt32LE(dataBytes, 40);
+  return header;
+}
+
+function writeWav(samples: Float32Array): Buffer {
+  const data = Buffer.alloc(samples.length * 2);
   samples.forEach((sample, index) => {
-    wav.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(sample * 32768))), headerBytes + index * blockAlign);
+    data.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(sample * 32768))), index * 2);
   });
-  return wav;
+  return Buffer.concat([wavHeader(data.length), data]);
 }
 
 const SPEECH_LEVEL = 0.1;

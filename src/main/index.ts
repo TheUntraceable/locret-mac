@@ -135,14 +135,8 @@ async function start(): Promise<void> {
     onSecret: (secret) => recovery.coverSeal(secret),
   });
   const recovery = new Recovery({ vault, sealSecret: () => sealed.recoverySecret() });
-  registerCoreHandlers(
-    router,
-    vault,
-    settings,
-    transferDialogs(() => window),
-    sealed,
-    recovery,
-  );
+  const dialogs = transferDialogs(() => window);
+  registerCoreHandlers(router, vault, settings, dialogs, sealed, recovery);
   const search = new SearchIndex({
     db: () => vault.database,
     embed: (texts, kind) => runtime.embed(texts, kind),
@@ -188,7 +182,7 @@ async function start(): Promise<void> {
     open: (setup) => new VoiceHelper(bundledBinary('locret-voice', 'locret-voice'), setup),
   });
   registry.onChange(() => speaker.modelsChanged());
-  registerSpeechHandlers(router, { voices, speaker });
+  registerSpeechHandlers(router, { voices, speaker, dialogs });
   registerSearchHandlers(router, { search, memories });
   const menus = new NativeMenus(popupOn(() => window));
   router.handle('menu:popup', (request) => menus.popup(request));

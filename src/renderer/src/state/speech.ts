@@ -67,6 +67,34 @@ export function stopSpeech() {
   if (current.id) void call('speech:stop', { speechId: current.id }).catch(() => {});
 }
 
+/** The reply being saved as an audio file, from the click until main has written it. */
+export const saving = createStore<{ messageId: Id } | null>(null);
+
+export async function saveAudio(messageId: Id) {
+  stopSpeech();
+  const current = { messageId };
+  saving.set(current);
+  try {
+    const result = await call('speech:save', { messageId });
+    if (result.status === 'saved') {
+      toast('Audio saved.', { description: `Saved as ${result.fileName}.` });
+      return;
+    }
+    // Main answers a dialog the owner cancelled in the same way, so look for what took this one's place.
+    const now = saving.get();
+    if (now && (now !== current || speech.get())) toast('Stopped saving the audio.');
+  } catch (error) {
+    toast('Couldn’t save the audio.', { description: errorMessage(error), tone: 'danger' });
+  } finally {
+    saving.set((now) => (now === current ? null : now));
+  }
+}
+
+export function stopSaving() {
+  saving.set(null);
+  void call('speech:cancel-save').catch(() => {});
+}
+
 async function speak(source: SpeechSource, chatId: Id | null) {
   stopSpeech();
   const current: Playback = { id: null, context: new AudioContext({ sampleRate: VOICE_FORMAT.sampleRate }), endsAt: 0 };
@@ -143,7 +171,8 @@ export function replyBegan(chatId: Id, messageId: Id, queued: boolean) {
     return;
   }
   stopSpeech();
-  if (speaks) void readAloud(chatId, messageId);
+  // Reading aloud would end a save, which only the owner may do.
+  if (speaks && !saving.get()) void readAloud(chatId, messageId);
 }
 
 /** On every change of screen: the stop button is in the chat being read, or in Settings, so it ends when that is left. */

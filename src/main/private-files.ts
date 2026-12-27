@@ -11,7 +11,7 @@ export function ensurePrivateDir(dir: string): void {
  * Atomic replace with owner-only permissions; readers never see a half-written file, and nor does a Mac that
  * loses power: the contents reach the disk before the name does.
  */
-export function writePrivateFile(path: string, data: string): void {
+export function writePrivateFile(path: string, data: string | Uint8Array): void {
   const temp = join(dirname(path), `.${process.pid}.${Date.now()}.tmp`);
   try {
     const fd = openSync(temp, 'wx', 0o600);

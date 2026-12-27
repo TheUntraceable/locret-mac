@@ -208,6 +208,13 @@ export interface RequestMap {
    */
   'speech:next': Request<{ speechId: Id }, SpeechChunk | null>;
   'speech:stop': Request<{ speechId: Id }, undefined>;
+  /**
+   * Main shows the save dialog, then makes the whole of a finished reply, as it is read aloud, into one WAV file.
+   * It takes the place of whatever was being read, and `speech:start` takes its place: that too answers `cancelled`.
+   */
+  'speech:save': Request<{ messageId: Id }, ExportResult>;
+  /** Ends the save in progress, if there is one. */
+  'speech:cancel-save': Request<undefined, undefined>;
 }
 
 /** Every main → renderer event. */
@@ -322,6 +329,8 @@ export const REQUEST_CHANNELS = Object.keys({
   'speech:start': 1,
   'speech:next': 1,
   'speech:stop': 1,
+  'speech:save': 1,
+  'speech:cancel-save': 1,
 } satisfies Record<RequestChannel, 1>) as RequestChannel[];
 
 export const EVENT_CHANNELS = Object.keys({

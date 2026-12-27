@@ -108,7 +108,8 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   log it, put it in argv/env, or keep a copy of the buffer from `vault.withMasterKey`.
 - Nothing decrypted is written to disk: all chat data goes in `vault.db` (SQLCipher-format, WAL encrypted, temp store in
   memory). No caches, temp files, logs or exports of chat content outside it. Only settings.json, the installed model
-  list, model files and `vault.recovery` (public keys and wraps) are plain.
+  list, model files and `vault.recovery` (public keys and wraps) are plain. The one exception is a reply the owner
+  saves as audio (`speech:save`, under Speech below).
 - The locked guard in `src/shared/contract.ts` (`CHANNEL_STATES`) decides what runs while locked. Everything not listed
   there requires an unlocked vault, and events are dropped while locked. Adding a channel to that list is a security
   decision.
@@ -288,7 +289,11 @@ Register anything that holds decrypted content with `vault.onLock()`; wrap long 
   env, and the image helper's sandbox before reading, which here also allows reading its own folder and the voice
   model's (`VOICE_MODEL`, by name in `main.swift`; keep the two in step), and macOS's own cache of compiled Metal
   shaders (`com.apple.metal*` in the user cache folder), the one thing written, without which each start takes 12 s longer.
-  Nothing spoken is stored. The helper holds conversation text, so it is killed on lock (the first lock hook), quit,
+  Nothing spoken is stored, with one exception: at the owner's ask, `speech:save` writes one finished reply as a WAV
+  file. Its path comes only from main's own dialog (`LOCRET_DEV_SHARE_DIR` stands in for it in dev), asked before any
+  sound is made; the file is written once, whole (`writePrivateFile`), and a save ended first, by a lock above all,
+  writes nothing. The sound never crosses IPC for it. It takes the one slot reading aloud has, and holds auto-lock off
+  only while sound is being made. The helper holds conversation text, so it is killed on lock (the first lock hook), quit,
   the end of an incognito or sealed chat it read from, any change to the recordings or the model, and after two idle
   minutes (it uses about 3 GB). The renderer pulls passages; a minute without a pull ends the speech, so a stuck
   renderer cannot hold auto-lock off. The voice model's files are named, sized and hashed in main

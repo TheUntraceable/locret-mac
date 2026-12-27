@@ -16,7 +16,7 @@ Locret is a Mac app for chatting with AI models that run on your own machine. Ev
 - **Takes files.** Images, recordings, PDFs and text files, if the model can read them.
 - **Remembers.** It brings up things you said in past chats when they matter, and shows you what it used.
 - **Finds chats by meaning.** Search "pay rise" and get the chat about your salary.
-- **Talks back in your voice.** Record a few lines and replies are read aloud sounding like you, made on your Mac.
+- **Talks back in your voice.** Record a few lines and replies are read aloud sounding like you, made on your Mac. Any reply can be saved as an audio file.
 - **Seals chats.** Give a really private chat its own key, so it stays shut even while the app is open.
 - **Goes incognito.** That chat is never saved.
 - **Searches the web, if you let it.** Off unless you turn it on for a chat. More on that [below](#what-goes-online).
@@ -42,6 +42,7 @@ You can still get back in if this Mac dies, but only if you set it up first: exp
 - Someone using your Mac while Locret is unlocked, or who knows your Mac password.
 - Malware running on your Mac as you.
 - Anyone who gets your backup and its passphrase, or enough of your recovery shares.
+- Anyone who gets a reply you saved as audio. That's an ordinary file, not an encrypted one.
 
 Nobody outside the project has audited it yet. If you find a hole, please report it privately through the repo's Security tab rather than in a public issue.
 

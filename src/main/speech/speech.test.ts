@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_MANNER, VOICE_FORMAT, VOICE_LIMITS } from '../../shared/types';
@@ -121,10 +121,12 @@ class FakeVoice implements VoiceProcess {
   /** While set, lines wait to be released or stopped. */
   held: { resolve: (samples: Uint8Array) => void; reject: (error: Error) => void } | null = null;
   holding = false;
+  /** What each line sounds like, by its place among those said. */
+  sound = (line: number) => new Uint8Array([line * 2 + 1, line * 2 + 2]);
   constructor(readonly setup: VoiceSetup) {}
   speak(text: string): Promise<Uint8Array> {
     this.said.push(text);
-    if (!this.holding) return Promise.resolve(new Uint8Array([1, 2]));
+    if (!this.holding) return Promise.resolve(this.sound(this.said.length - 1));
     return new Promise((resolve, reject) => {
       this.held = { resolve, reject };
     });
@@ -301,6 +303,181 @@ describe('Speaker', () => {
     speaker.modelsChanged();
     expect(voices[0]?.dead).toBe(true);
     expect(() => speaker.start({ sample: true })).toThrow(/Download the voice model/);
+  });
+
+  describe('saving a reply as audio', () => {
+    const tempDir = tempDirs();
+    const REPLY = 'That makes sense to me.\n\n```\ncode\n```\n\nHere is the second thing I wanted to say. And a third.';
+
+    /** A folder to save into, and a dialog that answers with a file in it. */
+    function place() {
+      const dir = tempDir();
+      return { files: () => readdirSync(dir), dialog: async (name: string) => join(dir, name), dir };
+    }
+
+    it('writes one WAV of exactly what reading it aloud yields, passage after passage', async () => {
+      const open = (given: VoiceSetup) => {
+        const voice = new FakeVoice(given);
+        // Long enough to be slowed.
+        voice.sound = (line) => new Uint8Array(new Int16Array(5000).fill(1000 * (line + 1)).buffer);
+        return voice;
+      };
+      const read = setup({ open, speed: () => 0.8 });
+      read.reply.content = REPLY;
+      const { speechId } = read.speaker.start({ messageId: 'm' });
+      const passages: Uint8Array[] = [];
+      for (let chunk = await read.speaker.next(speechId); chunk; chunk = await read.speaker.next(speechId)) {
+        passages.push(chunk.samples);
+      }
+      expect(passages.length).toBeGreaterThan(1);
+
+      vi.setSystemTime(new Date(2026, 11, 27, 21, 30));
+      const saved = setup({ open, speed: () => 0.8 });
+      saved.reply.content = REPLY;
+      const { dir, files, dialog } = place();
+      const fileName = 'Locret reply 2026-12-27 2130.wav';
+      expect(await saved.speaker.save('m', dialog)).toEqual({ status: 'saved', fileName });
+      expect(files()).toEqual([fileName]);
+      const wav = readFileSync(join(dir, fileName));
+      expect(wav.subarray(VOICE_FORMAT.headerBytes).equals(Buffer.concat(passages))).toBe(true);
+      expect(storedAudioSeconds(wav, VOICE_FORMAT)).toBeCloseTo((wav.length - VOICE_FORMAT.headerBytes) / 2 / RATE, 5);
+      expect(saved.holds()).toBe(0);
+    });
+
+    it('makes no sound and writes nothing when the dialog is cancelled', async () => {
+      const { speaker, voices, holds } = setup();
+      let held = -1;
+      const cancelled = speaker.save('m', async () => {
+        held = holds();
+        return null;
+      });
+      expect(await cancelled).toEqual({ status: 'cancelled' });
+      expect(held).toBe(0);
+      expect(voices).toHaveLength(0);
+    });
+
+    it('writes nothing after a lock, part way through or while the dialog is open', async () => {
+      const { speaker, voices, reply, holds } = setup();
+      const { files, dialog } = place();
+      reply.content = REPLY;
+      speaker.start({ messageId: 'm' });
+      const voice = voices[0] as FakeVoice;
+      voice.sound = (line) => {
+        voice.holding = true;
+        return new Uint8Array([line, line]);
+      };
+      const saving = speaker.save('m', dialog);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(voice.said).toHaveLength(2);
+      expect(holds()).toBe(1);
+      speaker.reset();
+      expect(holds()).toBe(0);
+      expect(await saving).toEqual({ status: 'cancelled' });
+      expect(voice.dead).toBe(true);
+
+      const late = speaker.save('m', async (name) => {
+        speaker.reset();
+        return dialog(name);
+      });
+      expect(await late).toEqual({ status: 'cancelled' });
+      expect(voices).toHaveLength(1);
+
+      // Just as the last of the sound comes back.
+      speaker.start({ messageId: 'm' });
+      const next = voices[1] as FakeVoice;
+      next.sound = (line) => {
+        next.holding = line === 1;
+        return new Uint8Array([line, line]);
+      };
+      const crossing = speaker.save('m', dialog);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(next.said).toHaveLength(3);
+      next.held?.resolve(new Uint8Array([9, 9]));
+      speaker.reset();
+      expect(await crossing).toEqual({ status: 'cancelled' });
+      expect(holds()).toBe(0);
+      expect(files()).toEqual([]);
+    });
+
+    it('gives way to reading aloud, and ends it in turn', async () => {
+      const { speaker, voices, holds } = setup();
+      const { files, dialog } = place();
+      const first = speaker.start({ messageId: 'm' });
+      const voice = voices[0] as FakeVoice;
+      voice.holding = true;
+      const saving = speaker.save('m', dialog);
+      expect(await speaker.next(first.speechId)).toBeNull();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(voice.said).toHaveLength(1);
+
+      const second = speaker.start({ messageId: 'm' });
+      expect(await saving).toEqual({ status: 'cancelled' });
+      expect(voice.stops).toBe(1);
+      expect(files()).toEqual([]);
+      expect(holds()).toBe(1);
+      voice.holding = false;
+      expect(await speaker.next(second.speechId)).not.toBeNull();
+      // Only a save is cancelled by this.
+      speaker.cancelSave();
+      expect(holds()).toBe(1);
+    });
+
+    it('stops when asked to', async () => {
+      const { speaker, voices, holds } = setup();
+      const { files, dialog } = place();
+      speaker.start({ messageId: 'm' });
+      (voices[0] as FakeVoice).holding = true;
+      const saving = speaker.save('m', dialog);
+      await vi.advanceTimersByTimeAsync(0);
+      speaker.cancelSave();
+      expect(await saving).toEqual({ status: 'cancelled' });
+      expect(holds()).toBe(0);
+      expect(files()).toEqual([]);
+      speaker.cancelSave();
+    });
+
+    it('refuses a reply still being written, and one with nothing to say', async () => {
+      const { speaker, reply, holds } = setup();
+      const { files, dialog } = place();
+      reply.finished = false;
+      await expect(speaker.save('m', dialog)).rejects.toThrow(/finished/);
+      reply.finished = true;
+      reply.content = '```\ncode\n```';
+      await expect(speaker.save('m', dialog)).rejects.toThrow(/nothing in this reply/);
+      expect(files()).toEqual([]);
+      expect(holds()).toBe(0);
+    });
+
+    it('waits at the dialog for as long as the owner takes, though the helper is wiped meanwhile', async () => {
+      const { speaker, voices, holds } = setup({ idleMs: 1000 });
+      const { dialog } = place();
+      speaker.start({ messageId: 'm' });
+      const saving = speaker.save('m', async (name) => {
+        await new Promise((resolve) => setTimeout(resolve, 5000));
+        expect(voices[0]?.dead).toBe(true);
+        expect(holds()).toBe(0);
+        return dialog(name);
+      });
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(await saving).toMatchObject({ status: 'saved' });
+      expect(voices).toHaveLength(2);
+    });
+
+    it('wipes the helper when the sealed or incognito chat it saved from closes, and before another is read', async () => {
+      const { speaker, voices, reply } = setup();
+      const { dialog } = place();
+      reply.private = true;
+      await speaker.save('m', dialog);
+      expect(voices[0]?.dead).toBe(false);
+      reply.chatId = 'c2';
+      await speaker.save('m', dialog);
+      expect(voices[0]?.dead).toBe(true);
+      expect(voices[1]?.dead).toBe(false);
+      speaker.chatEnded('c1');
+      expect(voices[1]?.dead).toBe(false);
+      speaker.chatEnded('c2');
+      expect(voices[1]?.dead).toBe(true);
+    });
   });
 });
 

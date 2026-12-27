@@ -204,6 +204,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
         }))
       : [];
   let speechPassages = 0;
+  let savingSpeech = false;
   let manner = DEFAULT_MANNER;
   // `projects=some` files a few seeded chats in three projects; `projects=many` adds five more.
   const projectsParam = params.get('projects');
@@ -1513,6 +1514,7 @@ export async function installMock(params: URLSearchParams): Promise<void> {
     },
     'voice:audio': () => ({ bytes: tone(2, true) }),
     'speech:start': () => {
+      savingSpeech = false;
       speechPassages = 4;
       return { speechId: newId('speech') };
     },
@@ -1522,6 +1524,17 @@ export async function installMock(params: URLSearchParams): Promise<void> {
     },
     'speech:stop': () => {
       speechPassages = 0;
+      return undefined;
+    },
+    'speech:save': async () => {
+      savingSpeech = true;
+      for (let passage = 0; passage < 8 && savingSpeech; passage++) await sleep(400);
+      if (!savingSpeech) return { status: 'cancelled' };
+      savingSpeech = false;
+      return { status: 'saved', fileName: 'Locret reply 2026-12-27 2130.wav' };
+    },
+    'speech:cancel-save': () => {
+      savingSpeech = false;
       return undefined;
     },
 
